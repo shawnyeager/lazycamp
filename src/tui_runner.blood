@@ -175,22 +175,25 @@ priv fn toggle_picked_assignee(mut ui: UiState, person_id: i64) {
     else if person_id > 0 { ui.assignee_picked.push(person_id) }
 }
 
-priv fn item_snapshot(store: WorkspaceStore, id: i64, kind: TrashKind) -> (str, str, Vec<BcPerson>) {
+priv fn item_snapshot(store: WorkspaceStore, id: i64, kind: TrashKind) -> (str, str, Vec<BcPerson>, bool) {
     if kind == .Card {
-        if store.find_card(id) is .Some(c) { return (c.title, c.due_on, c.assignees) }
+        if store.find_card(id) is .Some(c) { return (c.title, c.due_on, c.assignees, true) }
     } else if store.find_todo(id) is .Some(td) {
-        return (td.content, td.due_on, td.assignees)
+        return (td.content, td.due_on, td.assignees, true)
     }
     if store.find_assignment(id) is .Some(a) {
-        let ps: Vec<BcPerson> = if store.me.id > 0 { [store.me.clone()] } else { [] }
-        return (a.title, a.due_on, move ps)
+        if store.details.get_cloned(id) is .Some(det) && det.assignees is .Some(ps) {
+            return (a.title, a.due_on, move ps, true)
+        }
+        if a.assignees_known { return (a.title, a.due_on, a.assignees, true) }
+        return (a.title, a.due_on, [], false)
     }
-    ("", "", [])
+    ("", "", [], false)
 }
 
 priv fn begin_edit_item(mut ui: UiState, store: WorkspaceStore, id: i64, kind: TrashKind, now_ms: i64) {
     if id <= 0 || block_read_only(mut ui, now_ms) { return }
-    let (title, _, _) = item_snapshot(store, id, kind)
+    let (title, _, _, _) = item_snapshot(store, id, kind)
     if title.is_empty() { return }
     ui.compose_target_id = id; ui.compose_target_kind = kind; ui.compose_input.set_text(move title)
     ui.inline_mode = if kind == .Card { .EditCard } else { .EditTodo }
@@ -198,14 +201,20 @@ priv fn begin_edit_item(mut ui: UiState, store: WorkspaceStore, id: i64, kind: T
 
 priv fn begin_edit_due(mut ui: UiState, store: WorkspaceStore, id: i64, kind: TrashKind, now_ms: i64) {
     if id <= 0 || block_read_only(mut ui, now_ms) { return }
-    let (_, due_on, _) = item_snapshot(store, id, kind)
+    let (_, due_on, _, _) = item_snapshot(store, id, kind)
     ui.compose_target_id = id; ui.compose_target_kind = kind; ui.compose_input.set_text(move due_on)
     ui.inline_mode = .EditDue
 }
 
 priv fn begin_assignee_picker(mut ui: UiState, store: WorkspaceStore, id: i64, kind: TrashKind, now_ms: i64) {
     if id <= 0 || block_read_only(mut ui, now_ms) { return }
-    let (title, _, cur_assignees) = item_snapshot(store, id, kind)
+    let (title, _, cur_assignees, known) = item_snapshot(store, id, kind)
+    if title.is_empty() { return }
+    if !known {
+        ui.detail_open = true
+        ui.set_toast(.Info, "Loading current assignees… press A again in a moment", now_ms)
+        return
+    }
     ui.assignee_input.clear(); ui.assignee_sel = 0; ui.assignee_scroll = 0
     if filtered_assignee_people(ui, store).is_empty() {
         ui.set_toast(.Warn, "No team members loaded yet (press R to sync)", now_ms)
@@ -220,7 +229,7 @@ priv fn commit_assignees(mut ui: UiState, mut store: WorkspaceStore, now_ms: i64
     let id = ui.assignee_target_id; let kind = ui.assignee_target_kind; let ids = ui.assignee_picked.clone()
     ui.overlay = .None; ui.assignee_input.clear(); ui.assignee_sel = 0; ui.assignee_scroll = 0
     if id <= 0 { return UiEffect {} }
-    let (title, prev_due, prev_assignees) = item_snapshot(store, id, kind)
+    let (title, prev_due, prev_assignees, _) = item_snapshot(store, id, kind)
     if title.is_empty() { return UiEffect {} }
     let people = store.people_by_ids(ids)
     let pid = ui.active_project_id
@@ -242,12 +251,13 @@ priv fn begin_edit_message(mut ui: UiState, store: WorkspaceStore, msg_id: i64, 
     ui.inline_mode = .EditMessage
 }
 
-priv fn begin_edit_comment_or_item(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) {
+priv fn begin_edit_own_comment(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) {
     let .Some(it) = selected_item(ui, store, today) else { return }
+    if store.me.id <= 0 { ui.set_toast(.Info, "Waiting for profile sync before editing comments", now_ms); return }
     if it.recording_id > 0 && store.details.get_cloned(it.recording_id) is .Some(det) {
         let cs = det.comments ?? []
         let found: Option<BcComment> = .None
-        for c in cs { if store.me.id == 0 || c.creator.id == store.me.id { found = .Some(c.clone()) } }
+        for c in cs { if c.creator.id == store.me.id { found = .Some(c.clone()) } }
         if found is .Some(c) {
             if block_read_only(mut ui, now_ms) { return }
             ui.compose_parent_id = it.recording_id; ui.compose_target_id = c.id
@@ -255,20 +265,35 @@ priv fn begin_edit_comment_or_item(mut ui: UiState, store: WorkspaceStore, today
             return
         }
     }
+    ui.set_toast(.Info, "No comment of yours to edit on this item", now_ms)
+}
+
+priv fn selected_editable_kind(ui: UiState, store: WorkspaceStore, today: Today) -> Option<(i64, TrashKind)> {
     if ui.scope == .Assignments {
         let id = selected_id(ui, store, today)
-        begin_edit_item(mut ui, store, id, if store.is_card_assignment(id) { .Card } else { .Todo }, now_ms)
-        return
+        return if id > 0 { .Some((id, if store.is_card_assignment(id) { .Card } else { .Todo })) } else { .None }
     }
     if ui.scope == .Project {
-        match active_project_tool(ui, store) {
-            .Todos => { begin_edit_item(mut ui, store, selected_id(ui, store, today), .Todo, now_ms); return }
-            .CardTable => { begin_edit_item(mut ui, store, selected_id(ui, store, today), .Card, now_ms); return }
-            .Messages => { begin_edit_message(mut ui, store, selected_id(ui, store, today), now_ms); return }
-            _ => ()
+        let id = selected_id(ui, store, today)
+        if id <= 0 { return .None }
+        return match active_project_tool(ui, store) {
+            .Todos => .Some((id, .Todo))
+            .CardTable => .Some((id, .Card))
+            .Messages => .Some((id, .Message))
+            _ => .None
         }
     }
-    ui.set_toast(.Info, "No comment of yours to edit on this item", now_ms)
+    .None
+}
+
+priv fn follow_assignment_due_tab(mut ui: UiState, store: WorkspaceStore, today: Today, target_id: i64) {
+    if ui.scope == .Assignments && ui.assign_tab != 0 {
+        let vis = visible_assignments(ui, store, today)
+        if !vis.any({ a => a.id == target_id }) && store.find_assignment(target_id) is .Some(a) {
+            ui.assign_tab = match assignment_bucket(a, today) { 1 => 1, 2 => 2, 3 => 3, 5 => 4, _ => 0 }
+        }
+    }
+    ui.select_id(store, today, target_id)
 }
 
 priv fn queue_trash_recording(mut ui: UiState, mut store: WorkspaceStore, kind: TrashKind, id: i64, now_ms: i64) -> UiEffect needs { HostBridge } {
@@ -478,7 +503,19 @@ priv fn handle_side_panel_key(mut ui: UiState, mut store: WorkspaceStore, code: 
     } else if code == 'c' {
         if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person { start_compose(mut ui, .Comment, it.recording_id, now_ms) }
     } else if code == 'e' {
-        begin_edit_comment_or_item(mut ui, store, today, now_ms)
+        if in_schedule_view(ui, store) { return handle_schedule_key(mut ui, mut store, 'e', 0, today, now_ms) }
+        if selected_editable_kind(ui, store, today) is .Some((id, kind)) {
+            if kind == .Message { begin_edit_message(mut ui, store, id, now_ms) } else { begin_edit_item(mut ui, store, id, kind, now_ms) }
+        }
+    } else if code == 'E' {
+        begin_edit_own_comment(mut ui, store, today, now_ms)
+    } else if code == 'd' {
+        if selected_editable_kind(ui, store, today) is .Some((id, kind)) && (kind == .Todo || kind == .Card) { begin_edit_due(mut ui, store, id, kind, now_ms) }
+    } else if code == 'A' {
+        if selected_editable_kind(ui, store, today) is .Some((id, kind)) && (kind == .Todo || kind == .Card) { begin_assignee_picker(mut ui, store, id, kind, now_ms) }
+    } else if code == 'D' {
+        if in_schedule_view(ui, store) { return handle_schedule_key(mut ui, mut store, 'D', 0, today, now_ms) }
+        if selected_editable_kind(ui, store, today) is .Some((id, kind)) { return queue_trash_recording(mut ui, mut store, kind, id, now_ms) }
     } else if code == 'b' {
         if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_person {
             if !block_read_only(mut ui, now_ms) { ui.compose_target_id = it.recording_id; ui.inline_mode = .BoostPick }
@@ -811,7 +848,7 @@ priv fn build_compose_mutation(mut ui: UiState, mut store: WorkspaceStore, mode:
     match mode {
         .AddTodo => { ui.set_toast(.Info, "Adding to-do…", now_ms); UiEffect { mutation: .Some(.CreateTodo { project_id: pid, todolist_id: target_id, path: store.todo_create_path(pid, target_id), content: text.clone() }) } }
         .EditTodo => {
-            let (prev_title, prev_due, prev_assignees) = item_snapshot(store, target_id, .Todo)
+            let (prev_title, prev_due, prev_assignees, _) = item_snapshot(store, target_id, .Todo)
             store.patch_todo_local(target_id, text, .None, .None)
             ui.set_toast(.Ok, "Updated to-do", now_ms)
             UiEffect { mutation: .Some(.UpdateTodo { project_id: pid, todo_id: target_id, content: text.clone(), due_on: .None, assignee_ids: .None, prev_title, prev_due, prev_assignees, draft: text.clone() }) }
@@ -821,7 +858,7 @@ priv fn build_compose_mutation(mut ui: UiState, mut store: WorkspaceStore, mode:
             if cid <= 0 { UiEffect {} } else { ui.set_toast(.Info, "Adding card…", now_ms); UiEffect { mutation: .Some(.CreateCard { project_id: pid, col_id: cid, title: text.clone() }) } }
         }
         .EditCard => {
-            let (prev_title, prev_due, prev_assignees) = item_snapshot(store, target_id, .Card)
+            let (prev_title, prev_due, prev_assignees, _) = item_snapshot(store, target_id, .Card)
             store.patch_card_local(target_id, text, .None, .None)
             ui.set_toast(.Ok, "Updated card", now_ms)
             UiEffect { mutation: .Some(.UpdateCard { project_id: pid, card_id: target_id, title: text.clone(), due_on: .None, assignee_ids: .None, prev_title, prev_due, prev_assignees, draft: text.clone() }) }
@@ -833,17 +870,17 @@ priv fn build_compose_mutation(mut ui: UiState, mut store: WorkspaceStore, mode:
                 return UiEffect {}
             }
             let kind = ui.compose_target_kind
-            let (prev_title, prev_due, prev_assignees) = item_snapshot(store, target_id, kind)
+            let (prev_title, prev_due, prev_assignees, _) = item_snapshot(store, target_id, kind)
             if prev_title.is_empty() { return UiEffect {} }
             let msg = if iso.is_empty() { "Cleared due date" } else { "Due date → ${iso}" }
             ui.set_toast(.Ok, msg, now_ms)
             if kind == .Card {
                 store.patch_card_local(target_id, prev_title, .Some(iso.clone()), .None)
-                ui.select_id(store, today, target_id)
+                follow_assignment_due_tab(mut ui, store, today, target_id)
                 UiEffect { mutation: .Some(.UpdateCard { project_id: pid, card_id: target_id, title: prev_title.clone(), due_on: .Some(move iso), assignee_ids: .None, prev_title, prev_due, prev_assignees, draft: text.clone() }) }
             } else {
                 store.patch_todo_local(target_id, prev_title, .Some(iso.clone()), .None)
-                ui.select_id(store, today, target_id)
+                follow_assignment_due_tab(mut ui, store, today, target_id)
                 UiEffect { mutation: .Some(.UpdateTodo { project_id: pid, todo_id: target_id, content: prev_title.clone(), due_on: .Some(move iso), assignee_ids: .None, prev_title, prev_due, prev_assignees, draft: text.clone() }) }
             }
         }

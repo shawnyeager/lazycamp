@@ -36,8 +36,8 @@ pub struct FolderContents { pub vaults: Vec<BcVault> = [], pub documents: Vec<Bc
 pub struct PingSyncPayload { pub ping_id: i64 = 0, pub error: str = "", pub lines: Option<Vec<BcChatLine>> = .None, pub synced_ms: i64 = 0 }
 pub struct QuestionSyncPayload { pub question_id: i64 = 0, pub error: str = "", pub answers: Option<Vec<BcQuestionAnswer>> = .None, pub synced_ms: i64 = 0 }
 @derive(Copy) pub struct DetailReq { pub recording_id: i64 = 0, pub body_at: BodySource = .Here, pub has_comments: bool = false, pub asked_ms: i64 = 0 }
-pub struct DetailRep { pub req: DetailReq = DetailReq {}, pub error: str = "", pub body: Option<(str, Vec<BcSubtask>)> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None }
-pub struct ItemDetail { pub body: Option<(str, Vec<BcSubtask>)> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None, pub error: str = "", pub stale: bool = false, pub body_asked: bool = false, pub commented_ms: i64 = 0 }
+pub struct DetailRep { pub req: DetailReq = DetailReq {}, pub error: str = "", pub body: Option<(str, Vec<BcSubtask>)> = .None, pub assignees: Option<Vec<BcPerson>> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None }
+pub struct ItemDetail { pub body: Option<(str, Vec<BcSubtask>)> = .None, pub assignees: Option<Vec<BcPerson>> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None, pub error: str = "", pub stale: bool = false, pub body_asked: bool = false, pub commented_ms: i64 = 0 }
 
 @derive(Copy, Eq)
 pub enum TrashKind { Todo, Card, Message, Schedule }
@@ -384,15 +384,16 @@ pub fn fetch_question_sync_with(mut api: ApiClient, question_id: i64) -> Questio
 pub fn fetch_detail_with(mut api: ApiClient, req: DetailReq) -> DetailRep needs { HostBridge, std.tasks.Tasks } {
     api.offline = false; let id = req.recording_id; let failed: Vec<str> = []
     let body: Option<(str, Vec<BcSubtask>)> = .None
+    let assignees: Option<Vec<BcPerson>> = .None
     let comments: Option<Vec<BcComment>> = .Some([])
     let boosts: Option<Vec<BcBoost>> = .None
     scope {
         let t_b = fork {
             let c = api.fork_child_for("/${id}.json")
-            let r: Option<(str, Vec<BcSubtask>)> = match req.body_at {
+            let r: Option<(str, Vec<BcSubtask>, Vec<BcPerson>)> = match req.body_at {
                 .Here => .None
-                .Todo => if c.get_todo(id) is .Some(td) { .Some((td.description.clone(), td.steps.clone())) } else { .None }
-                .Card => if c.get_card(id) is .Some(cd) { .Some((cd.content.clone(), cd.steps.clone())) } else { .None }
+                .Todo => if c.get_todo(id) is .Some(td) { .Some((td.description.clone(), td.steps.clone(), td.assignees.clone())) } else { .None }
+                .Card => if c.get_card(id) is .Some(cd) { .Some((cd.content.clone(), cd.steps.clone(), cd.assignees.clone())) } else { .None }
             }
             (move r, move c)
         }
@@ -409,12 +410,16 @@ pub fn fetch_detail_with(mut api: ApiClient, req: DetailReq) -> DetailRep needs 
         let (rb, ab) = std.tasks.Task.join_ok(move t_b)
         let (rc, ac) = std.tasks.Task.join_ok(move t_c)
         let (rk, ak) = std.tasks.Task.join_ok(move t_k)
-        body = if req.body_at == .Here { .None } else { check_section(move rb, "description", ab, mut failed) }
+        if req.body_at != .Here {
+            if check_section(move rb, "description", ab, mut failed) is .Some((h, st, ps)) {
+                body = .Some((move h, move st)); assignees = .Some(move ps)
+            }
+        }
         comments = if req.has_comments { check_section(move rc, "comments", ac, mut failed) } else { .Some([]) }
         boosts = move rk
         api.absorb(ab); api.absorb(ac); api.absorb(ak)
     }
-    DetailRep { req, body, comments, boosts, error: sync_error_text(failed) }
+    DetailRep { req, body, assignees, comments, boosts, error: sync_error_text(failed) }
 }
 
 /// Complete/reopen a card assignment by moving it to/from its table's `Kanban::DoneColumn`.
@@ -499,6 +504,10 @@ pub fn WorkspaceStore.apply_detail(mut s: WorkspaceStore, move rep: DetailRep) {
     let id = rep.req.recording_id; let entry = s.details.get_cloned(id) ?? ItemDetail {}
     entry.error = move rep.error; entry.body_asked = rep.req.body_at != .Here
     if rep.body.is_some() { entry.body = move rep.body }
+    if rep.assignees is .Some(ps) {
+        for a in mut s.assignments { if a.id == id { a.assignees = ps.clone(); a.assignees_known = true } }
+        entry.assignees = .Some(move ps)
+    }
     if rep.boosts.is_some() { entry.boosts = move rep.boosts }
     entry.stale = entry.commented_ms > rep.req.asked_ms
     if rep.comments.is_some() && !entry.stale { entry.comments = move rep.comments }
@@ -713,7 +722,11 @@ pub fn WorkspaceStore.patch_todo_local(mut s: WorkspaceStore, todo_id: i64, titl
         if a.id == todo_id {
             a.title = title.clone()
             if due_on is .Some(d) { a.due_on = d.clone() }
+            if assignees is .Some(ps) { a.assignees = ps.clone(); a.assignees_known = true }
         }
+    }
+    if assignees is .Some(ps) && s.details.get_cloned(todo_id) is .Some(det) {
+        det.assignees = .Some(ps.clone()); s.details.insert(todo_id, move det)
     }
 }
 
@@ -731,7 +744,11 @@ pub fn WorkspaceStore.patch_card_local(mut s: WorkspaceStore, card_id: i64, titl
         if a.id == card_id {
             a.title = title.clone()
             if due_on is .Some(d) { a.due_on = d.clone() }
+            if assignees is .Some(ps) { a.assignees = ps.clone(); a.assignees_known = true }
         }
+    }
+    if assignees is .Some(ps) && s.details.get_cloned(card_id) is .Some(det) {
+        det.assignees = .Some(ps.clone()); s.details.insert(card_id, move det)
     }
 }
 

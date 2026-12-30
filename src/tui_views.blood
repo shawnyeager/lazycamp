@@ -371,10 +371,10 @@ priv fn draw_empty_list(mut v: tui.View<UiMsg>, ui: UiState, store: WorkspaceSto
 
 priv fn draw_assignments_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
     let th = v.theme(); let items = visible_assignments(ui, store, today); let sel = clamp_sel(ui.sel(.Assignments), items.len())
-    if ui.inline_mode == .EditTodo || ui.inline_mode == .EditCard {
+    if ui.focus != .Detail && (ui.inline_mode == .EditTodo || ui.inline_mode == .EditCard) {
         draw_inline_input(mut v, "edit_assign", "Edit title", mut ui.compose_input, "Updated title")
         v.spacer(.fixed(1), .fixed(1))
-    } else if ui.inline_mode == .EditDue {
+    } else if ui.focus != .Detail && ui.inline_mode == .EditDue {
         draw_inline_input(mut v, "edit_due", "Due date", mut ui.compose_input, "today, tmrw, +3d, +1w, YYYY-MM-DD, clear")
         v.spacer(.fixed(1), .fixed(1))
     }
@@ -493,10 +493,10 @@ priv fn draw_project_todos(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
         let list = if (store.cur_todolists.find_index { tl => tl.id == ui.compose_target_id }) is .Some(at) { list_title(store.cur_todolists[at]) } else { "To-dos" }
         draw_inline_input(mut v, "add_todo", "Add to ${fit_str(list, 22)}", mut ui.compose_input, "What needs to be done?")
         v.spacer(.fixed(1), .fixed(1))
-    } else if ui.inline_mode == .EditTodo {
+    } else if ui.focus != .Detail && ui.inline_mode == .EditTodo {
         draw_inline_input(mut v, "edit_todo", "Edit to-do", mut ui.compose_input, "Updated to-do title")
         v.spacer(.fixed(1), .fixed(1))
-    } else if ui.inline_mode == .EditDue {
+    } else if ui.focus != .Detail && ui.inline_mode == .EditDue {
         draw_inline_input(mut v, "edit_due", "Due date", mut ui.compose_input, "today, tmrw, +3d, +1w, YYYY-MM-DD, clear")
         v.spacer(.fixed(1), .fixed(1))
     }
@@ -542,10 +542,10 @@ priv fn draw_project_cards(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
     if ui.inline_mode == .AddCard {
         draw_inline_input(mut v, "add_card", "Add to ${cols[csel].title}", mut ui.compose_input, "Card title")
         v.spacer(.fixed(1), .fixed(1))
-    } else if ui.inline_mode == .EditCard {
+    } else if ui.focus != .Detail && ui.inline_mode == .EditCard {
         draw_inline_input(mut v, "edit_card", "Edit card", mut ui.compose_input, "Updated card title")
         v.spacer(.fixed(1), .fixed(1))
-    } else if ui.inline_mode == .EditDue {
+    } else if ui.focus != .Detail && ui.inline_mode == .EditDue {
         draw_inline_input(mut v, "edit_due", "Due date", mut ui.compose_input, "today, tmrw, +3d, +1w, YYYY-MM-DD, clear")
         v.spacer(.fixed(1), .fixed(1))
     }
@@ -606,7 +606,7 @@ priv fn draw_project_messages(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wo
     if ui.inline_mode == .AddMessage {
         draw_inline_input(mut v, "add_msg", "New message", mut ui.compose_input, "Subject (or Subject | Body)")
         v.spacer(.fixed(1), .fixed(1))
-    } else if ui.inline_mode == .EditMessage {
+    } else if ui.focus != .Detail && ui.inline_mode == .EditMessage {
         draw_inline_input(mut v, "edit_msg", "Edit message", mut ui.compose_input, "Subject (or Subject | New body)")
         v.spacer(.fixed(1), .fixed(1))
     }
@@ -649,7 +649,7 @@ priv fn draw_schedule_view(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
         let sel_d = format_iso_date(effective_cal_date(ui, today))
         draw_inline_input(mut v, "add_sched", "New event (${sel_d})", mut ui.compose_input, "Summary (or Summary | 09:30-10:30)")
         v.spacer(.fixed(1), .fixed(1))
-    } else if ui.inline_mode == .EditSchedule {
+    } else if ui.focus != .Detail && ui.inline_mode == .EditSchedule {
         draw_inline_input(mut v, "edit_sched", "Edit event", mut ui.compose_input, "Summary | YYYY-MM-DD HH:MM-HH:MM")
         v.spacer(.fixed(1), .fixed(1))
     }
@@ -1080,6 +1080,10 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
             v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "comment_box", "Comment", mut ui.compose_input, "Write a comment")
         } else if ui.inline_mode == .EditComment {
             v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "edit_comment_box", "Edit comment", mut ui.compose_input, "Updated comment")
+        } else if ui.focus == .Detail && (ui.inline_mode == .EditTodo || ui.inline_mode == .EditCard || ui.inline_mode == .EditMessage || ui.inline_mode == .EditSchedule) {
+            v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "detail_edit_box", "Edit", mut ui.compose_input, "Updated title")
+        } else if ui.focus == .Detail && ui.inline_mode == .EditDue {
+            v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "detail_due_box", "Due date", mut ui.compose_input, "today, tmrw, +3d, +1w, YYYY-MM-DD, clear")
         } else if ui.inline_mode == .BoostPick {
             v.spacer(.fixed(1), .fixed(1))
             v.row(width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>

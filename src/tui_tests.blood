@@ -723,14 +723,18 @@ test "pkg/tui edit, due-date, assignee picker, trash/undo, and read-only guard p
         let eff_asgn = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
         assert ui.overlay == .None && eff_asgn.mutation is .Some(.UpdateTodo { todo_id: 501, assignee_ids: .Some(_), .. })
 
-        // 3. Edit own comment in [4]-Details via 'e'
+        // 3. Edit own comment in [4]-Details via 'E' (and 'e' edits the item itself; me.id==0 never edits others' comments)
         ui.focus = .Detail
-        let _ = handle_key_event(mut ui, mut store, 'e', 0, NOW_MS)
+        let _ = handle_key_event(mut ui, mut store, 'E', 0, NOW_MS)
         assert ui.inline_mode == .EditComment
         assert_clean_frame(mut app, mut ui, store, NOW_MS)
         ui.compose_input.set_text("Updated note")
         let eff_com = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
         assert eff_com.mutation is .Some(.UpdateComment { recording_id: 501, comment_id: 9001, .. })
+        let _ = handle_key_event(mut ui, mut store, 'e', 0, NOW_MS)
+        assert ui.inline_mode == .EditTodo
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
         ui.focus = .Main
 
         // 4. Trash ('D') + Undo ('u') on To-do and Message
@@ -754,7 +758,34 @@ test "pkg/tui edit, due-date, assignee picker, trash/undo, and read-only guard p
         let eff_umsg = handle_key_event(mut ui, mut store, 'u', 0, NOW_MS)
         assert eff_umsg.mutation is .Some(.RestoreRecording { .. }) && store.cur_messages.len() == 1
 
-        // 5. Read-only mode blocks e, d, A, and D cleanly
+        // 5. Cold-start Assignments (empty cur_todos): co-assignees preserved, unknown assignees guarded, Today->tmrw follows item!
+        let cold = WorkspaceStore {
+            authenticated: true,
+            me: BcPerson { id: 1, name: "Shawn Yeager" },
+            people: [BcPerson { id: 1, name: "Shawn Yeager" }, BcPerson { id: 2, name: "Maya Chen" }],
+            assignments: [
+                BcAssignment { id: 701, title: "Joint launch", kind: "todo", due_on: "2026-12-30", assignees: [BcPerson { id: 1, name: "Shawn Yeager" }, BcPerson { id: 2, name: "Maya Chen" }], assignees_known: true },
+                BcAssignment { id: 702, title: "Today peer", kind: "todo", due_on: "2026-12-30", assignees_known: false },
+            ],
+        }
+        let cold_ui = UiState { scope: .Assignments, assign_tab: 2 } // Today tab
+        // Pressing 'A' on 701 with empty cur_todos keeps BOTH Shawn & Maya!
+        let _ = handle_key_event(mut cold_ui, mut cold, 'A', 0, NOW_MS)
+        assert cold_ui.overlay == .Assignees && cold_ui.assignee_picked == [1i64, 2]
+        let eff_keep = handle_key_event(mut cold_ui, mut cold, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_keep.mutation is .Some(.UpdateTodo { todo_id: 701, assignee_ids: .Some(ids), .. }) && ids == [1i64, 2]
+        // Pressing 'A' on 702 with assignees_known=false refuses to invent [me] and prompts load
+        let _ = handle_key_event(mut cold_ui, mut cold, 'j', 0, NOW_MS)
+        let _ = handle_key_event(mut cold_ui, mut cold, 'A', 0, NOW_MS)
+        assert cold_ui.overlay == .None && cold_ui.toast_msg.contains("Loading current assignees")
+        // On Today tab, changing 701 due date to 'tmrw' follows 701 onto Upcoming tab (assign_tab=3)
+        let _ = handle_key_event(mut cold_ui, mut cold, 'k', 0, NOW_MS)
+        let _ = handle_key_event(mut cold_ui, mut cold, 'd', 0, NOW_MS)
+        cold_ui.compose_input.set_text("tmrw")
+        let _ = handle_key_event(mut cold_ui, mut cold, terminal.KEY_ENTER, 0, NOW_MS)
+        assert cold_ui.assign_tab == 3 && selected_id(cold_ui, cold, today_in(cold_ui.zone, NOW_MS)) == 701
+
+        // 6. Read-only mode blocks e, d, A, and D cleanly
         let ro = UiState { scope: .Assignments, active_project_id: 49254752, read_only: true }
         let ro_keys: Vec<u32> = ['e', 'd', 'A', 'D']
         for ch in ro_keys {

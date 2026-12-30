@@ -145,6 +145,7 @@ namespace lazycamp
 @derive(std.Eq, std.Json) pub struct BcAssignment {
     pub id: i64 = 0, pub title: str = "", pub kind: str = "", pub project_id: i64 = 0, pub project_name: str = "", pub list_name: str = ""
     pub due_on: str = "", pub priority: bool = false, pub completed: bool = false, pub comments_count: i64 = -1, pub app_url: str = ""
+    pub assignees: Vec<BcPerson> = [], pub assignees_known: bool = false
 }
 
 @derive(std.Eq, std.Json) pub struct BcActivityEvent {

@@ -32,10 +32,11 @@ def day(n):
     return (TODAY + dt.timedelta(days=n)).isoformat()
 
 
-def todo(i, title, parent=20, due=None, body=None):
+def todo(i, title, parent=20, due=None, body=None, assignees=None):
     return {"id": i, "content": title, "title": title, "type": "todo", "completed": False, "due_on": due,
             "description": f"<p>{body or f'Body of {title}'} <a href='https://example.com/ext/{i}'>Zone of genius</a></p>",
             "has_description": True, "comments_count": 1,
+            "assignees": [ME, BOB] if assignees is None else assignees,
             "bucket": BUCKET, "parent": {"id": parent, "title": "Launch"}, "app_url": f"{APP}/todos/{i}"}
 
 
@@ -663,16 +664,15 @@ def edit_due_assign_trash_and_undo(t, api):
         time.sleep(0.05)
     assert any(w[0] == "PUT" and w[1] == "/todos/1000.json" and w[2].get("due_on") == day(1) for w in api.writes), api.writes
 
-    # 3. Fuzzy assignee picker via 'A' -> filter Bob -> Space toggle -> Enter save
+    # 3. Cold-start Assignments assignee picker preserves BOTH Ada (1) and Bob (2) and sends notify=true
     t.key("A")
-    t.see("Assignees")
-    t.type("bob")
-    t.key("Space", "Enter")
+    t.see("Assignees (2 selected)")
+    t.key("Enter")
     t.see("Assigned")
     end = time.time() + 3.0
-    while not any(w[0] == "PUT" and w[1] == "/todos/1000.json" and 2 in (w[2].get("assignee_ids") or []) for w in api.writes) and time.time() < end:
+    while not any(w[0] == "PUT" and w[1] == "/todos/1000.json" and w[2].get("assignee_ids") == [1, 2] and w[2].get("notify") is True for w in api.writes) and time.time() < end:
         time.sleep(0.05)
-    assert any(w[0] == "PUT" and w[1] == "/todos/1000.json" and 2 in (w[2].get("assignee_ids") or []) for w in api.writes), api.writes
+    assert any(w[0] == "PUT" and w[1] == "/todos/1000.json" and w[2].get("assignee_ids") == [1, 2] and w[2].get("notify") is True for w in api.writes), api.writes
 
     # 4. Trash via 'D' + Undo restore via 'u'
     t.key("D")
@@ -690,6 +690,19 @@ def edit_due_assign_trash_and_undo(t, api):
     while not any(w[0] == "PUT" and w[1] == "/recordings/1000/status/active.json" for w in api.writes) and time.time() < end:
         time.sleep(0.05)
     assert any(w[0] == "PUT" and w[1] == "/recordings/1000/status/active.json" for w in api.writes), api.writes
+
+    # 4b. HTTP 500 write rollback on edit (restores draft & original title) and trash (restores item)
+    api.wfail = True
+    t.key("e")
+    t.type(" doomed")
+    t.key("Enter")
+    t.see("Could not update to-do", 2.5)
+    t.key("Escape")
+    t.see("Task 00 renamed")
+    t.key("D")
+    t.see("Could not trash", 2.5)
+    t.see("Task 00 renamed")
+    api.wfail = False
 
     # 5. Edit Card 00 title and clear due date in Harbor -> Card Table (tab 4)
     t.project(4)

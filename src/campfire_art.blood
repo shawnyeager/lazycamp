@@ -2,17 +2,17 @@
 /// empty-state still, and an interactive truecolor Braille campfire overlay (`Ctrl+K -> Campfire`).
 namespace lazycamp
 
-/// Warm 8-frame rising-ember Braille glyph used in the status bar while syncing or saving.
+/// Warm 8-frame centered Braille spinner used in the status bar while syncing or saving.
 pub fn campfire_sync_glyph(tick: u64) -> str {
     match tick % 8u64 {
-        0 => "⣀"
-        1 => "⣠"
-        2 => "⣤"
-        3 => "⣴"
-        4 => "⣶"
-        5 => "⣷"
-        6 => "⣶"
-        _ => "⣤"
+        0 => "⠋"
+        1 => "⠙"
+        2 => "⠹"
+        3 => "⠸"
+        4 => "⠼"
+        5 => "⠴"
+        6 => "⠦"
+        _ => "⠧"
     }
 }
 
@@ -287,8 +287,8 @@ pub fn paint_campfire_canvas(area: ui.tokens.Area, mut g: terminal.Grid, pal: Pa
 }
 
 test "campfire heat field and canvas render cleanly" {
-    assert campfire_sync_glyph(0) == "⣀"
-    assert campfire_sync_glyph(5) == "⣷"
+    assert campfire_sync_glyph(0) == "⠋"
+    assert campfire_sync_glyph(5) == "⠴"
     let center_hot = campfire_heat_at(40, 36, 40, 40, 24, 12, 3)
     let far_cold = campfire_heat_at(2, 4, 40, 40, 24, 12, 3)
     assert center_hot > 50
