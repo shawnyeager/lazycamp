@@ -320,16 +320,17 @@ priv fn main_panel_meta(ui: UiState, store: WorkspaceStore, today: Today) -> (st
         .Pings => ("Pings", [], 0, move base), .Activity => ("Activity", [], 0, move base), .People => ("People", [], 0, move base)
         .Project => {
             let .Some(proj) = active_project(ui, store) else { return ("Project", [], 0, "0 items") }
-            let tools = enabled_project_tools(proj, !store.cur_hill_chart.dots.is_empty())
-            let t_idx = clamp_sel(ui.active_tool_idx, tools.len())
-            let footer = if tools.is_empty() { "0 tools" } else {
-                match tools[t_idx] {
+            let tabs = enabled_project_tabs(proj, !store.cur_hill_chart.dots.is_empty())
+            let t_idx = clamp_sel(ui.active_tool_idx, tabs.len())
+            let footer = if tabs.is_empty() { "0 tools" } else {
+                match tabs[t_idx].kind {
                     .Campfire => "${visible_chat_lines(ui, store).len()} lines"
-                    .CardTable => { let nc = store.cur_card_table.columns.len(); if nc == 0 { "0 columns" } else { "Col ${clamp_sel(ui.card_col, nc) + 1}/${nc} · ${base}" } }
+                    .CardTable => { let nc = store.cur_card_table.columns.len(); if nc == 0 { "0 columns" } else { "Col ${clamp_sel(ui.card_col, nc) + 1}/${nc} · ${base}${if ui.show_on_hold { " · On hold" } else { "" }}" } }
+                    .Todos => if ui.show_completed_todos { "${base} · completed" } else { move base }
                     _ => move base
                 }
             }
-            (proj.name.clone(), [ tool_label(t) for t in tools ], t_idx, move footer)
+            (proj.name.clone(), [ t.title.clone() for t in tabs ], t_idx, move footer)
         }
     }
 }
@@ -528,9 +529,9 @@ priv fn draw_search_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: Workspa
 
 priv fn draw_project_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
     let .Some(proj) = active_project(ui, store) else { draw_empty_state(mut v, "No projects loaded", "Press R to sync your Basecamp account"); return }
-    let tools = enabled_project_tools(proj, !store.cur_hill_chart.dots.is_empty())
-    if tools.is_empty() { draw_empty_state(mut v, "No enabled tools on this project", "Enable tools in Basecamp project settings"); return }
-    match tools[clamp_sel(ui.active_tool_idx, tools.len())] {
+    let tabs = enabled_project_tabs(proj, !store.cur_hill_chart.dots.is_empty())
+    if tabs.is_empty() { draw_empty_state(mut v, "No enabled tools on this project", "Enable tools in Basecamp project settings"); return }
+    match tabs[clamp_sel(ui.active_tool_idx, tabs.len())].kind {
         .Todos => draw_project_todos(mut v, mut ui, store, today, focused)
         .CardTable => draw_project_cards(mut v, mut ui, store, today, focused)
         .Messages => draw_project_messages(mut v, mut ui, store, today, focused)
@@ -555,7 +556,11 @@ priv fn draw_project_todos(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
         draw_inline_input(mut v, "edit_due", "Due date", mut ui.compose_input, "today, tmrw, +3d, +1w, YYYY-MM-DD, clear")
         v.spacer(.fixed(1), .fixed(1))
     }
-    if items.is_empty() { draw_empty_list(mut v, ui, store, "to-dos", "No open to-dos", "Press a to add a to-do"); return }
+    if ui.inline_mode == .AddStep {
+        draw_inline_input(mut v, "add_step", "Add step", mut ui.compose_input, "Step title")
+        v.spacer(.fixed(1), .fixed(1))
+    }
+    if items.is_empty() { draw_empty_list(mut v, ui, store, "to-dos", if ui.show_completed_todos { "No to-dos" } else { "No open to-dos" }, "Press a to add a to-do · C to show completed"); return }
     v.scroll("todos_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
         let cur_lid = -1i64
         for i in 0..items.len() {
@@ -589,6 +594,10 @@ priv fn draw_project_todos(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
 priv fn draw_project_cards(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
     let th = v.theme(); let cols = store.cur_card_table.columns
     if cols.is_empty() { draw_empty_list(mut v, ui, store, "cards", "No columns on this card table", "Press R to refresh"); return }
+    if ui.inline_mode == .AddStep {
+        draw_inline_input(mut v, "add_step_card", "Add step", mut ui.compose_input, "Step title")
+        v.spacer(.fixed(1), .fixed(1))
+    }
     let csel = clamp_sel(ui.card_col, cols.len())
     let avail_w = if v.width() > 30u16 { (v.width() - 28u16).to_u64() } else { 60u64 }
     let vis = std.num.clamp(avail_w / 26, 1, cols.len())
@@ -617,12 +626,12 @@ priv fn draw_project_cards(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
                 v.row(width: .Fill, height: .fixed(1), gap: 1, padding: .x(1)) { v =>
                     v.text("●", foreground: project_dot_color(ui.palette, col.color))
                     v.text_untrusted(col.title, width: .Fill, foreground: if active { th.title.foreground } else { th.quiet.foreground }, bold: active, cut: .Right)
-                    v.text("${cards.len()}", foreground: if active { th.accent.foreground } else { th.faint.foreground })
+                    v.text("${cards.len()}${if col.on_hold_count > 0 { " · ${col.on_hold_count}h" } else { "" }}", foreground: if active { th.accent.foreground } else { th.faint.foreground })
                 }
                 v.divider(axis: .Horizontal, foreground: if active && focused { th.border_focus } else { th.border })
                 if cards.is_empty() {
                     v.spacer(.fixed(1), .fixed(1))
-                    v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text(if ui.filter_query.is_empty() { "No cards" } else { "No matches" }, foreground: th.faint.foreground) }
+                    v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text(if ui.filter_query.is_empty() { if ui.show_on_hold { "No on-hold cards" } else { "No cards" } } else { "No matches" }, foreground: th.faint.foreground) }
                 } else {
                     v.scroll("kcol_s_${col.id}", width: .Fill, height: .Fill, offset_y: if active { ui.list_scroll } else { 0 }, scrollbar: false) { v =>
                         for ri in 0..cards.len() {
@@ -1088,19 +1097,25 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
                 else if body is .Some((html, steps)) {
                     if html.is_empty() { v.text("No description.", foreground: th.faint.foreground, italic: true) }
                     else { draw_rich_lines_marked(mut v, mut ui, render_rich_html(html, prose_cols), dquery, true) }
-                    if !steps.is_empty() {
+                    if !steps.is_empty() || item.body_at != .Here || store.find_todo(item.recording_id).is_some() || store.find_card(item.recording_id).is_some() {
                         v.spacer(.fixed(1), .fixed(1)); v.text("Steps", foreground: th.title.foreground, bold: true)
+                        let si = 0u64
                         for st in steps {
                             let matched = contains_phrase_ci(st.title, dquery)
                             let is_act = if matched { let idx = ui.detail_match_count; ui.detail_match_count += 1; idx == ui.detail_match_idx } else { false }
                             let hl_st = search_hl_style(th, is_act)
+                            let picked = ui.focus == .Detail && si == clamp_sel(ui.step_sel, steps.len())
                             let base_st = tui.Style { foreground: if st.completed { th.faint.foreground } else { th.text.foreground }, strike: st.completed }
-                            v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+                            v.row(width: .Fill, height: .fixed(1), gap: 1, background: if picked { th.selected } else { clear_bg() }) { v =>
+                                v.text("${si + 1}", foreground: if picked { th.accent.foreground } else { th.faint.foreground })
                                 v.text(if st.completed { "✓" } else { "○" }, foreground: if st.completed { th.ok.foreground } else { th.quiet.foreground })
                                 v.rich(.{ width: .Fill }) { v => emit_text_highlighted(mut v, st.title, "", base_st, dquery, hl_st) }
                             }
                             if is_act { ui.marks.detail_match = v.last_node_index() }
+                            si += 1
                         }
+                        if ui.inline_mode == .AddStep { draw_inline_input(mut v, "add_step_detail", "Add step", mut ui.compose_input, "Step title") }
+                        else { v.text("1-9 toggle step · a add step", foreground: th.faint.foreground) }
                     }
                 } else if !failed { v.text(if store.authenticated { "Loading…" } else { "Sign in to load the description." }, foreground: th.faint.foreground) }
 

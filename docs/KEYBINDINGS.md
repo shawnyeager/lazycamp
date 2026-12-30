@@ -43,9 +43,12 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 
 | Key | Action |
 |---|---|
-| `Space` / `x` | Complete or reopen a to-do or card assignment (non-blocking optimistic write) |
+| `Space` / `x` | Complete or reopen a to-do or Card Table card (moves the card to Done, or back to its origin column). In `[4]─Details`, toggles the selected step |
 | `u` | Undo last completion or trash (`PUT /recordings/{id}/status/active.json`) |
-| `a` | Add a to-do, card, message, doc, or calendar event inline |
+| `a` | Add a to-do, card, message, doc, or calendar event inline. In `[4]─Details` on a to-do or card, add a step |
+| `1`–`9` | In `[4]─Details`, toggle that numbered step on the selected to-do or card |
+| `C` | Show or hide completed to-dos in the project To-dos tool (`GET /todolists/{id}/todos.json?completed=true`) |
+| `w` / `W` | On Card Table: `w` shows or hides the column On-hold drawer; `W` moves the selected card into or out of On-hold |
 | `Ctrl+E` | Open `$VISUAL` / `$EDITOR` for multi-line Markdown + `@mentions` (messages, docs, comments, Campfire, Pings, Check-ins; also works inside any inline composer) |
 | `@` + `Tab` | Autocomplete `@Name` mentions from cached team people (expands to `<bc-attachment sgid="...">` on submit) |
 | `e` / `E` | Edit selected to-do, card, message, doc, or calendar event (`E` in `[4]─Details` edits your latest comment; in Notifications: mark read / mark all read) |

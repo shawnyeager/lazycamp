@@ -187,97 +187,52 @@ pub fn ApiClient.list_projects(mut cli: ApiClient, status: str) -> Option<Vec<Bc
     cli.list_all(if status.is_empty() || status == "active" { "/projects.json" } else { "/projects.json?status=${url_encode(status)}" }, MAX_PAGES, decode_projects)
 }
 
-pub fn ApiClient.list_project_todos(mut cli: ApiClient, proj: BcProject) -> Option<(Vec<BcTodoList>, Vec<BcTodo>)> needs { HostBridge, std.tasks.Tasks } {
-    let todosets: Vec<BcDockTool> = [ t.clone() for t in proj.enabled_tools() if t.name == "todoset" ]
-    if todosets.is_empty() { return .Some(([], [])) }
+priv fn todos_path(base: str, completed: bool) -> str { if completed { "$base?completed=true" } else { base.clone() } }
 
-    let set_results = std.tasks.for_n_bounded(todosets.len(), 4u64) { (si: u64) -> (Option<(Vec<BcTodoList>, Vec<BcTodo>)>, ApiClient) =>
-        let tool = todosets[si].clone()
-        let set_title = if si > 0 { tool.title.clone() } else { "" }
-        let base_cli = cli.fork_child_for("")
-        let ts_opt: Option<BcTodoSet> = .None
-        let tl_opt: Option<Vec<BcTodoList>> = .None
-        scope {
-            let t_ts = fork { let c = base_cli.fork_child_for("/todosets/${tool.id}"); let r = c.get_one("/todosets/${tool.id}.json", decode_todoset); (move r, move c) }
-            let t_tl = fork { let c = base_cli.fork_child_for("/todosets/${tool.id}/todolists"); let r = c.list_all("/todosets/${tool.id}/todolists.json", MAX_PAGES, decode_todolists); (move r, move c) }
-            let (r_ts, a_ts) = std.tasks.Task.join_ok(move t_ts)
-            let (r_tl, a_tl) = std.tasks.Task.join_ok(move t_tl)
-            base_cli.absorb(a_ts); base_cli.absorb(a_tl)
-            ts_opt = move r_ts; tl_opt = move r_tl
-        }
-        let .Some(ts) = move ts_opt else { return (.None, move base_cli) }
-        let .Some(raw_lists) = move tl_opt else { return (.None, move base_cli) }
-
-        let loose_todos: Option<Vec<BcTodo>> = .Some([])
-        let list_results: Vec<(Option<(Vec<BcTodoList>, Vec<BcTodo>)>, ApiClient)> = []
-        scope {
-            let t_loose = fork {
-                let c = base_cli.fork_child_for("/todosets/${tool.id}/todos")
-                let r: Option<Vec<BcTodo>> = if ts.todos_count > 0 { c.list_all("/buckets/${proj.id}/todosets/${tool.id}/todos.json", MAX_PAGES, decode_todos) } else { .Some([]) }
-                (move r, move c)
-            }
-            list_results = std.tasks.for_n_bounded(raw_lists.len(), 6u64) { (li: u64) -> (Option<(Vec<BcTodoList>, Vec<BcTodo>)>, ApiClient) =>
-                let list = raw_lists[li].clone()
-                list.parent_title = set_title.clone()
-                let open = open_in_ratio(list.completed_ratio)
-                let lid = list.id; let ltitle = list.title.clone()
-                let c = base_cli.fork_child_for("/todolists/${lid}")
-                let out_lists: Vec<BcTodoList> = [move list]
-                if open == .Some(0) { return (.Some((move out_lists, [])), move c) }
-                let .Some(direct) = c.list_all("/todolists/${lid}/todos.json", MAX_PAGES, decode_todos) else { return (.None, move c) }
-                let grouped = open != .Some(direct.len().to_i64())
-                let out_todos = move direct
-                if !grouped { return (.Some((move out_lists, move out_todos)), move c) }
-                let .Some(raw_groups) = c.list_all("/todolists/${lid}/groups.json", MAX_PAGES, decode_todolists) else { return (.None, move c) }
-                let open_groups: Vec<BcTodoList> = [ g.clone() for g in raw_groups if open_in_ratio(g.completed_ratio) != .Some(0) ]
-                let grp_results = std.tasks.for_n_bounded(open_groups.len(), 6u64) { gi =>
-                    let grp = open_groups[gi].clone()
-                    let gc = base_cli.fork_child_for("/todolists/${grp.id}")
-                    let r = gc.list_all("/todolists/${grp.id}/todos.json", MAX_PAGES, decode_todos)
-                    (move r, move grp, move gc)
-                }
-                for gr in move grp_results {
-                    let (todos_opt, grp, gc) = move gr
-                    c.absorb(gc)
-                    let .Some(g_todos) = move todos_opt else { return (.None, move c) }
-                    out_todos.append_move(move g_todos)
-                    grp.parent_title = ltitle.clone()
-                    out_lists.push(move grp)
-                }
-                (.Some((move out_lists, move out_todos)), move c)
-            }
-            let (r_loose, a_loose) = std.tasks.Task.join_ok(move t_loose)
-            base_cli.absorb(a_loose)
-            loose_todos = move r_loose
-        }
-        let .Some(loose) = move loose_todos else { return (.None, move base_cli) }
-        let out_lists: Vec<BcTodoList> = []
-        let out_todos: Vec<BcTodo> = []
-        if ts.todos_count > 0 {
-            out_lists.push(BcTodoList { id: tool.id, title: tool.title.clone(), is_todoset: true })
-            out_todos.append_move(move loose)
-        }
-        for lr in move list_results {
-            let (pair_opt, lc) = move lr
-            base_cli.absorb(lc)
-            let .Some((ls, tds)) = move pair_opt else { return (.None, move base_cli) }
-            out_lists.append_move(move ls)
-            out_todos.append_move(move tds)
-        }
-        (.Some((move out_lists, move out_todos)), move base_cli)
+pub fn ApiClient.list_todoset_todos(mut cli: ApiClient, proj: BcProject, tool: BcDockTool, completed: bool) -> Option<(Vec<BcTodoList>, Vec<BcTodo>)> needs { HostBridge } {
+    let ts = cli.get_one("/todosets/${tool.id}.json", decode_todoset)?
+    let raw_lists = cli.list_all("/todosets/${tool.id}/todolists.json", MAX_PAGES, decode_todolists)?
+    let loose_open: Vec<BcTodo> = if ts.todos_count > 0 { cli.list_all("/buckets/${proj.id}/todosets/${tool.id}/todos.json", MAX_PAGES, decode_todos)? } else { [] }
+    let loose_done: Vec<BcTodo> = if completed && ts.completed_loose_todos_count > 0 { cli.list_all(todos_path("/buckets/${proj.id}/todosets/${tool.id}/todos.json", true), MAX_PAGES, decode_todos)? } else { [] }
+    let out_lists: Vec<BcTodoList> = []; let out_todos: Vec<BcTodo> = []
+    if ts.todos_count > 0 || (completed && ts.completed_loose_todos_count > 0) {
+        out_lists.push(BcTodoList { id: tool.id, title: tool.title.clone(), is_todoset: true })
+        out_todos.append_move(loose_open); out_todos.append_move(loose_done)
     }
-
-    let lists: Vec<BcTodoList> = []; let todos: Vec<BcTodo> = []
-    for sr in move set_results {
-        let (pair_opt, sc) = move sr
-        cli.absorb(sc)
-        let .Some((ls, tds)) = move pair_opt else { return .None }
-        lists.append_move(move ls); todos.append_move(move tds)
+    for raw in raw_lists {
+        let list = raw.clone(); let open = open_in_ratio(list.completed_ratio)
+        let lid = list.id; let ltitle = list.title.clone()
+        out_lists.push(list)
+        if open != .Some(0) {
+            let .Some(direct) = cli.list_all("/todolists/${lid}/todos.json", MAX_PAGES, decode_todos) else { return .None }
+            let grouped = open != .Some(direct.len().to_i64())
+            out_todos.append_move(direct)
+            if grouped {
+                let .Some(raw_groups) = cli.list_all("/todolists/${lid}/groups.json", MAX_PAGES, decode_todolists) else { return .None }
+                for grp in raw_groups {
+                    if open_in_ratio(grp.completed_ratio) == .Some(0) && !completed { continue }
+                    let g_open = if open_in_ratio(grp.completed_ratio) != .Some(0) { cli.list_all("/todolists/${grp.id}/todos.json", MAX_PAGES, decode_todos)? } else { [] }
+                    let g_done: Vec<BcTodo> = if completed { cli.list_all(todos_path("/todolists/${grp.id}/todos.json", true), MAX_PAGES, decode_todos)? } else { [] }
+                    out_todos.append_move(g_open); out_todos.append_move(g_done)
+                    let owned = grp.clone(); owned.parent_title = ltitle.clone(); out_lists.push(move owned)
+                }
+            }
+        }
+        if completed {
+            let .Some(done) = cli.list_all(todos_path("/todolists/${lid}/todos.json", true), MAX_PAGES, decode_todos) else { return .None }
+            out_todos.append_move(done)
+        }
     }
-    .Some((move lists, move todos))
+    .Some((move out_lists, move out_todos))
 }
 
 pub fn ApiClient.get_todo(mut cli: ApiClient, id: i64) -> Option<BcTodo> needs { HostBridge } { cli.get_one("/todos/${id}.json", decode_todo) }
+pub fn ApiClient.create_todo_step(mut cli: ApiClient, todo_id: i64, title: str) -> Option<BcSubtask> needs { HostBridge } {
+    cli.post_one("/recordings/${todo_id}/subtasks.json", encode_create_step(title), decode_subtask)
+}
+pub fn ApiClient.set_todo_step_completed(mut cli: ApiClient, step_id: i64, done: bool) -> bool needs { HostBridge } {
+    if done { cli.post("/subtasks/${step_id}/completion.json", "").ok } else { cli.delete("/subtasks/${step_id}/completion.json").ok }
+}
 pub fn ApiClient.create_todo(mut cli: ApiClient, path: str, content: str, desc: str, due_on: str) -> Option<BcTodo> needs { HostBridge } {
     cli.post_one(path, encode_create_todo(content, desc, "", due_on, []), decode_todo)
 }
@@ -316,8 +271,20 @@ pub fn ApiClient.get_card_table(mut cli: ApiClient, table_id: i64) -> Option<BcC
         let .Some(cards) = move cards_opt else { return .None }
         tbl.columns[i].cards_count = cards.len().to_i64()
         tbl.columns[i].cards = move cards
+        if tbl.columns[i].on_hold_id > 0 || tbl.columns[i].on_hold_count > 0 {
+            let hold_url = if !tbl.columns[i].on_hold_url.is_empty() { tbl.columns[i].on_hold_url.clone() }
+                else if tbl.columns[i].on_hold_id > 0 { "/card_tables/lists/${tbl.columns[i].on_hold_id}/cards.json" } else { "" }
+            if !hold_url.is_empty() {
+                let .Some(held) = cli.list_all(hold_url, MAX_PAGES, decode_cards) else { return .None }
+                tbl.columns[i].on_hold_count = held.len().to_i64()
+                tbl.columns[i].on_hold_cards = move held
+            }
+        }
     }
     .Some(move tbl)
+}
+pub fn ApiClient.enable_column_on_hold(mut cli: ApiClient, col_id: i64) -> Option<BcCardColumn> needs { HostBridge } {
+    cli.post_one("/card_tables/columns/${col_id}/on_hold.json", "", decode_card_column)
 }
 pub fn ApiClient.get_card(mut cli: ApiClient, id: i64) -> Option<BcCard> needs { HostBridge } { cli.get_one("/card_tables/cards/${id}.json", decode_card) }
 pub fn ApiClient.create_card(mut cli: ApiClient, col_id: i64, title: str, content: str, due_on: str) -> Option<BcCard> needs { HostBridge } {
@@ -328,6 +295,12 @@ pub fn ApiClient.update_card(mut cli: ApiClient, id: i64, title: str, content: O
 }
 pub fn ApiClient.move_card(mut cli: ApiClient, card_id: i64, col_id: i64, pos: i64) -> bool needs { HostBridge } {
     cli.post("/card_tables/cards/${card_id}/moves.json", encode_move_card(col_id, pos)).ok
+}
+pub fn ApiClient.create_card_step(mut cli: ApiClient, card_id: i64, title: str) -> Option<BcSubtask> needs { HostBridge } {
+    cli.post_one("/card_tables/cards/${card_id}/steps.json", encode_create_step(title), decode_subtask)
+}
+pub fn ApiClient.set_card_step_completed(mut cli: ApiClient, step_id: i64, done: bool) -> bool needs { HostBridge } {
+    cli.put("/card_tables/steps/${step_id}/completions.json", encode_step_completion(done)).ok
 }
 
 pub fn ApiClient.columns_beside(mut cli: ApiClient, col_id: i64) -> Option<Vec<BcCardColumn>> needs { HostBridge } {

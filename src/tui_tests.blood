@@ -82,6 +82,8 @@ priv fn make_fixture_store() -> WorkspaceStore {
                 content: "Finalize Q1 partner rollout", due_on: "2026-12-28",
                 assignees: [maya.clone()],
                 description: "<p>Confirm onboarding checklist before Friday.</p>",
+                steps: [BcSubtask { id: 510, parent_id: 501, title: "Confirm checklist" }],
+                subtasks_count: 1,
             },
             BcTodo {
                 id: 504, todolist_id: 301,
@@ -100,12 +102,17 @@ priv fn make_fixture_store() -> WorkspaceStore {
             id: 102, title: "Delivery",
             columns: [
                 BcCardColumn {
-                    id: 401, title: "Triage", color: "blue", cards_count: 1,
-                    cards: [BcCard { id: 801, column_id: 401, title: "Partner API onboarding", due_on: "2026-12-30", assignees: [maya.clone()], subtasks_completed: 1, subtasks_count: 2 }],
+                    id: 401, title: "Triage", color: "blue", cards_count: 1, kind: "Kanban::Triage",
+                    on_hold_id: 411, on_hold_count: 1,
+                    on_hold_cards: [BcCard { id: 811, column_id: 411, title: "Paused partner card" }],
+                    cards: [BcCard { id: 801, column_id: 401, title: "Partner API onboarding", due_on: "2026-12-30", assignees: [maya.clone()], subtasks_completed: 1, subtasks_count: 2, steps: [BcSubtask { id: 812, parent_id: 801, title: "Collect API keys", completed: true }, BcSubtask { id: 813, parent_id: 801, title: "Share sandbox" }] }],
                 },
                 BcCardColumn {
-                    id: 402, title: "In Progress", color: "green", cards_count: 1,
+                    id: 402, title: "In Progress", color: "green", cards_count: 1, kind: "Kanban::Column",
                     cards: [BcCard { id: 802, column_id: 402, title: "Enterprise SSO", assignees: [elena.clone()], comments_count: 2 }],
+                },
+                BcCardColumn {
+                    id: 403, title: "Done", color: "green", cards_count: 0, kind: "Kanban::DoneColumn",
                 },
             ],
         },
@@ -897,7 +904,7 @@ test "pkg/tui global search, debounce/seq, jump-to-context, and read-only pass c
         assert selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 802
         assert eff_jump.sync is .Some(.Project { .. }) && ui.pending_jump is .Some(PendingJump { project_id: 49254752, tool: .CardTable, recording_id: 802, folder_id: 0 })
         // Applying pending jump after async project sync preserves exact selection and clears pending_jump
-        assert apply_pending_jump(mut ui, store, today_in(ui.zone, NOW_MS))
+        assert apply_pending_jump(mut ui, mut store, today_in(ui.zone, NOW_MS))
         assert ui.pending_jump.is_none() && selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 802
 
         // 4b. Nested Document jump pushes parent folder, syncs Folder, and selects nested doc when folder arrives
@@ -908,7 +915,7 @@ test "pkg/tui global search, debounce/seq, jump-to-context, and read-only pass c
         let eff_nested = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
         assert eff_nested.sync is .Some(.Folder { folder_id: 41 }) && eff_nested.sync_extra is .Some(.Project { .. }) && open_folder_id(ui) == 41
         store.apply_folder_sync(FolderSyncPayload { folder_id: 41, documents: .Some([BcDocument { id: 498, title: "Other" }, BcDocument { id: 499, title: "Nested doc" }]) })
-        assert apply_pending_jump(mut ui, store, today_in(ui.zone, NOW_MS))
+        assert apply_pending_jump(mut ui, mut store, today_in(ui.zone, NOW_MS))
         assert selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 499
 
         // 5. Ctrl+K with non-matching query jumps straight into Search Basecamp
@@ -1064,5 +1071,86 @@ test "pkg/tui Ctrl+E external EDITOR authoring, @mentions completion, docs, draf
         let ro_ui = UiState { active_project_id: 49254752, read_only: true }
         let eff_ro = handle_key_event(mut ro_ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
         assert eff_ro.editor.is_none() && eff_ro.mutation.is_none() && ro_ui.toast_msg.contains("Read-only")
+    }
+}
+
+test "pkg/tui card table and to-do completeness: steps, on-hold, Space done, completed toggle, multi-tool tabs" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.projects[0].dock.push(BcDockTool { id: 108, name: "kanban_board", title: "Ops Board", enabled: true, position: 9 })
+        store.projects[0].dock.push(BcDockTool { id: 109, name: "todoset", title: "Learning", enabled: true, position: 10 })
+        let tabs = enabled_project_tabs(store.projects[0], true)
+        assert tabs.any { t => t.kind == .CardTable && t.title == "Ops Board" }
+        assert tabs.any { t => t.kind == .Todos && t.title == "Learning" }
+
+        let ui = UiState { scope: .Project, active_project_id: 49254752, term_cols: 132u16, term_rows: 36u16 }
+        let app = tui.TestApp.new<UiMsg>(132u16, 36u16)
+        app.rt.set_theme(ui.palette.tui_theme.clone())
+
+        // Completed to-dos stay hidden until C
+        assert !visible_project_todos(ui, store).any { td => td.id == 504 }
+        let eff_c = handle_key_event(mut ui, mut store, 'C', 0, NOW_MS)
+        assert ui.show_completed_todos && eff_c.sync.is_some()
+        assert visible_project_todos(ui, store).any { td => td.id == 504 }
+
+        // Details: numbered step toggle and inline create
+        ui.show_completed_todos = false
+        ui.focus = .Detail; ui.detail_open = true
+        let eff_step = handle_key_event(mut ui, mut store, '1', 0, NOW_MS)
+        assert eff_step.mutation is .Some(.SetStepCompleted { step_id: 510, done: true, is_card: false, .. })
+        assert store.find_todo(501).unwrap_or(BcTodo {}).steps[0].completed
+        apply_mutation_rep(mut ui, mut store, MutationRep { ok: false, error: "HTTP 500", outcome: .StepCompleted { parent_id: 501, step_id: 510, done: true, title: "Confirm checklist" } }, NOW_MS)
+        assert !store.find_todo(501).unwrap_or(BcTodo {}).steps[0].completed
+        let _ = handle_key_event(mut ui, mut store, 'a', 0, NOW_MS)
+        assert ui.inline_mode == .AddStep
+        ui.compose_input.set_text("Book room")
+        let eff_add = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_add.mutation is .Some(.CreateStep { parent_id: 501, is_card: false, .. })
+
+        // Card Table: Space moves to Done, u restores, w shows on-hold, W moves
+        ui.focus = .Main; ui.detail_open = false
+        if (tabs.find_index { t => t.kind == .CardTable && t.tool_id == 102 }) is .Some(ci) { ui.active_tool_idx = ci }
+        ui.card_col = 0
+        let eff_done = handle_key_event(mut ui, mut store, ' ', 0, NOW_MS)
+        assert eff_done.mutation is .Some(.SetCompleted { todo_id: 801, done: true, is_card: true, .. })
+        assert store.cur_card_table.columns[2].cards.any { c => c.id == 801 }
+        let _ = handle_key_event(mut ui, mut store, 'u', 0, NOW_MS)
+        assert store.cur_card_table.columns[0].cards.any { c => c.id == 801 }
+        let _ = handle_key_event(mut ui, mut store, 'w', 0, NOW_MS)
+        assert ui.show_on_hold && selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 811
+        let _ = handle_key_event(mut ui, mut store, 'w', 0, NOW_MS)
+        let eff_hold = handle_key_event(mut ui, mut store, 'W', 0, NOW_MS)
+        assert eff_hold.mutation is .Some(.MoveCardHold { card_id: 801, .. })
+        assert store.cur_card_table.columns[0].on_hold_cards.any { c => c.id == 801 }
+
+        ui.card_col = 1; ui.set_sel(.Cards, 0)
+        let ro = UiState { scope: .Project, active_project_id: 49254752, read_only: true, active_tool_idx: ui.active_tool_idx, card_col: 1 }
+        let blocked = handle_key_event(mut ro, mut store, ' ', 0, NOW_MS)
+        assert blocked.mutation.is_none() && ro.toast_msg.contains("Read-only")
+
+        ui.show_on_hold = false
+        store.project_caches.insert(49254752, ProjectCache {
+            project_id: 49254752,
+            todo_sets: [
+                CachedTodos { tool_id: 101, lists: store.cur_todolists.clone(), todos: store.cur_todos.clone() },
+                CachedTodos { tool_id: 109, lists: [BcTodoList { id: 109, title: "Learning", is_todoset: true }], todos: [BcTodo { id: 590, todolist_id: 109, content: "Second set todo" }] },
+            ],
+            card_tables: [
+                CachedCards { tool_id: 102, table: store.cur_card_table.clone() },
+                CachedCards { tool_id: 108, table: BcCardTable { id: 108, title: "Ops Board", columns: [BcCardColumn { id: 480, title: "Inbox", cards: [BcCard { id: 880, column_id: 480, title: "Ops card" }] }] } },
+            ],
+        })
+        store.active_tool_id = 102
+        store.sync_cur_into_cache()
+        store.show_cached_tool(109)
+        assert store.cur_todos.any { td => td.id == 590 }
+        store.show_cached_tool(108)
+        assert store.cur_card_table.columns[0].cards.any { c => c.id == 880 }
+        assert store.tool_holding(.CardTable, 880) == 108
+        assert store.tool_holding(.Todos, 590) == 109
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        ui.overlay = .Help
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("Quit")
     }
 }

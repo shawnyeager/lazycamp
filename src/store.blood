@@ -3,11 +3,31 @@
 namespace lazycamp
 
 @derive(std.Json)
+pub struct CachedTodos { pub tool_id: i64 = 0, pub lists: Vec<BcTodoList> = [], pub todos: Vec<BcTodo> = [] }
+@derive(std.Json)
+pub struct CachedCards { pub tool_id: i64 = 0, pub table: BcCardTable = BcCardTable {} }
+@derive(std.Json)
+pub struct CachedChat { pub tool_id: i64 = 0, pub lines: Vec<BcChatLine> = [] }
+@derive(std.Json)
+pub struct CachedMessages { pub tool_id: i64 = 0, pub messages: Vec<BcMessage> = [] }
+@derive(std.Json)
+pub struct CachedSchedule { pub tool_id: i64 = 0, pub entries: Vec<BcScheduleEntry> = [] }
+@derive(std.Json)
+pub struct CachedQuestions { pub tool_id: i64 = 0, pub questions: Vec<BcQuestion> = [] }
+@derive(std.Json)
+pub struct CachedVault {
+    pub tool_id: i64 = 0, pub vaults: Vec<BcVault> = [], pub documents: Vec<BcDocument> = [], pub uploads: Vec<BcUpload> = []
+}
+
+@derive(std.Json)
 pub struct ProjectCache {
     pub project_id: i64 = 0, pub todolists: Vec<BcTodoList> = [], pub todos: Vec<BcTodo> = []
     pub hill_chart: BcHillChart = BcHillChart {}, pub card_table: BcCardTable = BcCardTable {}
     pub chat_lines: Vec<BcChatLine> = [], pub messages: Vec<BcMessage> = [], pub schedule: Vec<BcScheduleEntry> = []
     pub questions: Vec<BcQuestion> = [], pub vaults: Vec<BcVault> = [], pub documents: Vec<BcDocument> = [], pub uploads: Vec<BcUpload> = []
+    pub todo_sets: Vec<CachedTodos> = [], pub card_tables: Vec<CachedCards> = [], pub chats: Vec<CachedChat> = []
+    pub boards: Vec<CachedMessages> = [], pub schedules: Vec<CachedSchedule> = [], pub questionnaires: Vec<CachedQuestions> = []
+    pub vault_tools: Vec<CachedVault> = []
     pub synced_ms: i64 = 0
 }
 
@@ -24,6 +44,9 @@ pub struct ProjectSyncPayload {
     pub hill_chart: Option<BcHillChart> = .None, pub card_table: Option<BcCardTable> = .None, pub chat_lines: Option<Vec<BcChatLine>> = .None
     pub messages: Option<Vec<BcMessage>> = .None, pub schedule: Option<Vec<BcScheduleEntry>> = .None, pub questions: Option<Vec<BcQuestion>> = .None
     pub vaults: Option<Vec<BcVault>> = .None, pub documents: Option<Vec<BcDocument>> = .None, pub uploads: Option<Vec<BcUpload>> = .None
+    pub todo_sets: Option<Vec<CachedTodos>> = .None, pub card_tables: Option<Vec<CachedCards>> = .None, pub chats: Option<Vec<CachedChat>> = .None
+    pub boards: Option<Vec<CachedMessages>> = .None, pub schedules: Option<Vec<CachedSchedule>> = .None, pub questionnaires: Option<Vec<CachedQuestions>> = .None
+    pub vault_tools: Option<Vec<CachedVault>> = .None
     pub synced_ms: i64 = 0
 }
 
@@ -79,6 +102,9 @@ pub enum MutationReq {
     UpdateComment { recording_id: i64, comment_id: i64, content: str, prev_content: str, draft: str }
     TrashRecording { backup: TrashBackup }
     RestoreRecording { backup: TrashBackup }
+    SetStepCompleted { parent_id: i64, step_id: i64, done: bool, is_card: bool, title: str }
+    CreateStep { parent_id: i64, is_card: bool, title: str, temp_id: i64 }
+    MoveCardHold { card_id: i64, from_col_id: i64, target_col_id: i64, parent_col_id: i64, enable_hold: bool, target_title: str }
 }
 
 pub enum MutationOutcome {
@@ -111,6 +137,9 @@ pub enum MutationOutcome {
     UpdatedComment { recording_id: i64, comment_id: i64, prev_content: str, draft: str, comment: Option<BcComment> }
     TrashedRecording { backup: TrashBackup }
     RestoredRecording { backup: TrashBackup }
+    StepCompleted { parent_id: i64, step_id: i64, done: bool, title: str }
+    CreatedStep { parent_id: i64, temp_id: i64, draft: str, step: Option<BcSubtask> }
+    MovedCardHold { card_id: i64, from_col_id: i64, target_col_id: i64, parent_col_id: i64, hold_id: i64, target_title: str }
 }
 
 pub struct MutationRep { pub ok: bool = false, pub error: str = "", pub fresh_tokens: Vec<str> = [], pub outcome: MutationOutcome = .None }
@@ -127,6 +156,7 @@ pub struct WorkspaceStore {
     pub cur_chat_lines: Vec<BcChatLine> = [], pub cur_messages: Vec<BcMessage> = [], pub cur_schedule: Vec<BcScheduleEntry> = []
     pub cur_questions: Vec<BcQuestion> = [], pub cur_vaults: Vec<BcVault> = [], pub cur_documents: Vec<BcDocument> = [], pub cur_uploads: Vec<BcUpload> = []
     pub folders: Map<i64, FolderContents> = Map.new()
+    pub active_tool_id: i64 = 0
     pub ping_lines: Map<i64, Vec<BcChatLine>> = Map.new()
     pub question_answers: Map<i64, Vec<BcQuestionAnswer>> = Map.new()
     pub details: Map<i64, ItemDetail> = Map.new()
@@ -305,54 +335,93 @@ pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<SyncRep>) 
     ok_send
 }
 
-pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject) -> ProjectSyncPayload needs { HostBridge, std.tasks.Tasks } {
+pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: bool) -> ProjectSyncPayload needs { HostBridge, std.tasks.Tasks } {
     api.offline = false; let failed: Vec<str> = []
     let out = ProjectSyncPayload { project_id: proj.id, synced_ms: host_wall_ms() }
-    let ts_id = (proj.find_tool("todoset") ?? BcDockTool {}).id
-    let kb_id = (proj.find_tool("kanban_board") ?? BcDockTool {}).id
-    let ch_id = (proj.find_tool("chat") ?? BcDockTool {}).id
-    let mb_id = (proj.find_tool("message_board") ?? BcDockTool {}).id
-    let sc_id = (proj.find_tool("schedule") ?? BcDockTool {}).id
-    let q_id  = (proj.find_tool("questionnaire") ?? BcDockTool {}).id
-    let v_id  = (proj.find_tool("vault") ?? BcDockTool {}).id
+    let todosets = proj.find_tools("todoset")
+    let boards_kb = proj.find_tools("kanban_board")
+    let chats = proj.find_tools("chat")
+    let boards_mb = proj.find_tools("message_board")
+    let schedules = proj.find_tools("schedule")
+    let questions = proj.find_tools("questionnaire")
+    let vaults = proj.find_tools("vault")
+    let ts_id = if todosets.is_empty() { 0i64 } else { todosets[0].id }
 
-    scope {
-        let t_td = fork { let c = api.fork_child_for(""); let r = c.list_project_todos(proj.clone()); (move r, move c) }
-        let t_hc = fork { let c = api.fork_child_for("/hill"); let r: Option<BcHillChart> = if ts_id > 0 { c.get_hill_chart(ts_id) } else { .Some(BcHillChart {}) }; (move r, move c) }
-        let t_kb = fork { let c = api.fork_child_for("/card_tables"); let r: Option<BcCardTable> = if kb_id > 0 { c.get_card_table(kb_id) } else { .Some(BcCardTable {}) }; (move r, move c) }
-        let t_ch = fork { let c = api.fork_child_for("/chats/${ch_id}"); let r: Option<Vec<BcChatLine>> = if ch_id > 0 { c.list_chat_lines(ch_id) } else { .Some([]) }; (move r, move c) }
-        let t_mb = fork { let c = api.fork_child_for("/message_boards/${mb_id}"); let r: Option<Vec<BcMessage>> = if mb_id > 0 { c.list_messages(mb_id) } else { .Some([]) }; (move r, move c) }
-        let t_sc = fork { let c = api.fork_child_for("/schedules/${sc_id}"); let r: Option<Vec<BcScheduleEntry>> = if sc_id > 0 { c.list_schedule_entries(sc_id) } else { .Some([]) }; (move r, move c) }
-        let t_q  = fork { let c = api.fork_child_for("/questionnaires/${q_id}"); let r: Option<Vec<BcQuestion>> = if q_id > 0 { c.list_questions(q_id) } else { .Some([]) }; (move r, move c) }
-        let t_vs = fork { let c = api.fork_child_for("/vaults/${v_id}/vaults"); let r: Option<Vec<BcVault>> = if v_id > 0 { c.list_vaults(v_id) } else { .Some([]) }; (move r, move c) }
-        let t_ds = fork { let c = api.fork_child_for("/vaults/${v_id}/documents"); let r: Option<Vec<BcDocument>> = if v_id > 0 { c.list_documents(v_id) } else { .Some([]) }; (move r, move c) }
-        let t_us = fork { let c = api.fork_child_for("/vaults/${v_id}/uploads"); let r: Option<Vec<BcUpload>> = if v_id > 0 { c.list_uploads(v_id) } else { .Some([]) }; (move r, move c) }
-
-        let (r_td, a_td) = std.tasks.Task.join_ok(move t_td)
-        let (r_hc, a_hc) = std.tasks.Task.join_ok(move t_hc)
-        let (r_kb, a_kb) = std.tasks.Task.join_ok(move t_kb)
-        let (r_ch, a_ch) = std.tasks.Task.join_ok(move t_ch)
-        let (r_mb, a_mb) = std.tasks.Task.join_ok(move t_mb)
-        let (r_sc, a_sc) = std.tasks.Task.join_ok(move t_sc)
-        let (r_q,  a_q)  = std.tasks.Task.join_ok(move t_q)
-        let (r_vs, a_vs) = std.tasks.Task.join_ok(move t_vs)
-        let (r_ds, a_ds) = std.tasks.Task.join_ok(move t_ds)
-        let (r_us, a_us) = std.tasks.Task.join_ok(move t_us)
-
-        out.todos = check_section(move r_td, "to-dos", a_td, mut failed)
-        out.hill_chart = check_section(move r_hc, "hill chart", a_hc, mut failed)
-        out.card_table = check_section(move r_kb, "cards", a_kb, mut failed)
-        out.chat_lines = check_section(move r_ch, "Campfire", a_ch, mut failed)
-        out.messages = check_section(move r_mb, "messages", a_mb, mut failed)
-        out.schedule = check_section(move r_sc, "schedule", a_sc, mut failed)
-        out.questions = check_section(move r_q, "check-ins", a_q, mut failed)
-        out.vaults = check_section(move r_vs, "folders", a_vs, mut failed)
-        out.documents = check_section(move r_ds, "docs", a_ds, mut failed)
-        out.uploads = check_section(move r_us, "files", a_us, mut failed)
-
-        api.absorb(a_td); api.absorb(a_hc); api.absorb(a_kb); api.absorb(a_ch); api.absorb(a_mb)
-        api.absorb(a_sc); api.absorb(a_q); api.absorb(a_vs); api.absorb(a_ds); api.absorb(a_us)
+    let todo_sets: Vec<CachedTodos> = []
+    for tool in todosets {
+        if api.list_todoset_todos(proj, tool, completed) is .Some((ls, tds)) {
+            todo_sets.push(CachedTodos { tool_id: tool.id, lists: ls, todos: tds })
+        } else { failed.push("to-dos (${api.last_error})") }
     }
+    if !todo_sets.is_empty() {
+        out.todos = .Some((todo_sets[0].lists.clone(), todo_sets[0].todos.clone()))
+        out.todo_sets = .Some(todo_sets.clone())
+    } else if todosets.is_empty() {
+        out.todos = .Some(([], [])); out.todo_sets = .Some([])
+    }
+
+    let card_tables: Vec<CachedCards> = []
+    for tool in boards_kb {
+        if api.get_card_table(tool.id) is .Some(tbl) { card_tables.push(CachedCards { tool_id: tool.id, table: tbl }) }
+        else { failed.push("cards (${api.last_error})") }
+    }
+    if !card_tables.is_empty() { out.card_table = .Some(card_tables[0].table.clone()) }
+    else if boards_kb.is_empty() { out.card_table = .Some(BcCardTable {}) }
+    out.card_tables = .Some(move card_tables)
+
+    let chat_sets: Vec<CachedChat> = []
+    for tool in chats {
+        if api.list_chat_lines(tool.id) is .Some(lines) { chat_sets.push(CachedChat { tool_id: tool.id, lines: move lines }) }
+        else { failed.push("Campfire (${api.last_error})") }
+    }
+    if !chat_sets.is_empty() { out.chat_lines = .Some(chat_sets[0].lines.clone()) }
+    else if chats.is_empty() { out.chat_lines = .Some([]) }
+    out.chats = .Some(move chat_sets)
+
+    let board_sets: Vec<CachedMessages> = []
+    for tool in boards_mb {
+        if api.list_messages(tool.id) is .Some(msgs) { board_sets.push(CachedMessages { tool_id: tool.id, messages: move msgs }) }
+        else { failed.push("messages (${api.last_error})") }
+    }
+    if !board_sets.is_empty() { out.messages = .Some(board_sets[0].messages.clone()) }
+    else if boards_mb.is_empty() { out.messages = .Some([]) }
+    out.boards = .Some(move board_sets)
+
+    let sched_sets: Vec<CachedSchedule> = []
+    for tool in schedules {
+        if api.list_schedule_entries(tool.id) is .Some(entries) { sched_sets.push(CachedSchedule { tool_id: tool.id, entries: move entries }) }
+        else { failed.push("schedule (${api.last_error})") }
+    }
+    if !sched_sets.is_empty() { out.schedule = .Some(sched_sets[0].entries.clone()) }
+    else if schedules.is_empty() { out.schedule = .Some([]) }
+    out.schedules = .Some(move sched_sets)
+
+    let q_sets: Vec<CachedQuestions> = []
+    for tool in questions {
+        if api.list_questions(tool.id) is .Some(qs) { q_sets.push(CachedQuestions { tool_id: tool.id, questions: move qs }) }
+        else { failed.push("check-ins (${api.last_error})") }
+    }
+    if !q_sets.is_empty() { out.questions = .Some(q_sets[0].questions.clone()) }
+    else if questions.is_empty() { out.questions = .Some([]) }
+    out.questionnaires = .Some(move q_sets)
+
+    let vault_sets: Vec<CachedVault> = []
+    for tool in vaults {
+        let vs = api.list_vaults(tool.id); let ds = api.list_documents(tool.id); let us = api.list_uploads(tool.id)
+        if vs is .Some(v) && ds is .Some(d) && us is .Some(u) {
+            vault_sets.push(CachedVault { tool_id: tool.id, vaults: v, documents: d, uploads: u })
+        } else { failed.push("docs (${api.last_error})") }
+    }
+    if !vault_sets.is_empty() {
+        out.vaults = .Some(vault_sets[0].vaults.clone()); out.documents = .Some(vault_sets[0].documents.clone()); out.uploads = .Some(vault_sets[0].uploads.clone())
+    } else if vaults.is_empty() {
+        out.vaults = .Some([]); out.documents = .Some([]); out.uploads = .Some([])
+    }
+    out.vault_tools = .Some(move vault_sets)
+
+    if ts_id > 0 { out.hill_chart = check_section(api.get_hill_chart(ts_id), "hill chart", api, mut failed) }
+    else { out.hill_chart = .Some(BcHillChart {}) }
+
     out.synced_ms = host_wall_ms()
     out.error = sync_error_text(failed); out
 }
@@ -522,6 +591,22 @@ pub fn execute_mutation(mut api: ApiClient, mut card_origins: Map<i64, i64>, mov
             let rid = backup.recording_id
             mut_rep(api, api.restore_recording(rid), .RestoredRecording { backup: move backup })
         }
+        .SetStepCompleted { parent_id, step_id, done, is_card, title } => {
+            let ok = if is_card { api.set_card_step_completed(step_id, done) } else { api.set_todo_step_completed(step_id, done) }
+            mut_rep(api, ok, .StepCompleted { parent_id, step_id, done, title })
+        }
+        .CreateStep { parent_id, is_card, title, temp_id } => {
+            let r = if is_card { api.create_card_step(parent_id, title) } else { api.create_todo_step(parent_id, title) }
+            mut_rep(api, r.is_some(), .CreatedStep { parent_id, temp_id, draft: title, step: move r })
+        }
+        .MoveCardHold { card_id, from_col_id, target_col_id, parent_col_id, enable_hold, target_title } => {
+            let hold_id = target_col_id
+            if enable_hold && hold_id <= 0 {
+                if api.enable_column_on_hold(parent_col_id) is .Some(col) { hold_id = col.on_hold_id }
+            }
+            let ok = hold_id > 0 && api.move_card(card_id, hold_id, 1)
+            mut_rep(api, ok, .MovedCardHold { card_id, from_col_id, target_col_id: hold_id, parent_col_id, hold_id, target_title })
+        }
     }
 }
 
@@ -609,6 +694,13 @@ pub fn WorkspaceStore.apply_project_sync(mut s: WorkspaceStore, move p: ProjectS
     if move p.vaults is .Some(v) { pc.vaults = move v }
     if move p.documents is .Some(v) { pc.documents = move v }
     if move p.uploads is .Some(v) { pc.uploads = move v }
+    if move p.todo_sets is .Some(v) { pc.todo_sets = move v }
+    if move p.card_tables is .Some(v) { pc.card_tables = move v }
+    if move p.chats is .Some(v) { pc.chats = move v }
+    if move p.boards is .Some(v) { pc.boards = move v }
+    if move p.schedules is .Some(v) { pc.schedules = move v }
+    if move p.questionnaires is .Some(v) { pc.questionnaires = move v }
+    if move p.vault_tools is .Some(v) { pc.vault_tools = move v }
     s.project_caches.insert(pid, move pc); s.persist_project(pid)
     if s.loaded_project_id == pid { let _ = s.activate_cached_project(pid) }
 }
@@ -622,18 +714,72 @@ pub fn WorkspaceStore.activate_cached_project(mut s: WorkspaceStore, project_id:
     s.cur_card_table = move pc.card_table; s.cur_chat_lines = move pc.chat_lines; s.cur_messages = move pc.messages
     s.cur_schedule = move pc.schedule; s.cur_questions = move pc.questions; s.cur_vaults = move pc.vaults
     s.cur_documents = move pc.documents; s.cur_uploads = move pc.uploads
+    s.show_cached_tool(s.active_tool_id)
     found
+}
+
+pub fn WorkspaceStore.show_cached_tool(mut s: WorkspaceStore, tool_id: i64) {
+    s.active_tool_id = tool_id
+    let .Some(pc) = s.project_caches.get_cloned(s.loaded_project_id) else { return }
+    if tool_id <= 0 { return }
+    for set in pc.todo_sets { if set.tool_id == tool_id { s.cur_todolists = set.lists.clone(); s.cur_todos = set.todos.clone(); return } }
+    for ct in pc.card_tables { if ct.tool_id == tool_id { s.cur_card_table = ct.table.clone(); return } }
+    for ch in pc.chats { if ch.tool_id == tool_id { s.cur_chat_lines = ch.lines.clone(); return } }
+    for bd in pc.boards { if bd.tool_id == tool_id { s.cur_messages = bd.messages.clone(); return } }
+    for sc in pc.schedules { if sc.tool_id == tool_id { s.cur_schedule = sc.entries.clone(); return } }
+    for q in pc.questionnaires { if q.tool_id == tool_id { s.cur_questions = q.questions.clone(); return } }
+    for vt in pc.vault_tools {
+        if vt.tool_id == tool_id { s.cur_vaults = vt.vaults.clone(); s.cur_documents = vt.documents.clone(); s.cur_uploads = vt.uploads.clone(); return }
+    }
 }
 
 pub fn WorkspaceStore.sync_cur_into_cache(mut s: WorkspaceStore) needs { HostBridge } {
     let pid = s.loaded_project_id; if pid <= 0 { return }
-    s.project_caches.insert(pid, ProjectCache {
-        project_id: pid, todolists: s.cur_todolists.clone(), todos: s.cur_todos.clone(), hill_chart: s.cur_hill_chart.clone(),
-        card_table: s.cur_card_table.clone(), chat_lines: s.cur_chat_lines.clone(), messages: s.cur_messages.clone(),
-        schedule: s.cur_schedule.clone(), questions: s.cur_questions.clone(), vaults: s.cur_vaults.clone(),
-        documents: s.cur_documents.clone(), uploads: s.cur_uploads.clone(), synced_ms: s.project_synced_ms(pid),
-    })
+    let pc = s.project_caches.get_cloned(pid) ?? ProjectCache { project_id: pid }
+    pc.todolists = s.cur_todolists.clone(); pc.todos = s.cur_todos.clone(); pc.hill_chart = s.cur_hill_chart.clone()
+    pc.card_table = s.cur_card_table.clone(); pc.chat_lines = s.cur_chat_lines.clone(); pc.messages = s.cur_messages.clone()
+    pc.schedule = s.cur_schedule.clone(); pc.questions = s.cur_questions.clone(); pc.vaults = s.cur_vaults.clone()
+    pc.documents = s.cur_documents.clone(); pc.uploads = s.cur_uploads.clone(); pc.synced_ms = s.project_synced_ms(pid)
+    let tid = s.active_tool_id
+    if tid > 0 {
+        for set in mut pc.todo_sets { if set.tool_id == tid { set.lists = s.cur_todolists.clone(); set.todos = s.cur_todos.clone() } }
+        for ct in mut pc.card_tables { if ct.tool_id == tid { ct.table = s.cur_card_table.clone() } }
+        for ch in mut pc.chats { if ch.tool_id == tid { ch.lines = s.cur_chat_lines.clone() } }
+        for bd in mut pc.boards { if bd.tool_id == tid { bd.messages = s.cur_messages.clone() } }
+        for sc in mut pc.schedules { if sc.tool_id == tid { sc.entries = s.cur_schedule.clone() } }
+        for q in mut pc.questionnaires { if q.tool_id == tid { q.questions = s.cur_questions.clone() } }
+        for vt in mut pc.vault_tools {
+            if vt.tool_id == tid { vt.vaults = s.cur_vaults.clone(); vt.documents = s.cur_documents.clone(); vt.uploads = s.cur_uploads.clone() }
+        }
+    }
+    s.project_caches.insert(pid, move pc)
     s.persist_project(pid)
+}
+
+pub fn WorkspaceStore.tool_holding(s: WorkspaceStore, tool: ProjectTool, recording_id: i64) -> i64 {
+    if recording_id <= 0 { return 0 }
+    let .Some(pc) = s.project_caches.get_cloned(s.loaded_project_id) else { return 0 }
+    match tool {
+        .Todos => { for set in pc.todo_sets { if (set.todos.any { td => td.id == recording_id }) { return set.tool_id } } }
+        .CardTable => {
+            for ct in pc.card_tables {
+                for col in ct.table.columns {
+                    if (col.cards.any { c => c.id == recording_id }) || (col.on_hold_cards.any { c => c.id == recording_id }) { return ct.tool_id }
+                }
+            }
+        }
+        .Messages => { for bd in pc.boards { if (bd.messages.any { m => m.id == recording_id }) { return bd.tool_id } } }
+        .Campfire => { for ch in pc.chats { if (ch.lines.any { ln => ln.id == recording_id }) { return ch.tool_id } } }
+        .Schedule => { for sc in pc.schedules { if (sc.entries.any { e => e.id == recording_id }) { return sc.tool_id } } }
+        .Checkins => { for q in pc.questionnaires { if (q.questions.any { qq => qq.id == recording_id }) { return q.tool_id } } }
+        .Docs => {
+            for vt in pc.vault_tools {
+                if (vt.documents.any { d => d.id == recording_id }) || (vt.uploads.any { u => u.id == recording_id }) || (vt.vaults.any { v => v.id == recording_id }) { return vt.tool_id }
+            }
+        }
+        .HillChart => ()
+    }
+    0
 }
 
 pub fn WorkspaceStore.project_synced_ms(s: WorkspaceStore, pid: i64) -> i64 { if s.project_caches.get_view(pid) is .Some(pc) { pc.synced_ms } else { 0 } }
@@ -671,19 +817,36 @@ pub fn WorkspaceStore.remove_schedule_local(mut s: WorkspaceStore, pid: i64, ent
 }
 
 pub fn WorkspaceStore.is_completed(s: WorkspaceStore, id: i64) -> bool {
-    s.cur_todos.any { td => td.id == id && td.completed } || s.assignments.any { a => a.id == id && a.completed }
+    if (s.cur_todos.any { td => td.id == id && td.completed }) || (s.assignments.any { a => a.id == id && a.completed }) { return true }
+    for col in s.cur_card_table.columns {
+        if col.kind == "Kanban::DoneColumn" && (col.cards.any { c => c.id == id } || col.on_hold_cards.any { c => c.id == id }) { return true }
+    }
+    false
 }
 pub fn WorkspaceStore.is_card_assignment(s: WorkspaceStore, id: i64) -> bool {
-    s.assignments.any { a => a.id == id && a.kind == "card" } || s.card_origins.get_cloned(id).is_some()
+    s.assignments.any { a => a.id == id && a.kind == "card" } || s.card_origins.get_cloned(id).is_some() || s.find_card(id).is_some()
 }
 pub fn WorkspaceStore.todo_title(s: WorkspaceStore, id: i64) -> str {
     for a in s.assignments { if a.id == id { return a.title.clone() } }
     for td in s.cur_todos { if td.id == id { return td.content.clone() } }
+    if s.find_card(id) is .Some(c) { return c.title.clone() }
     ""
 }
 pub fn WorkspaceStore.mark_completed(mut s: WorkspaceStore, id: i64, done: bool) {
     for td in mut s.cur_todos { if td.id == id { td.completed = done } }
     for a in mut s.assignments { if a.id == id { a.completed = done } }
+    if s.find_card(id) is .Some(_) {
+        let target = 0i64
+        if done {
+            for col in s.cur_card_table.columns { if target == 0 && col.kind == "Kanban::DoneColumn" { target = col.id } }
+        } else {
+            target = s.card_origins.get_cloned(id) ?? 0
+            if target == 0 {
+                for col in s.cur_card_table.columns { if target == 0 && col.kind != "Kanban::DoneColumn" { target = col.id } }
+            }
+        }
+        if target > 0 { s.move_card_local(id, target) }
+    }
 }
 
 pub fn WorkspaceStore.move_card_local(mut s: WorkspaceStore, card_id: i64, target_col_id: i64) {
@@ -694,9 +857,16 @@ pub fn WorkspaceStore.move_card_local(mut s: WorkspaceStore, card_id: i64, targe
             if card.id == card_id { card.column_id = target_col_id; moved.push(move card) } else { kept.push(move card) }
         }
         col.cards = move kept
+        let held: Vec<BcCard> = []
+        for card in move std.mem.take(mut col.on_hold_cards) {
+            if card.id == card_id { card.column_id = target_col_id; moved.push(move card) } else { held.push(move card) }
+        }
+        col.on_hold_cards = move held
+        col.on_hold_count = col.on_hold_cards.len().to_i64()
     }
     for col in mut s.cur_card_table.columns {
         if col.id == target_col_id { moved.append_move(std.mem.take(mut col.cards)); col.cards = std.mem.take(mut moved) }
+        else if col.on_hold_id == target_col_id { moved.append_move(std.mem.take(mut col.on_hold_cards)); col.on_hold_cards = std.mem.take(mut moved); col.on_hold_count = col.on_hold_cards.len().to_i64() }
         col.cards_count = col.cards.len().to_i64()
     }
 }
@@ -732,8 +902,98 @@ pub fn WorkspaceStore.find_todo(s: WorkspaceStore, id: i64) -> Option<BcTodo> {
 pub fn WorkspaceStore.find_card(s: WorkspaceStore, id: i64) -> Option<BcCard> {
     for col in s.cur_card_table.columns {
         for c in col.cards { if c.id == id { return .Some(c.clone()) } }
+        for c in col.on_hold_cards { if c.id == id { return .Some(c.clone()) } }
     }
     .None
+}
+
+pub fn WorkspaceStore.patch_step_local(mut s: WorkspaceStore, parent_id: i64, step_id: i64, done: bool) {
+    for td in mut s.cur_todos {
+        if td.id == parent_id {
+            let n = 0i64
+            for st in mut td.steps { if st.id == step_id { st.completed = done }; if st.completed { n += 1 } }
+            td.subtasks_completed = n
+        }
+    }
+    for col in mut s.cur_card_table.columns {
+        for c in mut col.cards {
+            if c.id == parent_id {
+                let n = 0i64
+                for st in mut c.steps { if st.id == step_id { st.completed = done }; if st.completed { n += 1 } }
+                c.subtasks_completed = n
+            }
+        }
+        for c in mut col.on_hold_cards {
+            if c.id == parent_id {
+                let n = 0i64
+                for st in mut c.steps { if st.id == step_id { st.completed = done }; if st.completed { n += 1 } }
+                c.subtasks_completed = n
+            }
+        }
+    }
+    if s.details.get_cloned(parent_id) is .Some(det) {
+        if det.body is .Some((html, steps0)) {
+            let steps = steps0.clone()
+            for st in mut steps { if st.id == step_id { st.completed = done } }
+            det.body = .Some((html, move steps)); s.details.insert(parent_id, move det)
+        }
+    }
+}
+
+pub fn WorkspaceStore.append_step_local(mut s: WorkspaceStore, parent_id: i64, move step: BcSubtask) {
+    for td in mut s.cur_todos {
+        if td.id == parent_id { td.steps.push(step.clone()); td.subtasks_count = td.steps.len().to_i64() }
+    }
+    for col in mut s.cur_card_table.columns {
+        for c in mut col.cards { if c.id == parent_id { c.steps.push(step.clone()); c.subtasks_count = c.steps.len().to_i64() } }
+        for c in mut col.on_hold_cards { if c.id == parent_id { c.steps.push(step.clone()); c.subtasks_count = c.steps.len().to_i64() } }
+    }
+    if s.details.get_cloned(parent_id) is .Some(det) {
+        let (html, steps) = det.body ?? ("", [])
+        steps.push(step.clone()); det.body = .Some((html, move steps)); s.details.insert(parent_id, move det)
+    }
+}
+
+pub fn WorkspaceStore.replace_step_local(mut s: WorkspaceStore, parent_id: i64, temp_id: i64, move step: BcSubtask) {
+    s.remove_step_local(parent_id, temp_id)
+    s.append_step_local(parent_id, move step)
+}
+
+pub fn WorkspaceStore.remove_step_local(mut s: WorkspaceStore, parent_id: i64, step_id: i64) {
+    for td in mut s.cur_todos { if td.id == parent_id { td.steps.retain { st => st.id != step_id }; td.subtasks_count = td.steps.len().to_i64() } }
+    for col in mut s.cur_card_table.columns {
+        for c in mut col.cards { if c.id == parent_id { c.steps.retain { st => st.id != step_id }; c.subtasks_count = c.steps.len().to_i64() } }
+        for c in mut col.on_hold_cards { if c.id == parent_id { c.steps.retain { st => st.id != step_id }; c.subtasks_count = c.steps.len().to_i64() } }
+    }
+    if s.details.get_cloned(parent_id) is .Some(det) {
+        if det.body is .Some((html, steps0)) {
+            let steps = steps0.clone(); steps.retain { st => st.id != step_id }
+            det.body = .Some((html, move steps)); s.details.insert(parent_id, move det)
+        }
+    }
+}
+
+pub fn WorkspaceStore.move_card_hold_local(mut s: WorkspaceStore, card_id: i64, to_hold: bool) {
+    let moved: Option<BcCard> = .None
+    for col in mut s.cur_card_table.columns {
+        if to_hold {
+            let kept: Vec<BcCard> = []
+            for card in move std.mem.take(mut col.cards) {
+                if card.id == card_id { card.column_id = if col.on_hold_id > 0 { col.on_hold_id } else { col.id }; moved = .Some(move card) }
+                else { kept.push(move card) }
+            }
+            col.cards = move kept
+            if moved is .Some(c) { col.on_hold_cards.push(c.clone()); col.on_hold_count = col.on_hold_cards.len().to_i64(); col.cards_count = col.cards.len().to_i64(); return }
+        } else {
+            let kept: Vec<BcCard> = []
+            for card in move std.mem.take(mut col.on_hold_cards) {
+                if card.id == card_id { card.column_id = col.id; moved = .Some(move card) }
+                else { kept.push(move card) }
+            }
+            col.on_hold_cards = move kept
+            if moved is .Some(c) { col.cards.push(c.clone()); col.on_hold_count = col.on_hold_cards.len().to_i64(); col.cards_count = col.cards.len().to_i64(); return }
+        }
+    }
 }
 
 pub fn WorkspaceStore.find_message(s: WorkspaceStore, id: i64) -> Option<BcMessage> {
