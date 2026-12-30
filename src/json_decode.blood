@@ -469,6 +469,29 @@ priv fn read_activity_event(n: std.json.DocNode) -> BcActivityEvent {
 }
 pub fn decode_activity_events(json: str) -> Vec<BcActivityEvent> { jd_wrapped(json, "events", read_activity_event) }
 
+priv fn read_search_result(n: std.json.DocNode) -> BcSearchResult {
+    let app_url = jd_str(n, "app_url")
+    let title = jd_str2(n, "title", "subject")
+    if title.is_empty() { title = html_to_plain(jd_str(n, "content")).trim() }
+    let excerpt = jd_str2(n, "content_excerpt", "description")
+    if excerpt.is_empty() { excerpt = jd_str(n, "content") }
+    if excerpt.is_empty() {
+        let plain = jd_str(n, "plain_text_content").replace("<em>", "").replace("</em>", "").trim()
+        if !plain.is_empty() { excerpt = "<p>${html_escape(plain)}</p>" }
+    }
+    let pid = jd_sub_int(n, "bucket", "id")
+    if pid <= 0 { pid = url_id_after(app_url, "/buckets/") }
+    BcSearchResult {
+        id: jd_int(n, "id"), title: move title, kind: jd_str(n, "type"), excerpt: move excerpt,
+        project_id: pid, project_name: jd_sub_str(n, "bucket", "name"),
+        parent_id: jd_sub_int(n, "parent", "id"), parent_title: jd_sub_str(n, "parent", "title"),
+        parent_type: jd_sub_str(n, "parent", "type"), creator_name: jd_sub_str(n, "creator", "name"),
+        updated_at: jd_str2(n, "updated_at", "created_at"), app_url: move app_url,
+        comments_count: jd_count(n, "comments_count"),
+    }
+}
+pub fn decode_search_results(json: str) -> Vec<BcSearchResult> { jd_wrapped(json, "results", read_search_result) }
+
 pub fn decode_platform_info(json: str) -> PlatformInfo {
     let info = PlatformInfo {}
     let doc = jd_parse(json)
@@ -593,4 +616,11 @@ test "update encoders omit untouched fields and encode explicit clears" {
     assert encode_update_card("SSO Card", .None, .None, .Some([2i64])) == "{\"title\":\"SSO Card\",\"assignee_ids\":[2],\"notify\":true}"
     assert encode_update_message("Kickoff", .None) == "{\"subject\":\"Kickoff\"}"
     assert encode_update_message("Kickoff", .Some("<p>Hi</p>")) == "{\"subject\":\"Kickoff\",\"content\":\"<p>Hi</p>\"}"
+}
+
+test "search decoder handles array and wrapped payloads with bucket fallback" {
+    let items = decode_search_results("[{\"id\":42,\"type\":\"Todo\",\"title\":\"Ship search\",\"description\":\"<p>Add search</p>\",\"bucket\":{\"id\":100,\"name\":\"Harbor\"},\"parent\":{\"id\":20,\"title\":\"Launch\",\"type\":\"Todolist\"},\"creator\":{\"name\":\"Ada\"},\"updated_at\":\"2026-12-30T10:00:00Z\",\"app_url\":\"https://app.basecamp.com/1/buckets/100/todos/42\"}]")
+    assert items.len() == 1 && items[0].id == 42 && items[0].kind == "Todo" && items[0].project_id == 100 && items[0].parent_id == 20
+    let wrapped = decode_search_results("{\"results\":[{\"id\":77,\"type\":\"Message\",\"subject\":\"Q1 Plan\",\"plain_text_content\":\"Found <em>needle</em> here\",\"app_url\":\"https://app.basecamp.com/1/buckets/55/messages/77\"}]}")
+    assert wrapped.len() == 1 && wrapped[0].id == 77 && wrapped[0].title == "Q1 Plan" && wrapped[0].project_id == 55 && wrapped[0].excerpt == "<p>Found needle here</p>"
 }

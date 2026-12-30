@@ -20,8 +20,10 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 | Key | Action |
 |---|---|
 | `+` / `_` | Cycle screen zoom (`Normal → Half → Full` and back) |
-| `Ctrl+K` | Fuzzy command palette (jump to any project, workspace view, or **Campfire** mode) |
-| `/` | Filter `[2]─Projects` and `[3]─Main`, or search inside `[4]─Details` |
+| `Ctrl+K` | Fuzzy command palette (jump to any project, workspace view, **Campfire** mode, or type a query to search Basecamp) |
+| `S` | Open Global Search (`GET /search.json`) across Basecamp (`[ ]` filter type, `p` toggle project scope, `Enter` jump to context) |
+| `f` | Jump from Assignments, Notifications, Calendar, Activity, or Search straight into the item's project & tool |
+| `/` | Filter `[2]─Projects` and `[3]─Main`, edit Global Search query, or search inside `[4]─Details` |
 | `n` / `N` | Jump to next / previous `/` search match in `[4]─Details` |
 
 ## Calendar & Schedule

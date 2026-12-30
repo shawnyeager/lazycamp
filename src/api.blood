@@ -396,6 +396,14 @@ pub fn ApiClient.get_readings(mut cli: ApiClient) -> Option<Vec<BcNotification>>
 pub fn ApiClient.mark_read(mut cli: ApiClient, sgids: Vec<str>) -> bool needs { HostBridge } { sgids.is_empty() || cli.put("/my/unreads.json", encode_mark_read(sgids)).ok }
 pub fn ApiClient.get_my_assignments(mut cli: ApiClient) -> Option<Vec<BcAssignment>> needs { HostBridge } { cli.get_one("/my/assignments.json", decode_assignments) }
 pub fn ApiClient.list_activity_timeline(mut cli: ApiClient) -> Option<Vec<BcActivityEvent>> needs { HostBridge } { cli.list_all("/reports/progress.json", 1, decode_activity_events) }
+pub fn ApiClient.search_recordings(mut cli: ApiClient, query: str, types: Vec<str>, bucket_id: i64) -> Option<Vec<BcSearchResult>> needs { HostBridge } {
+    let q = query.trim()
+    if q.is_empty() { return .Some([]) }
+    let path = "/search.json?q=${url_encode(q)}"
+    for t in types { if !t.is_empty() { path.push("&type_names[]=${url_encode(t)}") } }
+    if bucket_id > 0 { path.push("&bucket_ids[]=${bucket_id}") }
+    cli.list_all(path, 2, decode_search_results)
+}
 
 test "api binary http request frame encoding" {
     let req = encode_http_req("POST", "https://3.basecampapi.com/1/projects.json", [("User-Agent", "lazycamp")], "{\"name\":\"Test\"}", 5000, true)

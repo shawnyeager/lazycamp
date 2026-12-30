@@ -153,6 +153,13 @@ namespace lazycamp
     pub creator_name: str = "", pub project_id: i64 = 0, pub project_name: str = "", pub created_at: str = "", pub app_url: str = ""
 }
 
+@derive(std.Eq, std.Json) pub struct BcSearchResult {
+    pub id: i64 = 0, pub title: str = "", pub kind: str = "", pub excerpt: str = ""
+    pub project_id: i64 = 0, pub project_name: str = ""
+    pub parent_id: i64 = 0, pub parent_title: str = "", pub parent_type: str = ""
+    pub creator_name: str = "", pub updated_at: str = "", pub app_url: str = "", pub comments_count: i64 = -1
+}
+
 pub fn BcPerson.initials(p: BcPerson) -> str {
     let first = ""; let last = ""
     for word in p.name.split(" ") {
