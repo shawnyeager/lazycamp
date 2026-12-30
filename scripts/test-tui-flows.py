@@ -21,8 +21,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else f"{ROOT}/dist/lazycamp-omarchy-linux-x86_64")
 ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
 
-ME = {"id": 1, "name": "Ada Tester", "email_address": "ada@harbor.test", "title": "Engineer"}
-BOB = {"id": 2, "name": "Bob Builder", "email_address": "bob@harbor.test", "title": "Designer"}
+ME = {"id": 1, "name": "Ada Tester", "email_address": "ada@harbor.test", "title": "Engineer", "attachable_sgid": "sgid-ada"}
+BOB = {"id": 2, "name": "Bob Builder", "email_address": "bob@harbor.test", "title": "Designer", "attachable_sgid": "sgid-bob"}
 BUCKET = {"id": 100, "name": "Harbor"}
 APP = "https://app.basecamp.com/1/buckets/100"
 TODAY = dt.datetime.now(dt.timezone(dt.timedelta(hours=-6))).date()
@@ -258,7 +258,7 @@ class Api:
 
 
 class Tui:
-    def __init__(self, api, home, cols=132, rows=36, extra_env=None):
+    def __init__(self, api, home, cols=132, rows=36, extra_env=None, extra_args=""):
         self.sock = f"bcflow{os.getpid()}"
         env = {"HOME": home, "XDG_CACHE_HOME": f"{home}/cache", "XDG_CONFIG_HOME": f"{home}/config",
                "XDG_STATE_HOME": f"{home}/state",
@@ -269,6 +269,8 @@ class Tui:
             env.update(extra_env)
         cmd = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
         run = f"/bin/sh {shlex.quote(BIN)}" if BIN.endswith(".com") else shlex.quote(BIN)
+        if extra_args:
+            run = f"{run} {extra_args}"
         self.tm("kill-server")
         self.tm("-f", "/dev/null", "new-session", "-d", "-s", "s", "-x", str(cols), "-y", str(rows),
                 f"env -i {cmd} {run}; echo EXITED; sleep 30")
@@ -934,10 +936,167 @@ def run_custom_env_checks(api):
         assert "[ / ]" not in t.screen(), "ambiguous '[ / ]' still present in Help"
         return t
 
+    def editor_authoring_and_mentions(home):
+        ed_log = f"{home}/editor.log"
+        ed_mode = f"{home}/editor_mode.txt"
+        ed_script = f"{home}/bin/fake-editor"
+        with open(ed_script, "w") as fh:
+            fh.write(
+                "#!/bin/sh\n"
+                f"MODE=$(cat {shlex.quote(ed_mode)} 2>/dev/null || echo comment)\n"
+                f"PERM=$(stat -c '%a' \"$1\" 2>/dev/null || stat -f '%Lp' \"$1\")\n"
+                f"printf 'RUN:%s:%s:%s\\n' \"$MODE\" \"$PERM\" \"$1\" >> {shlex.quote(ed_log)}\n"
+                "case \"$MODE\" in\n"
+                "  comment)\n"
+                "    printf '# Launch Check\\n\\n- Ping @Bob Builder\\n- Ready!\\n' > \"$1\"\n"
+                "    ;;\n"
+                "  faildraft)\n"
+                "    printf 'Line one\\n\\nLine two for @Ada Tester\\n' > \"$1\"\n"
+                "    ;;\n"
+                "  verify_seed)\n"
+                f"    cp \"$1\" {shlex.quote(home + '/reopened_seed.md')}\n"
+                "    touch \"$1\"\n"
+                "    ;;\n"
+                "  exit1_keep)\n"
+                "    printf 'KEEP THIS DRAFT LINE\\n' > \"$1\"\n"
+                "    exit 1\n"
+                "    ;;\n"
+                "  quit_nosave)\n"
+                "    exit 0\n"
+                "    ;;\n"
+                "  newdoc)\n"
+                "    printf 'Title: Ops Guide\\n\\n# Steps\\n\\n- Check with @Bob Builder\\n' > \"$1\"\n"
+                "    ;;\n"
+                "esac\n"
+                "exit 0\n"
+            )
+        os.chmod(ed_script, 0o755)
+        with open(ed_mode, "w") as fh:
+            fh.write("comment")
+
+        # 1. --read-only blocks Ctrl+E BEFORE opening $VISUAL or creating any draft file
+        ro_t = Tui(api, home, extra_env={"VISUAL": ed_script}, extra_args="--read-only")
+        try:
+            ro_t.see("Task 00")
+            ro_t.wait("Syncing", gone=True)
+            ro_t.key("C-e")
+            ro_t.see("Read-only mode")
+            assert not os.path.exists(ed_log), "editor must not run in --read-only mode"
+            assert not api.writes, f"expected zero writes in --read-only mode: {api.writes}"
+        finally:
+            ro_t.tm("kill-server")
+
+        # 2. Live write session: @mention Tab completion + UTF-8 @José + Ctrl+E $EDITOR + 0600 file + exit 1 keep + :q no-post + HTTP 500 recovery + Docs
+        t = Tui(api, home, extra_env={"VISUAL": ed_script})
+        t.see("Task 00")
+        t.wait("Syncing", gone=True)
+
+        # 2a. Inline @Name Tab completion + UTF-8 @José safety (no trap!) -> expands <bc-attachment sgid="sgid-bob">
+        t.key("c")
+        t.type("Ping @Bo")
+        t.see("Bob Builder")
+        t.key("Tab")
+        t.type("and @José please review")
+        t.key("Enter")
+        end = time.time() + 4.0
+        while time.time() < end and not any(p == "/recordings/1000/comments.json" for _, p, _ in api.writes):
+            time.sleep(0.05)
+        c1 = [b for m, p, b in api.writes if m == "POST" and p == "/recordings/1000/comments.json"]
+        assert c1 and '<bc-attachment sgid="sgid-bob"></bc-attachment>' in c1[-1].get("content", "") and "@José" in c1[-1].get("content", ""), f"bad mention/utf8 comment: {c1}"
+
+        # 2b. Direct Ctrl+E opens $VISUAL on 0600 temp file, converts Markdown + @mentions, deletes temp file, and repaints cleanly
+        api.writes.clear()
+        t.key("C-e")
+        end = time.time() + 4.0
+        while time.time() < end and not any(p == "/recordings/1000/comments.json" for _, p, _ in api.writes):
+            time.sleep(0.05)
+        t.see("Task 00")
+        log_lines = open(ed_log).read().splitlines()
+        assert log_lines and log_lines[0].startswith("RUN:comment:600:"), f"expected 0600 temp file: {log_lines}"
+        tmp_used = log_lines[0].split(":", 3)[3]
+        assert not os.path.exists(tmp_used), f"temp draft file was not deleted: {tmp_used}"
+        c2 = [b for m, p, b in api.writes if m == "POST" and p == "/recordings/1000/comments.json"]
+        assert c2, f"expected comment POST after Ctrl+E: {api.writes}"
+        h2 = c2[-1].get("content", "")
+        assert "<h1>Launch Check</h1>" in h2 and '<bc-attachment sgid="sgid-bob"></bc-attachment>' in h2, f"bad editor HTML: {h2}"
+
+        # 2c. Quitting editor without saving (:q / untouched mtime) from inline compose does NOT surprise-post
+        api.writes.clear()
+        with open(ed_mode, "w") as fh:
+            fh.write("quit_nosave")
+        t.key("c")
+        t.type("half a thought")
+        t.key("C-e")
+        t.see("closed without saving")
+        time.sleep(0.25)
+        assert not api.writes, f":q without saving must not post: {api.writes}"
+        t.key("Escape")
+
+        # 2d. Non-zero editor exit (exit 1) preserves written draft so next Ctrl+E reopens it
+        api.writes.clear()
+        with open(ed_mode, "w") as fh:
+            fh.write("exit1_keep")
+        t.key("C-e")
+        t.see("status 1")
+        with open(ed_mode, "w") as fh:
+            fh.write("verify_seed")
+        t.key("C-e")
+        end = time.time() + 4.0
+        while time.time() < end and not any(p == "/recordings/1000/comments.json" for _, p, _ in api.writes):
+            time.sleep(0.05)
+        assert "KEEP THIS DRAFT LINE" in open(f"{home}/reopened_seed.md").read(), "non-zero exit dropped draft"
+
+        # 2e. Failed multi-line submission preserves full multi-line draft when reopened via Ctrl+E
+        api.writes.clear()
+        api.wfail = True
+        with open(ed_mode, "w") as fh:
+            fh.write("faildraft")
+        t.key("C-e")
+        t.see("Ctrl+E to reopen")
+        api.wfail = False
+        api.writes.clear()
+        with open(ed_mode, "w") as fh:
+            fh.write("verify_seed")
+        t.key("C-e")
+        end = time.time() + 4.0
+        while time.time() < end and not any(p == "/recordings/1000/comments.json" for _, p, _ in api.writes):
+            time.sleep(0.05)
+        reopened = open(f"{home}/reopened_seed.md").read()
+        assert "Line one\n\nLine two for @Ada Tester" in reopened, f"multi-line draft lost newlines: {reopened!r}"
+        c3 = [b for m, p, b in api.writes if m == "POST" and p == "/recordings/1000/comments.json"]
+        assert c3 and '<bc-attachment sgid="sgid-ada"></bc-attachment>' in c3[-1].get("content", ""), f"retry failed: {c3}"
+
+        # 2f. Docs creation via 'a' -> Ctrl+E creates active Basecamp document with Markdown + @mention
+        api.writes.clear()
+        with open(ed_mode, "w") as fh:
+            fh.write("newdoc")
+        t.key("C-k")
+        t.type("Harbor")
+        t.key("Enter")
+        t.see("Direct todo")
+        t.wait("Syncing", gone=True)
+        for _ in range(8):
+            if "Root doc 00" in t.screen():
+                break
+            t.key("]")
+            time.sleep(0.1)
+        t.see("Root doc 00")
+        t.key("a")
+        t.key("C-e")
+        end = time.time() + 4.0
+        while time.time() < end and not any(p == "/vaults/40/documents.json" for _, p, _ in api.writes):
+            time.sleep(0.05)
+        d1 = [b for m, p, b in api.writes if m == "POST" and p == "/vaults/40/documents.json"]
+        assert d1 and d1[-1].get("title") == "Ops Guide" and d1[-1].get("status") == "active", f"bad doc POST: {d1}"
+        assert "<h1>Steps</h1>" in d1[-1].get("content", "") and '<bc-attachment sgid="sgid-bob"></bc-attachment>' in d1[-1].get("content", ""), f"bad doc HTML: {d1}"
+        t.see("Ops Guide")
+        return t
+
     run_one("auto_background_poll_timer", auto_background_poll_timer)
     run_one("omarchy_live_theme_hot_reload", omarchy_live_theme_hot_reload)
     run_one("pagination_past_ten_pages", pagination_past_ten_pages)
     run_one("external_links_open_in_browser", external_links_open_in_browser)
+    run_one("editor_authoring_and_mentions", editor_authoring_and_mentions)
     return failed
 
 

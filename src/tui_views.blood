@@ -659,10 +659,10 @@ priv fn draw_project_cards(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
 priv fn draw_project_messages(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
     let th = v.theme()
     if ui.inline_mode == .AddMessage {
-        draw_inline_input(mut v, "add_msg", "New message", mut ui.compose_input, "Subject (or Subject | Body)")
+        draw_compose_input(mut v, "add_msg", "New message", mut ui, store, "Subject (or Subject | Body · Ctrl+E for $$EDITOR)")
         v.spacer(.fixed(1), .fixed(1))
     } else if ui.focus != .Detail && ui.inline_mode == .EditMessage {
-        draw_inline_input(mut v, "edit_msg", "Edit message", mut ui.compose_input, "Subject (or Subject | New body)")
+        draw_compose_input(mut v, "edit_msg", "Edit message", mut ui, store, "Updated subject (Ctrl+E to edit body)")
         v.spacer(.fixed(1), .fixed(1))
     }
     let msgs = visible_messages(ui, store)
@@ -688,8 +688,8 @@ priv fn draw_project_campfire(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wo
             draw_chat_stream(mut v, mut ui, "chat_scroll", lines, cols, today, true, ui.filter_query.clone(), false)
         }
         v.spacer(.fixed(1), .fixed(1))
-        if ui.inline_mode == .Chat { draw_inline_input(mut v, "chat_box", "Message", mut ui.compose_input, "Write to Campfire") }
-        else { v.row(width: .Fill, height: .fixed(1)) { v => v.text("Press i to write in Campfire · / to search", foreground: v.theme().faint.foreground) } }
+        if ui.inline_mode == .Chat { draw_compose_input(mut v, "chat_box", "Message", mut ui, store, "Write to Campfire (@mention · Ctrl+E)") }
+        else { v.row(width: .Fill, height: .fixed(1)) { v => v.text("Press i to write in Campfire · Ctrl+E for $$EDITOR · / to search", foreground: v.theme().faint.foreground) } }
     }
 }
 
@@ -874,6 +874,13 @@ priv fn draw_project_docs(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
         v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text_untrusted(path, width: .Fill, foreground: th.accent.foreground, cut: .Left) }
         v.divider(axis: .Horizontal, foreground: th.border)
     }
+    if ui.inline_mode == .AddDocument {
+        draw_compose_input(mut v, "add_doc", "New doc", mut ui, store, "Title (or Title | Body · Ctrl+E for $$EDITOR)")
+        v.spacer(.fixed(1), .fixed(1))
+    } else if ui.focus != .Detail && ui.inline_mode == .EditDocument {
+        draw_compose_input(mut v, "edit_doc", "Edit doc", mut ui, store, "Updated title (Ctrl+E to edit body)")
+        v.spacer(.fixed(1), .fixed(1))
+    }
     let entries = visible_doc_entries(ui, store)
     if entries.is_empty() {
         draw_empty_list(mut v, ui, store, "docs & files", "No documents or files here", if ui.folder_path.is_empty() { "Press [ or ] to switch tools or R to refresh" } else { "Press Esc to go back up" }); return
@@ -1033,8 +1040,8 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
             }
             draw_detail_search_bar(mut v, mut ui)
             v.spacer(.fixed(1), .fixed(1))
-            if ui.inline_mode == .PingChat { draw_inline_input(mut v, "ping_box", "Ping", mut ui.compose_input, "Write a message") }
-            else { v.text("Press i to reply · / to search", foreground: th.faint.foreground) }
+            if ui.inline_mode == .PingChat { draw_compose_input(mut v, "ping_box", "Ping", mut ui, store, "Write a message (@mention · Ctrl+E)") }
+            else { v.text("Press i to reply · Ctrl+E for $$EDITOR · / to search", foreground: th.faint.foreground) }
             footer = "${lines.len()} messages"; return
         }
 
@@ -1065,8 +1072,8 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
             ui.marks.detail = v.last_node_index()
             draw_detail_search_bar(mut v, mut ui)
             v.spacer(.fixed(1), .fixed(1))
-            if ui.inline_mode == .CheckinReply { draw_inline_input(mut v, "chk_box", "Answer", mut ui.compose_input, "Write your check-in answer") }
-            else { v.text("Press r to answer · / to search", foreground: th.faint.foreground) }
+            if ui.inline_mode == .CheckinReply { draw_compose_input(mut v, "chk_box", "Answer", mut ui, store, "Write your check-in answer (@mention · Ctrl+E)") }
+            else { v.text("Press r to answer · Ctrl+E for $$EDITOR · / to search", foreground: th.faint.foreground) }
             footer = plural(answers.len().to_i64(), "answer"); return
         }
 
@@ -1132,10 +1139,12 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
         ui.marks.detail = v.last_node_index()
         draw_detail_search_bar(mut v, mut ui)
         if ui.inline_mode == .Comment {
-            v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "comment_box", "Comment", mut ui.compose_input, "Write a comment")
+            v.spacer(.fixed(1), .fixed(1)); draw_compose_input(mut v, "comment_box", "Comment", mut ui, store, "Write a comment (@mention · Ctrl+E)")
         } else if ui.inline_mode == .EditComment {
-            v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "edit_comment_box", "Edit comment", mut ui.compose_input, "Updated comment")
-        } else if ui.focus == .Detail && (ui.inline_mode == .EditTodo || ui.inline_mode == .EditCard || ui.inline_mode == .EditMessage || ui.inline_mode == .EditSchedule) {
+            v.spacer(.fixed(1), .fixed(1)); draw_compose_input(mut v, "edit_comment_box", "Edit comment", mut ui, store, "Updated comment (@mention · Ctrl+E)")
+        } else if ui.focus == .Detail && (ui.inline_mode == .EditMessage || ui.inline_mode == .EditDocument) {
+            v.spacer(.fixed(1), .fixed(1)); draw_compose_input(mut v, "detail_edit_box", "Edit", mut ui, store, "Updated title (Ctrl+E to edit body)")
+        } else if ui.focus == .Detail && (ui.inline_mode == .EditTodo || ui.inline_mode == .EditCard || ui.inline_mode == .EditSchedule) {
             v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "detail_edit_box", "Edit", mut ui.compose_input, "Updated title")
         } else if ui.focus == .Detail && ui.inline_mode == .EditDue {
             v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "detail_due_box", "Due date", mut ui.compose_input, "today, tmrw, +3d, +1w, YYYY-MM-DD, clear")
@@ -1204,7 +1213,8 @@ priv fn status_right_text(ui: UiState, store: WorkspaceStore, now_ms: i64) -> (s
     let age = format_sync_age(synced_ms, now_ms)
     let zoom = match ui.screen_mode { .Normal => "", .Half => "Half · ", .Full => "Full · " }
     let ro = if ui.read_only { "RO · " } else { "" }
-    ("${zoom}${ro}lazycamp · ${if !age.is_empty() { age } else { ui.palette.name }}", th.faint.foreground)
+    let dr = if !ui.saved_editor_draft.is_empty() { "Draft · " } else { "" }
+    ("${zoom}${ro}${dr}lazycamp · ${if !age.is_empty() { age } else { ui.palette.name }}", th.faint.foreground)
 }
 
 priv fn draw_bottom_bar(mut v: tui.View<UiMsg>, ui: UiState, store: WorkspaceStore, now_ms: i64) {
@@ -1239,7 +1249,15 @@ priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
     if ui.overlay == .Assignees { return [("↑/↓", "move"), ("Space", "toggle"), ("Enter", "save"), ("Esc", "cancel")] }
     if ui.overlay == .Palette || ui.overlay == .Links { return [("↑/↓", "select"), ("Enter", "open"), ("Esc", "close")] }
     if ui.inline_mode == .BoostPick { return [("1-8", "pick boost"), ("Esc", "cancel")] }
-    if ui.inline_mode != .None { return [("Enter", "confirm"), ("Esc", "cancel")] }
+    if ui.inline_mode != .None {
+        if supports_mentions(ui.inline_mode) {
+            if !ui.mention_dismissed && active_mention_query(ui.compose_input.text(), ui.compose_input.caret()) is .Some((_, mq)) && !mention_candidates(store, mq).is_empty() {
+                return [("Tab", "insert @"), ("↑/↓", "pick"), ("Ctrl+E", "$$EDITOR"), ("Esc", "dismiss")]
+            }
+            return [("Enter", "send"), ("Ctrl+E", "$$EDITOR"), ("@", "mention"), ("Esc", "cancel")]
+        }
+        return [("Enter", "confirm"), ("Esc", "cancel")]
+    }
     let has_undo = ui.last_completed > 0 || ui.last_trashed.is_some()
     let hints: Vec<(str, str)> = match ui.focus {
         .Workspace => [("j/k", "switch"), ("Enter", "open"), ("/", "search"), ("1-4", "panel"), ("+", "zoom")]
@@ -1284,12 +1302,12 @@ priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
                 .HillChart => [("j/k", "dot"), ("H/L", "nudge ±5%"), ("/", "filter"), ("[ ]", "tool")]
                 .Checkins => [("j/k", "question"), ("r", "answer"), ("/", "filter"), ("[ ]", "tool")]
                 .Messages => {
-                    let h: Vec<(str, str)> = [("j/k", "move"), ("a", "new"), ("e", "edit"), ("D", "trash")]
+                    let h: Vec<(str, str)> = [("j/k", "move"), ("a", "new"), ("e", "edit"), ("Ctrl+E", "$$EDITOR"), ("D", "trash")]
                     if has_undo { h.push(("u", "undo")) }
                     h.append_move([("c", "comment"), ("[ ]", "tool")]); h
                 }
                 .Docs => {
-                    let h: Vec<(str, str)> = [("j/k", "move"), ("Enter", "open")]
+                    let h: Vec<(str, str)> = [("j/k", "move"), ("a", "new"), ("e", "edit"), ("Ctrl+E", "$$EDITOR")]
                     if !ui.folder_path.is_empty() { h.push(("Esc", "up")) }
                     h.append_move([("[ ]", "tool"), ("/", "filter")]); h
                 }
@@ -1313,6 +1331,34 @@ priv fn draw_inline_input(mut v: tui.View<UiMsg>, key: str, label: str, mut stat
     v.row(width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
         v.text("${label}:", foreground: th.accent.foreground, bold: true)
         tui.text_input_themed(mut v, key, mut state, placeholder, .{ width: .Fill, background: th.raised, placeholder_color: th.faint.foreground })
+    }
+}
+
+priv fn draw_compose_input(mut v: tui.View<UiMsg>, key: str, label: str, mut ui: UiState, store: WorkspaceStore, placeholder: str) {
+    let th = v.theme()
+    draw_inline_input(mut v, key, label, mut ui.compose_input, placeholder)
+    if supports_mentions(ui.inline_mode) && !ui.mention_dismissed {
+        if active_mention_query(ui.compose_input.text(), ui.compose_input.caret()) is .Some((_, mq)) {
+            let cands = mention_candidates(store, mq)
+            if !cands.is_empty() {
+                let sel = clamp_sel(ui.mention_sel, cands.len())
+                let show_n = std.num.min(cands.len(), 5)
+                v.row(width: .Fill, height: .fixed(1), gap: 1, background: th.sunken, padding: .x(1)) { v =>
+                    v.text("@", foreground: th.accent.foreground, bold: true)
+                    for i in 0..show_n {
+                        let is_s = i == sel
+                        v.text_untrusted(
+                            cands[i].name,
+                            foreground: if is_s { th.title.foreground } else { th.quiet.foreground },
+                            background: if is_s { th.selected } else { th.sunken },
+                            bold: is_s,
+                        )
+                    }
+                    v.spacer(.Fill, .fixed(1))
+                    v.text("Tab insert", foreground: th.faint.foreground)
+                }
+            }
+        }
     }
 }
 

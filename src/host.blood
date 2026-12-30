@@ -30,6 +30,7 @@ pub shareable extern service HostBridge {
     fn http_request(req_bin: [u8], mut resp_out: [u8]) -> i64 = "bc_http_request"
 
     fn os_open_url(url: [u8]) -> i32 = "bc_os_open_url"
+    fn os_run_editor(path: [u8]) -> i32 = "bc_os_run_editor"
     fn os_basecamp_cli_token(mut out: [u8]) -> i64 = "bc_os_basecamp_cli_token"
 }
 

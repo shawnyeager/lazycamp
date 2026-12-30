@@ -423,6 +423,94 @@ int32_t bc_os_open_url(const uint8_t *url, size_t len) {
     return rc;
 }
 
+int32_t bc_os_run_editor(const uint8_t *path, size_t len) {
+    char *p = bc_dup_slice(path, len); if (!p) return -1;
+    const char *ed = getenv("VISUAL");
+    if (!ed || !ed[0]) ed = getenv("EDITOR");
+    while (ed && (*ed == ' ' || *ed == '\t')) ed++;
+    if (!ed || !ed[0]) ed = bc_on_windows() ? "notepad.exe" : "vi";
+
+    struct stat st_before = {0};
+    bool have_before = false;
+    struct timespec now_ts = {0};
+    if (clock_gettime(CLOCK_REALTIME, &now_ts) == 0 && now_ts.tv_sec > 2) {
+        struct timespec back[2] = {
+            {.tv_sec = now_ts.tv_sec - 2, .tv_nsec = 0},
+            {.tv_sec = now_ts.tv_sec - 2, .tv_nsec = 0},
+        };
+        (void)utimensat(AT_FDCWD, p, back, 0);
+    }
+    if (stat(p, &st_before) == 0) have_before = true;
+
+    struct sigaction ign = {0}, old_int = {0}, old_quit = {0};
+    ign.sa_handler = SIG_IGN; sigemptyset(&ign.sa_mask);
+    sigaction(SIGINT, &ign, &old_int);
+    sigaction(SIGQUIT, &ign, &old_quit);
+
+    posix_spawnattr_t attr; posix_spawnattr_init(&attr);
+#ifdef POSIX_SPAWN_SETSIGDEF
+    sigset_t defset; sigemptyset(&defset);
+    sigaddset(&defset, SIGINT); sigaddset(&defset, SIGQUIT);
+    sigaddset(&defset, SIGTERM); sigaddset(&defset, SIGHUP);
+    posix_spawnattr_setsigdefault(&attr, &defset);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF);
+#endif
+
+    pid_t pid = -1; int rc = -1;
+    if (bc_on_windows()) {
+        size_t clen = strlen(ed) + strlen(p) + 16;
+        char *cmd = (char *)malloc(clen);
+        if (cmd) {
+            snprintf(cmd, clen, "%s \"%s\"", ed, p);
+            char *av[] = {"cmd.exe", "/c", cmd, NULL};
+            rc = posix_spawnp(&pid, av[0], NULL, &attr, av, environ);
+            free(cmd);
+        }
+    } else {
+        size_t clen = strlen(ed) + 16;
+        char *cmd = (char *)malloc(clen);
+        if (cmd) {
+            snprintf(cmd, clen, "%s \"$1\"", ed);
+            char *av[] = {"/bin/sh", "-c", cmd, "lazycamp-editor", p, NULL};
+            rc = posix_spawn(&pid, av[0], NULL, &attr, av, environ);
+            if (rc != 0) rc = posix_spawnp(&pid, "sh", NULL, &attr, av, environ);
+            free(cmd);
+        }
+    }
+    posix_spawnattr_destroy(&attr);
+
+    int ret = -1;
+    if (rc == 0 && pid > 0) {
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        if (WIFEXITED(st)) {
+            int code = WEXITSTATUS(st);
+            if (code == 0 && have_before) {
+                struct stat st_after = {0};
+#if defined(__APPLE__) && !defined(__COSMOPOLITAN__)
+                bool same_mtime = stat(p, &st_after) == 0 &&
+                    st_after.st_mtimespec.tv_sec == st_before.st_mtimespec.tv_sec &&
+                    st_after.st_mtimespec.tv_nsec == st_before.st_mtimespec.tv_nsec;
+#else
+                bool same_mtime = stat(p, &st_after) == 0 &&
+                    st_after.st_mtim.tv_sec == st_before.st_mtim.tv_sec &&
+                    st_after.st_mtim.tv_nsec == st_before.st_mtim.tv_nsec;
+#endif
+                ret = same_mtime ? 256 : 0;
+            } else {
+                ret = code;
+            }
+        } else {
+            ret = -1;
+        }
+    }
+
+    sigaction(SIGINT, &old_int, NULL);
+    sigaction(SIGQUIT, &old_quit, NULL);
+    free(p);
+    return ret;
+}
+
 static bool bc_spawn_stdout(const char *prog, char *const argv[], bool use_path, char *out, size_t cap) {
     int pfd[2]; if (pipe(pfd) != 0) return false;
     posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);

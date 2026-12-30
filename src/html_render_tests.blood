@@ -238,3 +238,69 @@ test "html plain_to_html leaves unmatched markers alone" {
 test "html composer text survives a round trip" {
     assert html_to_plain(plain_to_html("Tom & **Jo** <3 `a < b`")) == "Tom & Jo <3 a < b"
 }
+
+test "markdown_to_html handles blocks, links, code fences, and @mentions" {
+    let people: Vec<BcPerson> = [
+        BcPerson { id: 1, name: "Ada Lovelace", attachable_sgid: "sgid-ada" },
+        BcPerson { id: 2, name: "Ada Smith", attachable_sgid: "sgid-ada-smith" },
+        BcPerson { id: 3, name: "Bob Builder", attachable_sgid: "sgid-bob" },
+        BcPerson { id: 4, name: "Carol NoSgid", attachable_sgid: "" },
+    ]
+    let md = "# Release Notes\n\nHi @Ada Lovelace and @Bob, check [docs](https://example.com) and email ada@example.com.\n\n- Ping @Ada Smith\n- Ignore @Ada (ambiguous) and @Carol NoSgid\n\n> Quoted @Bob note\n\n```\n@Bob stays literal <raw>\n```"
+    let (html, rich) = markdown_to_html_info(md, people)
+    assert rich
+    assert html.contains("<h1>Release Notes</h1>")
+    assert html.contains("<bc-attachment sgid=\"sgid-ada\"></bc-attachment>")
+    assert html.contains("<bc-attachment sgid=\"sgid-bob\"></bc-attachment>")
+    assert html.contains("<bc-attachment sgid=\"sgid-ada-smith\"></bc-attachment>")
+    assert html.contains("<a href=\"https://example.com\">docs</a>")
+    assert html.contains("ada@example.com")
+    assert html.contains("Ignore @Ada (ambiguous) and @Carol NoSgid")
+    assert html.contains("<blockquote>Quoted <bc-attachment sgid=\"sgid-bob\"></bc-attachment> note</blockquote>")
+    assert html.contains("<pre>@Bob stays literal &lt;raw&gt;</pre>")
+    // Inline code suppresses mention expansion, and unsafe link schemes stay escaped
+    let safe_md = "Run `@Bob` and [bad](javascript:alert(1))"
+    let safe_html = markdown_to_html(safe_md, people)
+    assert safe_html.contains("<code>@Bob</code>") && !safe_html.contains("sgid-bob") && !safe_html.contains("<a href=")
+    // Plain text without mentions or markdown reports has_rich_markup = false
+    let (plain_h, plain_r) = markdown_to_html_info("Just plain chat", people)
+    assert plain_h == "<div>Just plain chat</div>" && !plain_r
+}
+
+test "html_to_markdown preserves mentions, headings, lists, quotes, and code" {
+    let html = "<h1>Plan</h1><div>Hey <bc-attachment content-type=\"application/vnd.basecamp.mention\" sgid=\"sgid-ada\"><figure><figcaption>Ada Lovelace</figcaption></figure></bc-attachment>, see <a href=\"https://basecamp.com\">Basecamp</a></div><ul><li><strong>First</strong> step</li></ul><blockquote>Remember</blockquote><pre>let x = 1</pre>"
+    let md = html_to_markdown(html)
+    assert md.contains("# Plan")
+    assert md.contains("@Ada Lovelace")
+    assert md.contains("[Basecamp](https://basecamp.com)")
+    assert md.contains("- **First** step")
+    assert md.contains("> Remember")
+    assert md.contains("```\nlet x = 1\n```")
+    // Bare optimistic <bc-attachment sgid="..."> renders as @mention instead of [Attachment: file]
+    assert html_to_plain("<div>Hi <bc-attachment sgid=\"sgid-bob\"></bc-attachment></div>") == "Hi @mention"
+}
+
+test "markdown_to_html handles UTF-8 @José, @Bob Jones surname guard, inline triple-backticks, and attachment round-trip" {
+    let people: Vec<BcPerson> = [
+        BcPerson { id: 1, name: "Bob Builder", attachable_sgid: "sgid-bob" },
+        BcPerson { id: 2, name: "José García", attachable_sgid: "sgid-jose" },
+    ]
+    // 1. Multi-byte UTF-8 @José never traps on continuation bytes and matches unique first name José
+    let h_utf8 = markdown_to_html("thanks @José hi and @NoMatché", people)
+    assert h_utf8.contains("<bc-attachment sgid=\"sgid-jose\"></bc-attachment>") && h_utf8.contains("@NoMatché")
+    // 2. @Bob Jones does NOT mis-mention Bob Builder, while @Bob, hi and @Bob I need help still match
+    let h_surname = markdown_to_html("@Bob Jones hi; @Bob, check this; @Bob I need help", people)
+    assert h_surname.contains("@Bob Jones hi")
+    assert h_surname.contains("<bc-attachment sgid=\"sgid-bob\"></bc-attachment>, check this")
+    assert h_surname.contains("<bc-attachment sgid=\"sgid-bob\"></bc-attachment> I need help")
+    // 3. One-line triple-backtick span is inline code, NOT a swallowed fenced block
+    let h_fence = markdown_to_html("```x``` hi\n\n```\nblock @Bob\n```", people)
+    assert h_fence.contains("<code>x</code> hi") && h_fence.contains("<pre>block @Bob</pre>")
+    // 4. File attachment <bc-attachment sgid="..."> survives html_to_markdown -> markdown_to_html intact!
+    let doc_html = "<div>See</div><bc-attachment sgid=\"sgid-file-plan\" content-type=\"application/pdf\" filename=\"plan.pdf\"></bc-attachment><div>please</div>"
+    let doc_md = html_to_markdown(doc_html)
+    assert doc_md.contains("![plan.pdf](bc-attachment:sgid-file-plan)")
+    let roundtrip = markdown_to_html(doc_md, people)
+    assert roundtrip.contains("<bc-attachment sgid=\"sgid-file-plan\"></bc-attachment>")
+    assert markdown_to_html("First para\n\nSecond para", people) == "<div>First para</div><div><br></div><div>Second para</div>"
+}

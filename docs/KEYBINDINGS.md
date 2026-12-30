@@ -45,8 +45,10 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 |---|---|
 | `Space` / `x` | Complete or reopen a to-do or card assignment (non-blocking optimistic write) |
 | `u` | Undo last completion or trash (`PUT /recordings/{id}/status/active.json`) |
-| `a` | Add a to-do, card, message, or calendar event inline |
-| `e` / `E` | Edit selected to-do, card, message, or calendar event (`E` in `[4]─Details` edits your latest comment; in Notifications: mark read / mark all read) |
+| `a` | Add a to-do, card, message, doc, or calendar event inline |
+| `Ctrl+E` | Open `$VISUAL` / `$EDITOR` for multi-line Markdown + `@mentions` (messages, docs, comments, Campfire, Pings, Check-ins; also works inside any inline composer) |
+| `@` + `Tab` | Autocomplete `@Name` mentions from cached team people (expands to `<bc-attachment sgid="...">` on submit) |
+| `e` / `E` | Edit selected to-do, card, message, doc, or calendar event (`E` in `[4]─Details` edits your latest comment; in Notifications: mark read / mark all read) |
 | `d` | Quick due-date editor on to-dos & cards (`today`, `tmrw`, `+3d`, `+1w`, `YYYY-MM-DD`, or `clear`) |
 | `A` | Fuzzy multi-select assignee picker on to-dos & cards (`Space` toggle, `Enter` save) |
 | `D` | Trash selected to-do, card, message, or calendar event (undoable with `u`) |
