@@ -1,0 +1,32 @@
+/// URL percent-encoding (`std.url`), RFC 5988 `Link: rel="next"` parsing, and API URL joining.
+namespace lazycamp
+
+pub fn url_encode(s: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, s)
+    out
+}
+
+pub fn parse_link_next(header: str) -> Option<str> {
+    if header.is_empty() { return .None }
+    for raw_part in header.split(",") {
+        let part = raw_part.trim()
+        if !part.contains("rel=\"next\"") && !part.contains("rel=next") { continue }
+        let .Ok(lt) = try std.text.find(part, "<") else { continue }
+        let .Ok(gt) = try std.text.find_from(part, ">", lt + 1) else { continue }
+        if gt > lt + 1 { return .Some("${part[(lt + 1)..gt]}") }
+    }
+    .None
+}
+
+pub fn join_api_url(base_url: str, path_or_url: str) -> str {
+    if path_or_url.starts_with("http://") || path_or_url.starts_with("https://") { return path_or_url.clone() }
+    if path_or_url.starts_with("/") { "${base_url}${path_or_url}" } else { "${base_url}/${path_or_url}" }
+}
+
+test "url encode and link next" {
+    assert url_encode("hello world & more!") == "hello%20world%20%26%20more%21"
+    let link = "<https://3.basecampapi.com/1234567/messages.json?page=2>; rel=\"next\", <https://3.basecampapi.com/1234567/messages.json?page=1>; rel=\"prev\""
+    assert parse_link_next(link) == .Some("https://3.basecampapi.com/1234567/messages.json?page=2")
+    assert parse_link_next("<https://x>; rel=\"prev\"") == .None
+}

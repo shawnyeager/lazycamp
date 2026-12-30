@@ -1,0 +1,251 @@
+/// Companion utility CLI for lazycamp (TUI launch, sync, auth, diagnostics).
+/// For shell scripting & automation against Basecamp, pair lazycamp with the official `basecamp` CLI.
+namespace lazycamp
+
+priv const CLI_VERSION: str = "0.1.0"
+
+priv const CLI_USAGE: str = """
+lazycamp 0.1.0 — lazygit-style keyboard Basecamp 5 cockpit (built with Blood)
+
+Usage:
+  lazycamp                                 Launch interactive TUI
+  lazycamp --read-only                     Launch TUI in safe read-only mode (blocks writes)
+  lazycamp --account <id>                  Override active Basecamp account ID
+  lazycamp --theme <auto|dark|light|blood> Override theme (default: live Omarchy colors.toml)
+  lazycamp sync [--json]                   Refresh local offline cache from Basecamp
+  lazycamp auth status [--json]            Show active Basecamp auth source & account
+  lazycamp auth accounts [--json]          List all accessible Basecamp accounts
+  lazycamp auth account <id>               Switch active Basecamp account
+  lazycamp auth token <access_token> [id]  Save a Bearer token (0600 permissions)
+  lazycamp auth logout                     Remove saved lazycamp credentials
+  lazycamp doctor [--check-api] [--redact] [--json]
+  lazycamp platform [--json]               Print OS/arch/Omarchy/APE diagnostics
+  lazycamp version                         Print version
+
+Environment:
+  LAZYCAMP_READ_ONLY=1                     Block mutations in the TUI
+  LAZYCAMP_LOG=/path/to/log                Write redacted diagnostic logs (0600)
+  LAZYCAMP_POLL_SECONDS=60                 Background sync interval (0 disables)
+  LAZYCAMP_TOKEN / BASECAMP_TOKEN          Bearer token override
+
+Tip: lazycamp shares your `basecamp auth login` OAuth session seamlessly.
+     For shell scripting & agent automation, use the official `basecamp` CLI.
+"""
+
+priv struct CliOpts {
+    priv json: bool = false
+    priv color: bool = false
+    priv check_api: bool = false
+    priv redact: bool = false
+    priv pal: Palette = default_dark_palette()
+    priv rest: Vec<str> = []
+}
+
+priv fn parse_cli(args: Vec<str>, pal: Palette, color: bool) -> CliOpts {
+    let out = CliOpts { color, pal: pal.clone() }
+    let literal = false
+    for a in args {
+        if literal { out.rest.push(a.clone()) }
+        else if a == "--" { literal = true }
+        else if a == "--json" || a == "-j" { out.json = true }
+        else if a == "--no-color" { out.color = false }
+        else if a == "--check-api" { out.check_api = true }
+        else if a == "--redact" { out.redact = true }
+        else { out.rest.push(a.clone()) }
+    }
+    out
+}
+
+priv fn redact_home(path: str, home: str) -> str {
+    if !home.is_empty() && path.starts_with(home) { "~${path[home.len()..]}" } else { path.clone() }
+}
+
+priv fn cli_arg(rest: Vec<str>, idx: u64) -> str { if idx < rest.len() { rest[idx].clone() } else { "" } }
+priv fn cli_id(rest: Vec<str>, idx: u64) -> i64 { let v = parse_i64_or(cli_arg(rest, idx).trim(), 0); if v > 0 { v } else { 0 } }
+priv fn cli_usage_err(msg: str) -> u8 needs { HostBridge } { host_eprintln("usage: $msg"); 2u8 }
+priv fn cli_fail(label: str, err: str) -> u8 needs { HostBridge } { host_eprintln("lazycamp: $label: $err"); 1u8 }
+
+priv fn cli_paint(c: CliOpts, rgb: Rgb, s: str) -> str {
+    if !c.color { return s.clone() }
+    "\x1b[38;2;${rgb.r.to_u64()};${rgb.g.to_u64()};${rgb.b.to_u64()}m${s}\x1b[0m"
+}
+
+priv fn cli_pad(s: str, width: u64) -> str {
+    let w = text_width(s)
+    if w >= width { s.clone() } else { "${s}${std.text.repeat(" ", width - w)}" }
+}
+
+priv fn cli_table(c: CliOpts, headers: Vec<str>, rows: Vec<Vec<str>>) needs { HostBridge } {
+    if rows.is_empty() {
+        host_println(cli_paint(c, rgb_blend(c.pal.fg, c.pal.bg, 45u8), "(none)"))
+        return
+    }
+    let widths = [ text_width(h) for h in headers ]
+    for r in rows {
+        for j in 0..std.num.min(r.len(), widths.len()) {
+            let w = text_width(r[j])
+            if w > widths[j] { widths[j] = w }
+        }
+    }
+    let hdr = std.text.join([ cli_pad(headers[j], widths[j]) for j in 0..headers.len() ], "  ")
+    host_println(cli_paint(c, c.pal.accent, hdr))
+    for r in rows {
+        host_println(std.text.join([ cli_pad(if k < r.len() { r[k] } else { "" }, widths[k]) for k in 0..headers.len() ], "  "))
+    }
+}
+
+pub fn run_cli(move raw_args: Vec<str>, mut store: WorkspaceStore, pal: Palette) -> u8 needs { HostBridge, std.tasks.Tasks } {
+    let c = parse_cli(raw_args, pal, host_term_is_tty())
+    if c.rest.is_empty() { host_println(CLI_USAGE); return 0u8 }
+    let cmd = c.rest[0].clone()
+    match cmd {
+        "-h" | "--help" | "help" => { host_println(CLI_USAGE); 0u8 }
+        "-V" | "--version" | "version" => {
+            let kind = if store.platform.cosmopolitan { "cosmopolitan APE" } else if store.platform.omarchy { "omarchy native" } else { "native" }
+            host_println("lazycamp ${CLI_VERSION} (${store.platform.os}/${store.platform.arch} ${kind})")
+            0u8
+        }
+        "platform" => {
+            if c.json { host_println(host_platform_json()) } else {
+                cli_table(c, ["FIELD", "VALUE"], [
+                    ["os", store.platform.os.clone()], ["arch", store.platform.arch.clone()],
+                    ["cosmopolitan", if store.platform.cosmopolitan { "yes" } else { "no" }],
+                    ["omarchy", if store.platform.omarchy { "yes" } else { "no" }],
+                    ["distro", store.platform.distro.clone()], ["theme", c.pal.name.clone()],
+                    ["cache", store.cache_path.clone()],
+                ])
+            }
+            0u8
+        }
+        "doctor" => {
+            let term = host_env("TERM") ?? ""
+            let cterm = host_env("COLORTERM") ?? ""
+            let tprog = host_env("TERM_PROGRAM") ?? ""
+            let (tw, th) = host_term_size()
+            let term_parts: Vec<str> = []
+            if !term.is_empty() { term_parts.push(term) }
+            if !cterm.is_empty() { term_parts.push(cterm) }
+            if !tprog.is_empty() { term_parts.push(tprog) }
+            let term_detail = "${if term_parts.is_empty() { "unknown" } else { std.text.join(term_parts, " / ") }} (${tw}x${th})"
+            let cache_detail = if store.cache_path.is_empty() { "ephemeral" } else if c.redact { "${redact_home(store.platform.cache_dir, store.platform.home)}/cache-<redacted>.json" } else { store.cache_path.clone() }
+            let acct_detail = if store.config.account_id > 0 { if c.redact { "<redacted>" } else { "${store.config.account_id}" } } else { "unset" }
+            let rows: Vec<Vec<str>> = [
+                ["os/arch", "ok", "${store.platform.os}/${store.platform.arch}"],
+                ["build", "ok", if store.platform.cosmopolitan { "Cosmopolitan APE" } else { "native" }],
+                ["terminal", "ok", term_detail],
+                ["omarchy", if store.platform.omarchy { "ok" } else { "--" }, if store.platform.omarchy { store.platform.distro.clone() } else { "not detected" }],
+                ["theme", "ok", "${c.pal.name}${if c.pal.omarchy_live { " (live colors.toml)" } else { "" }}"],
+            ]
+            if store.platform.omarchy {
+                let has_paper = host_file_mtime("${store.platform.home}/.config/omarchy/icons/papercraft/lazycamp.svg.tpl") > 0
+                let has_arcade = host_file_mtime("${store.platform.home}/.config/omarchy/icons/arcade/lazycamp.svg.tpl") > 0
+                rows.push([
+                    "omarchy icons",
+                    if has_paper && has_arcade { "ok" } else { "--" },
+                    if has_paper && has_arcade { "papercraft + arcade templates installed" } else { "run scripts/install-omarchy.sh for themed icons" },
+                ])
+            }
+            rows.push(["tls", "ok", "Mbed TLS 3.6.8 LTS"])
+            rows.push(["/zip/cacert.pem", if store.platform.zip_assets { "ok" } else { "--" }, if store.platform.zip_assets { "bundled CA roots" } else { "system CA bundle" }])
+            rows.push(["offline cache", "ok", cache_detail])
+            rows.push(["basecamp auth", if store.authenticated { "ok" } else { "--" }, "source: ${store.creds.source}"])
+            rows.push(["account id", if store.config.account_id > 0 { "ok" } else { "--" }, acct_detail])
+            if c.check_api {
+                if !store.authenticated {
+                    rows.push(["api check", "fail", "not authenticated (run `basecamp auth login` or `lazycamp auth token`)"])
+                } else {
+                    let t0 = host_mono_ms()
+                    let prof = store.api.get_my_profile()
+                    let ms = host_mono_ms() - t0
+                    if prof is .Some(me) {
+                        let who = if c.redact { "authenticated" } else if !me.name.is_empty() { me.name.clone() } else { "ok" }
+                        rows.push(["api check", "ok", "${who} (${ms}ms)"])
+                    } else {
+                        rows.push(["api check", "fail", "${if store.api.last_error.is_empty() { "request failed" } else { store.api.last_error.clone() }} (${ms}ms)"])
+                    }
+                }
+            }
+            if c.json { host_println(std.json.encode(rows)) } else { cli_table(c, ["CHECK", "STATE", "DETAIL"], rows) }
+            0u8
+        }
+        "sync" => {
+            if !store.authenticated { return cli_fail("not authenticated", "run `basecamp auth login` or `lazycamp auth token`") }
+            store.refresh_global()
+            if !store.last_error.is_empty() { return cli_fail("sync failed", store.last_error) }
+            host_println(if c.json {
+                "{\"ok\":true,\"projects\":${store.projects.len()},\"assignments\":${store.assignments.len()},\"notifications\":${store.notifications.len()},\"schedule\":${store.global_schedule.len()}}"
+            } else {
+                "Synced ${store.projects.len()} projects, ${store.assignments.len()} assignments, ${store.notifications.len()} notifications, ${store.global_schedule.len()} schedule entries into ${store.cache_path}"
+            })
+            0u8
+        }
+        "auth" => cli_auth(c, mut store)
+        _ => { host_eprintln("lazycamp: unknown command '${cmd}' (try `lazycamp --help`, or use `basecamp` CLI for scripting)"); 2u8 }
+    }
+}
+
+priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge } {
+    match cli_arg(c.rest, 1) {
+        "" | "status" => {
+            host_println(if c.json {
+                "{\"authenticated\":${if store.authenticated { "true" } else { "false" }},\"source\":${std.json.encode(store.creds.source)},\"account_id\":${store.config.account_id}}"
+            } else {
+                "Authenticated: ${if store.authenticated { "yes" } else { "no" }} (source: ${store.creds.source}, account: ${store.config.account_id})"
+            })
+            0u8
+        }
+        "accounts" => {
+            if !store.authenticated { return cli_fail("not authenticated", "run `basecamp auth login` or `lazycamp auth token`") }
+            let probe = ApiClient.new("https://3.basecampapi.com", store.creds.access_token, store.config.user_agent)
+            probe.can_refresh_cli_token = store.creds.source == "basecamp-cli"
+            let .Some(info) = probe.fetch_authorization() else { return cli_fail("could not list accounts", probe.last_error) }
+            if c.json { host_println(std.json.encode(info.accounts)) }
+            else {
+                cli_table(c, ["", "ID", "PRODUCT", "NAME"], [
+                    [if a.id == store.config.account_id { "*" } else { " " }, "${a.id}", a.product.clone(), a.name.clone()]
+                    for a in info.accounts
+                ])
+            }
+            0u8
+        }
+        "account" => {
+            let aid = cli_id(c.rest, 2)
+            if aid <= 0 { return cli_usage_err("lazycamp auth account <account_id>") }
+            store.config.account_id = aid
+            if store.authenticated {
+                let probe = ApiClient.new("https://3.basecampapi.com", store.creds.access_token, store.config.user_agent)
+                probe.can_refresh_cli_token = store.creds.source == "basecamp-cli"
+                if probe.fetch_authorization() is .Some(info) {
+                    for a in info.accounts { if a.id == aid && !a.name.is_empty() { store.config.account_name = a.name.clone(); break } }
+                }
+            }
+            let _ = save_config(store.platform, store.config)
+            host_println("Active Basecamp account set to ${aid}${if !store.config.account_name.is_empty() { " (${store.config.account_name})" } else { "" }}.")
+            0u8
+        }
+        "token" => {
+            let tok = cli_arg(c.rest, 2).trim(); let aid = cli_id(c.rest, 3)
+            if tok.is_empty() { return cli_usage_err("lazycamp auth token <access_token> [account_id]") }
+            if aid == 0 {
+                let probe = ApiClient.new("https://3.basecampapi.com", tok, store.config.user_agent)
+                let .Some(info) = probe.fetch_authorization() else { return cli_fail("could not verify token", "${probe.last_error}; pass account_id to skip verification") }
+                if !info.accounts.is_empty() {
+                    aid = info.accounts[0].id
+                    for a in info.accounts { if a.product == "bc3" { aid = a.id; if !a.name.is_empty() { store.config.account_name = a.name.clone() }; break } }
+                }
+            }
+            let _ = save_credentials(store.platform, Credentials { access_token: tok.clone(), source: "lazycamp" })
+            if aid > 0 { store.config.account_id = aid; let _ = save_config(store.platform, store.config) }
+            host_println("Saved credentials (account ${aid}).")
+            0u8
+        }
+        "logout" => { let _ = clear_credentials(store.platform); host_println("Removed saved lazycamp credentials."); 0u8 }
+        _ => cli_usage_err("lazycamp auth status|accounts|account|token|logout"),
+    }
+}
+
+test "cli arg parsing strips flags cleanly" {
+    let parsed = parse_cli(["doctor", "--json", "--no-color", "--check-api", "--redact"], default_dark_palette(), true)
+    assert parsed.json && !parsed.color && parsed.check_api && parsed.redact && parsed.rest.len() == 1 && parsed.rest[0] == "doctor"
+    assert redact_home("/home/alice/.cache/lazycamp/cache.json", "/home/alice") == "~/.cache/lazycamp/cache.json"
+}

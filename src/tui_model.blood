@@ -1,0 +1,712 @@
+/// View model, LazyGit-style 4-panel focus & zoom state, scopes, inline panel tabs,
+/// and calm ordering/filtering helpers for Lazycamp's `pkg/tui` keyboard client.
+namespace lazycamp
+
+@derive(Copy, Eq) pub enum FocusPane { Workspace, Projects, Main, Detail }
+@derive(Copy, Eq) pub enum ScreenMode { Normal, Half, Full }
+@derive(Copy, Eq) pub enum Scope { Assignments, Notifications, Calendar, Pings, Activity, People, Project }
+@derive(Copy, Eq) pub enum ProjectTool { Todos, CardTable, Messages, Campfire, Schedule, Checkins, Docs, HillChart }
+@derive(Copy, Eq) pub enum InlineMode { None, Filter, ProjectFilter, DetailSearch, AddTodo, AddCard, AddMessage, AddSchedule, EditSchedule, Chat, PingChat, Comment, CheckinReply, BoostPick }
+@derive(Copy, Eq) pub enum OverlayMode { None, Palette, Help, Links, Campfire }
+@derive(Copy, Eq) pub enum DocKind { Folder, Document, Upload }
+@derive(Copy, Eq) pub enum BodySource { Here, Todo, Card }
+@derive(Copy, Eq) pub enum ListKind { None, Assignments, Notifications, Calendar, Pings, Activity, People, Todos, Cards, Messages, Schedule, Checkins, Docs, HillDots }
+
+@derive(Copy, Eq)
+pub enum UiMsg {
+    Noop
+    Focus { pane: FocusPane }
+    SelectScope { scope: Scope }
+    SelectProject { project_id: i64 }
+    SelectTab { idx: u64 }
+    SelectRow { idx: u64 }
+    SelectCard { col: u64, row: u64 }
+    SelectDay { year: i64, month: i64, day: i64 }
+    SelectCalRow { idx: u64 }
+    PalettePick { cmd_id: u32 }
+    OpenLink { idx: u64 }
+    CloseOverlay
+    Refresh
+    Quit
+}
+
+pub const WIDE_COLS: u16 = 110
+pub const RAIL_COLS: u16 = 92
+
+pub struct Folder { pub id: i64 = 0, pub title: str = "" }
+pub struct HelpEntry { pub key: str = "", pub label: str = "", pub section: str = "" }
+
+pub struct PanelChrome {
+    pub node: u32 = 0, pub focused: bool = false, pub number: str = "", pub title: str = ""
+    pub tabs: Vec<str> = [], pub active_tab: u64 = 0, pub footer: str = ""
+    pub scroll_pos: u64 = 0, pub scroll_total: u64 = 0
+}
+
+@derive(Copy)
+pub struct ScrollMarks {
+    pub row: Option<u32> = .None, pub proj_row: Option<u32> = .None, pub palette_row: Option<u32> = .None
+    pub help_row: Option<u32> = .None, pub link_row: Option<u32> = .None, pub detail: Option<u32> = .None
+    pub chat: Option<u32> = .None, pub detail_match: Option<u32> = .None
+}
+
+pub struct DocEntry {
+    pub kind: DocKind = .Document, pub id: i64 = 0, pub title: str = "", pub size: str = ""
+    pub body_html: str = "", pub creator: str = "", pub updated_at: str = "", pub app_url: str = "", pub comments_count: i64 = -1
+}
+
+pub struct SelectedItem {
+    pub recording_id: i64 = 0, pub title: str = "", pub meta: str = "", pub app_url: str = ""
+    pub body_at: BodySource = .Here, pub body_html: str = "", pub steps: Vec<BcSubtask> = [], pub comments_count: i64 = -1
+    pub is_folder: bool = false, pub is_ping: bool = false, pub is_checkin: bool = false, pub is_person: bool = false
+}
+
+pub struct UiState {
+    pub focus: FocusPane = .Main, pub screen_mode: ScreenMode = .Normal, pub scope: Scope = .Assignments
+    pub workspace_sel: u64 = 0, pub project_sel: u64 = 0, pub active_project_id: i64 = 0, pub active_tool_idx: u64 = 0
+    pub detail_open: bool = false, pub folder_path: Vec<Folder> = []
+    pub assign_tab: u64 = 0, pub notif_tab: u64 = 0, pub cal_tab: u64 = 0
+    pub cal_date: SimpleDate = SimpleDate { year: 0, month: 0, day: 0 }, pub cal_day_sel: u64 = 0
+    /// Per-`ListKind` selected row index (14 slots) plus active Kanban column.
+    pub sels: Vec<u64> = Vec.filled(14, 0), pub card_col: u64 = 0
+    pub list_scroll: u32 = 0, pub proj_scroll: u32 = 0, pub palette_scroll: u32 = 0, pub help_scroll: u32 = 0, pub links_scroll: u32 = 0
+    pub detail_scroll: u32 = 0, pub detail_max: u32 = 0, pub detail_for: i64 = 0
+    pub chat_scroll: u32 = 0, pub chat_max: u32 = 0
+    pub marks: ScrollMarks = ScrollMarks {}, pub panels: Vec<PanelChrome> = []
+    pub inline_mode: InlineMode = .None, pub filter_query: str = ""
+    pub filter_input: tui.TextInputState = tui.TextInputState.single_line()
+    pub proj_filter_query: str = "", pub proj_filter_input: tui.TextInputState = tui.TextInputState.single_line()
+    pub detail_search_query: str = "", pub detail_search_input: tui.TextInputState = tui.TextInputState.single_line()
+    pub detail_match_idx: u64 = 0, pub detail_match_count: u64 = 0, pub detail_jump: bool = false
+    pub compose_input: tui.TextInputState = tui.TextInputState.single_line(), pub compose_target_id: i64 = 0
+    pub overlay: OverlayMode = .None
+    pub palette_input: tui.TextInputState = tui.TextInputState.single_line(), pub palette_sel: u64 = 0
+    pub help_input: tui.TextInputState = tui.TextInputState.single_line(), pub help_sel: u64 = 0, pub links_sel: u64 = 0
+    pub syncing: bool = false, pub pending_writes: u64 = 0, pub spinner_tick: u64 = 0
+    pub toast_msg: str = "", pub toast_kind: tui.kit.ToastKind = .Info, pub toast_until_ms: i64 = 0
+    pub last_completed: i64 = 0, pub palette: Palette = default_dark_palette(), pub zone: Zone = Zone {}
+    pub follow_omarchy: bool = true, pub read_only: bool = false, pub running: bool = true, pub term_cols: u16 = 120, pub term_rows: u16 = 34
+}
+
+priv fn list_slot(k: ListKind) -> u64 {
+    match k {
+        .None => 0, .Assignments => 1, .Notifications => 2, .Calendar => 3, .Pings => 4, .Activity => 5, .People => 6,
+        .Todos => 7, .Cards => 8, .Messages => 9, .Schedule => 10, .Checkins => 11, .Docs => 12, .HillDots => 13,
+    }
+}
+
+pub fn UiState.sel(ui: UiState, k: ListKind) -> u64 { ui.sels[list_slot(k)] }
+pub fn UiState.set_sel(mut ui: UiState, k: ListKind, v: u64) { ui.sels[list_slot(k)] = v }
+pub fn UiState.reset_project_sels(mut ui: UiState) { for i in 7u64..14u64 { ui.sels[i] = 0u64 }; ui.card_col = 0u64 }
+
+pub fn UiState.set_toast(mut ui: UiState, kind: tui.kit.ToastKind, msg: str, now_ms: i64) {
+    ui.toast_kind = kind; ui.toast_msg = msg.clone(); ui.toast_until_ms = now_ms + 3200
+}
+
+pub fn UiState.active_toast(ui: UiState, now_ms: i64) -> Option<(tui.kit.ToastKind, str)> {
+    if !ui.toast_msg.is_empty() && now_ms < ui.toast_until_ms { .Some((ui.toast_kind, ui.toast_msg.clone())) } else { .None }
+}
+
+pub fn scope_from_workspace_row(row: u64) -> Scope {
+    match row { 0 => .Assignments, 1 => .Notifications, 2 => .Calendar, 3 => .Pings, 4 => .Activity, _ => .People }
+}
+
+pub fn workspace_row_from_scope(s: Scope) -> Option<u64> {
+    match s { .Assignments => .Some(0), .Notifications => .Some(1), .Calendar => .Some(2), .Pings => .Some(3), .Activity => .Some(4), .People => .Some(5), .Project => .None }
+}
+
+pub fn tool_label(t: ProjectTool) -> str {
+    match t { .Todos => "To-dos", .CardTable => "Card Table", .Messages => "Messages", .Campfire => "Campfire", .Schedule => "Schedule", .Checkins => "Check-ins", .Docs => "Docs", .HillChart => "Hill Chart" }
+}
+
+pub fn enabled_project_tools(proj: BcProject, has_hill: bool) -> Vec<ProjectTool> {
+    let out: Vec<ProjectTool> = []
+    for dt in proj.enabled_tools() {
+        let t: Option<ProjectTool> = match dt.name {
+            "todoset" => {
+                if !out.contains(.Todos) { out.push(.Todos) }
+                if has_hill && !out.contains(.HillChart) { out.push(.HillChart) }
+                .None
+            }
+            "kanban_board" => .Some(.CardTable), "message_board" => .Some(.Messages), "chat" => .Some(.Campfire),
+            "schedule" => .Some(.Schedule), "questionnaire" => .Some(.Checkins), "vault" => .Some(.Docs), _ => .None,
+        }
+        if t is .Some(tool) && !out.contains(tool) { out.push(tool) }
+    }
+    out
+}
+
+pub fn active_project(ui: UiState, store: WorkspaceStore) -> Option<BcProject> {
+    if ui.active_project_id > 0 && store.find_project(ui.active_project_id) is .Some(p) { return .Some(move p) }
+    if store.loaded_project_id > 0 && store.find_project(store.loaded_project_id) is .Some(p) { return .Some(move p) }
+    if !store.projects.is_empty() { .Some(store.projects[0].clone()) } else { .None }
+}
+
+pub fn active_project_tool(ui: UiState, store: WorkspaceStore) -> ProjectTool {
+    let .Some(proj) = active_project(ui, store) else { return .Todos }
+    let tools = enabled_project_tools(proj, !store.cur_hill_chart.dots.is_empty())
+    if tools.is_empty() { .Todos } else { tools[if ui.active_tool_idx < tools.len() { ui.active_tool_idx } else { 0u64 }] }
+}
+
+/// Assignment urgency bucket: 0=Priority, 1=Overdue, 2=Today, 3=Upcoming, 4=No date, 5=Done.
+pub fn assignment_bucket(a: BcAssignment, today: Today) -> u64 {
+    if a.completed { return 5 }
+    if a.priority { return 0 }
+    let .Some(d) = parse_iso_date(a.due_on) else { return 4 }
+    let diff = day_number(d) - day_number(today.date)
+    if diff < 0 { 1 } else if diff == 0 { 2 } else { 3 }
+}
+
+pub fn assignment_bucket_label(b: u64) -> str {
+    match b { 0 => "Priority", 1 => "Overdue", 2 => "Today", 3 => "Upcoming", 4 => "No date", _ => "Completed" }
+}
+
+pub fn matches_filter(query: str, text: str) -> bool {
+    if query.is_empty() { return true }
+    let hay = std.text.lower(text)
+    for w in std.text.lower(query).split(" ") { if !hay.contains(w.trim()) { return false } }
+    true
+}
+
+/// Case-insensitive literal phrase match (for `/` search inside documents, messages, comments, and chat).
+pub fn contains_phrase_ci(text: str, query: str) -> bool {
+    let q = query.trim()
+    if q.is_empty() || text.is_empty() { return false }
+    std.text.ascii_lower_str(text).contains(std.text.ascii_lower_str(q))
+}
+
+pub fn visible_projects(ui: UiState, store: WorkspaceStore) -> Vec<BcProject> {
+    if ui.proj_filter_query.is_empty() { return store.projects.clone() }
+    [ p.clone() for p in store.projects if matches_filter(ui.proj_filter_query, "${p.name} ${p.description}") ]
+}
+
+pub fn visible_assignments(ui: UiState, store: WorkspaceStore, today: Today) -> Vec<BcAssignment> {
+    let keyed: Vec<(i64, u64)> = []
+    for i in 0..store.assignments.len() {
+        let a = store.assignments[i]
+        let b = assignment_bucket(a, today)
+        let ok = match ui.assign_tab { 1 => b == 1, 2 => b == 2, 3 => b == 3, 4 => b == 5, _ => true }
+        if ok && matches_filter(ui.filter_query, "${a.title} ${a.project_name} ${a.list_name}") {
+            let ord = if parse_iso_date(a.due_on) is .Some(d) { day_number(d) } else { 9_999_999i64 }
+            keyed.push((b.to_i64() * 100_000_000i64 + ord, i))
+        }
+    }
+    keyed.sort_by { (x: (i64, u64), y: (i64, u64)) -> Ordering => if x.0 == y.0 { x.1.cmp(y.1) } else { x.0.cmp(y.0) } }
+    [ store.assignments[k.1].clone() for k in keyed ]
+}
+
+pub fn open_assignments_count(store: WorkspaceStore) -> u64 {
+    let n = 0u64
+    for a in store.assignments { if !a.completed { n += 1 } }
+    n
+}
+
+pub fn visible_notifications(ui: UiState, store: WorkspaceStore) -> Vec<BcNotification> {
+    let out: Vec<BcNotification> = []
+    for n in store.notifications {
+        let ok = match ui.notif_tab { 1 => n.unread, 2 => n.section == "bubbles", _ => true }
+        if ok && matches_filter(ui.filter_query, "${n.title} ${n.bucket_name} ${n.creator_name} ${n.excerpt}") { out.push(n.clone()) }
+    }
+    out
+}
+
+pub fn ping_display_name(p: BcPing, me_id: i64) -> str {
+    if !p.title.is_empty() && p.named { return p.title.clone() }
+    let names: Vec<str> = []
+    for person in p.people { if person.id != me_id && !person.name.is_empty() { names.push(person.name.clone()) } }
+    if !names.is_empty() { std.text.join(names, ", ") } else if !p.title.is_empty() { p.title.clone() } else { "Ping #${p.id}" }
+}
+
+pub fn visible_pings(ui: UiState, store: WorkspaceStore) -> Vec<BcPing> {
+    let out: Vec<BcPing> = []
+    for p in store.pings { if matches_filter(ui.filter_query, ping_display_name(p, store.me.id)) { out.push(p.clone()) } }
+    out
+}
+
+pub fn visible_activity(ui: UiState, store: WorkspaceStore) -> Vec<BcActivityEvent> {
+    let out: Vec<BcActivityEvent> = []
+    for ev in store.activity { if matches_filter(ui.filter_query, "${ev.title} ${ev.target} ${ev.action} ${ev.creator_name} ${ev.project_name} ${ev.excerpt}") { out.push(ev.clone()) } }
+    out
+}
+
+pub fn visible_people(ui: UiState, store: WorkspaceStore) -> Vec<BcPerson> {
+    let out: Vec<BcPerson> = []
+    for p in store.people { if matches_filter(ui.filter_query, "${p.name} ${p.title} ${p.company} ${p.email}") { out.push(p.clone()) } }
+    out
+}
+
+pub fn list_title(tl: BcTodoList) -> str { if tl.parent_title.is_empty() { tl.title.clone() } else { "${tl.parent_title} › ${tl.title}" } }
+
+pub fn visible_project_todos(ui: UiState, store: WorkspaceStore) -> Vec<BcTodo> {
+    let filtering = !ui.filter_query.is_empty()
+    let out: Vec<BcTodo> = []
+    for tl in store.cur_todolists {
+        for td in store.cur_todos {
+            if td.todolist_id == tl.id {
+                let hay = if filtering { "${td.content} ${list_title(tl)} ${html_to_plain(td.description)}" } else { "" }
+                if !filtering || matches_filter(ui.filter_query, hay) { out.push(td.clone()) }
+            }
+        }
+    }
+    for td in store.cur_todos {
+        if !store.cur_todolists.any({ tl => tl.id == td.todolist_id }) {
+            let hay = if filtering { "${td.content} ${html_to_plain(td.description)}" } else { "" }
+            if !filtering || matches_filter(ui.filter_query, hay) { out.push(td.clone()) }
+        }
+    }
+    out
+}
+
+pub fn visible_column_cards(ui: UiState, col: BcCardColumn) -> Vec<BcCard> {
+    if ui.filter_query.is_empty() { return col.cards.clone() }
+    let out: Vec<BcCard> = []
+    for c in col.cards {
+        let who = if c.assignees.is_empty() { "" } else { c.assignees[0].name.clone() }
+        if matches_filter(ui.filter_query, "${c.title} ${col.title} ${who} ${html_to_plain(c.content)}") { out.push(c.clone()) }
+    }
+    out
+}
+
+pub fn visible_messages(ui: UiState, store: WorkspaceStore) -> Vec<BcMessage> {
+    if ui.filter_query.is_empty() { return store.cur_messages.clone() }
+    [ m.clone() for m in store.cur_messages if matches_filter(ui.filter_query, "${m.subject} ${m.creator.name} ${m.category_name} ${html_to_plain(m.content)}") ]
+}
+
+pub fn visible_chat_lines(ui: UiState, store: WorkspaceStore) -> Vec<BcChatLine> {
+    if ui.filter_query.is_empty() { return store.cur_chat_lines.clone() }
+    [ l.clone() for l in store.cur_chat_lines if matches_filter(ui.filter_query, "${l.creator.name} ${l.attachment_name} ${html_to_plain(l.content)}") ]
+}
+
+pub fn visible_questions(ui: UiState, store: WorkspaceStore) -> Vec<BcQuestion> {
+    if ui.filter_query.is_empty() { return store.cur_questions.clone() }
+    [ q.clone() for q in store.cur_questions if matches_filter(ui.filter_query, "${q.title} ${q.schedule_summary}") ]
+}
+
+pub fn visible_hill_dots(ui: UiState, store: WorkspaceStore) -> Vec<BcHillDot> {
+    if ui.filter_query.is_empty() { return store.cur_hill_chart.dots.clone() }
+    [ d.clone() for d in store.cur_hill_chart.dots if matches_filter(ui.filter_query, "${d.label} ${if d.position < 50 { "Uphill" } else { "Downhill" }}") ]
+}
+
+pub fn is_upcoming(ev: BcScheduleEntry, today: Today) -> bool {
+    if local_date_time(if ev.ends_at.is_empty() { ev.starts_at } else { ev.ends_at }, today.zone) is .Some((d, _)) {
+        day_number(d) >= day_number(today.date)
+    } else { false }
+}
+
+pub fn effective_cal_date(ui: UiState, today: Today) -> SimpleDate {
+    if ui.cal_date.year <= 0 { today.date } else { ui.cal_date }
+}
+
+pub fn in_schedule_view(ui: UiState, store: WorkspaceStore) -> bool {
+    ui.scope == .Calendar || (ui.scope == .Project && active_project_tool(ui, store) == .Schedule)
+}
+
+pub fn in_calendar_grid(ui: UiState, store: WorkspaceStore) -> bool {
+    in_schedule_view(ui, store) && (ui.cal_tab % 2 == 0)
+}
+
+priv fn schedule_source(ui: UiState, store: WorkspaceStore) -> Vec<BcScheduleEntry> {
+    if ui.scope != .Calendar {
+        let pname = (active_project(ui, store) ?? BcProject {}).name.clone()
+        let out: Vec<BcScheduleEntry> = []
+        for ev in store.cur_schedule {
+            let e = ev.clone()
+            if e.project_name.is_empty() { e.project_name = pname.clone() }
+            out.push(move e)
+        }
+        return out
+    }
+    let out = store.global_schedule.clone()
+    for a in store.assignments {
+        if a.completed || a.due_on.is_empty() { continue }
+        if out.any({ e => e.id == a.id }) { continue }
+        out.push(BcScheduleEntry {
+            id: a.id, project_id: a.project_id, project_name: a.project_name.clone(), kind: "due",
+            summary: a.title.clone(), starts_at: a.due_on.clone(), ends_at: a.due_on.clone(), all_day: true,
+            comments_count: a.comments_count, app_url: a.app_url.clone(),
+        })
+    }
+    out
+}
+
+pub fn visible_schedule(ui: UiState, store: WorkspaceStore, today: Today) -> Vec<BcScheduleEntry> {
+    let src = schedule_source(ui, store)
+    let filtering = !ui.filter_query.is_empty()
+    let keyed: Vec<(i64, u64)> = []
+    for i in 0..src.len() {
+        let ev = src[i]
+        if filtering && !matches_filter(ui.filter_query, "${ev.summary} ${ev.project_name} ${html_to_plain(ev.description)}") { continue }
+        let base_ms = parse_iso_ms(ev.starts_at) ?? (if parse_iso_date(ev.starts_at) is .Some(d) { day_number(d) * 86_400_000 } else { 0 })
+        let ms = if ev.kind == "due" { base_ms + 86_399_000 } else { base_ms }
+        keyed.push((if is_upcoming(ev, today) { ms } else { std.i64.MAX - ms }, i))
+    }
+    keyed.sort_by { (x: (i64, u64), y: (i64, u64)) -> Ordering => if x.0 == y.0 { x.1.cmp(y.1) } else { x.0.cmp(y.0) } }
+    [ src[k.1].clone() for k in keyed ]
+}
+
+pub fn visible_day_schedule(ui: UiState, store: WorkspaceStore, day: SimpleDate, today: Today) -> Vec<BcScheduleEntry> {
+    let dn = day_number(day)
+    let out: Vec<BcScheduleEntry> = []
+    for ev in visible_schedule(ui, store, today) {
+        if entry_date_range(ev.starts_at, ev.ends_at, today.zone) is .Some((sd, ed)) {
+            if day_number(sd) <= dn && dn <= day_number(ed) { out.push(ev.clone()) }
+        }
+    }
+    out
+}
+
+pub fn selected_schedule_entry(ui: UiState, store: WorkspaceStore, today: Today) -> Option<BcScheduleEntry> {
+    if in_calendar_grid(ui, store) {
+        let items = visible_day_schedule(ui, store, effective_cal_date(ui, today), today)
+        if items.is_empty() { .None } else { .Some(items[clamp_sel(ui.cal_day_sel, items.len())].clone()) }
+    } else {
+        let items = visible_schedule(ui, store, today)
+        let list = if ui.scope == .Calendar { ListKind.Calendar } else { ListKind.Schedule }
+        if items.is_empty() { .None } else { .Some(items[clamp_sel(ui.sel(list), items.len())].clone()) }
+    }
+}
+
+pub fn open_folder_id(ui: UiState) -> i64 { if ui.folder_path.is_empty() { 0 } else { ui.folder_path[ui.folder_path.len() - 1].id } }
+
+pub fn visible_doc_entries(ui: UiState, store: WorkspaceStore) -> Vec<DocEntry> {
+    let filtering = !ui.filter_query.is_empty()
+    let fid = open_folder_id(ui)
+    let fc = if fid > 0 { store.folders.get_cloned(fid) ?? FolderContents {} }
+             else { FolderContents { vaults: store.cur_vaults.clone(), documents: store.cur_documents.clone(), uploads: store.cur_uploads.clone() } }
+    let out: Vec<DocEntry> = []
+    for v in fc.vaults {
+        if !filtering || matches_filter(ui.filter_query, v.title) {
+            out.push(DocEntry { kind: .Folder, id: v.id, title: v.title.clone(), size: plural(v.vaults_count + v.documents_count + v.uploads_count, "item"), app_url: v.app_url.clone(), comments_count: 0 })
+        }
+    }
+    for d in fc.documents {
+        if !filtering || matches_filter(ui.filter_query, "${d.title} ${d.creator.name} ${html_to_plain(d.content)}") {
+            out.push(DocEntry { kind: .Document, id: d.id, title: d.title.clone(), body_html: d.content.clone(), creator: d.creator.name.clone(), updated_at: d.updated_at.clone(), app_url: d.app_url.clone(), comments_count: d.comments_count })
+        }
+    }
+    for u in fc.uploads {
+        if !filtering || matches_filter(ui.filter_query, "${u.title} ${u.filename} ${u.creator.name} ${html_to_plain(u.description)}") {
+            out.push(DocEntry { kind: .Upload, id: u.id, title: u.filename.clone(), size: format_bytes(u.byte_size), body_html: u.description.clone(), creator: u.creator.name.clone(), updated_at: u.created_at.clone(), app_url: if u.app_url.is_empty() { u.download_url.clone() } else { u.app_url.clone() }, comments_count: u.comments_count })
+        }
+    }
+    out
+}
+
+pub fn active_list(ui: UiState, store: WorkspaceStore) -> ListKind {
+    match ui.scope {
+        .Assignments => .Assignments, .Notifications => .Notifications, .Calendar => .Calendar, .Pings => .Pings, .Activity => .Activity, .People => .People,
+        .Project => match active_project_tool(ui, store) {
+            .Todos => .Todos, .CardTable => .Cards, .Messages => .Messages, .Campfire => .None,
+            .Schedule => .Schedule, .Checkins => .Checkins, .Docs => .Docs, .HillChart => .HillDots,
+        },
+    }
+}
+
+pub fn main_tab_count(ui: UiState, store: WorkspaceStore) -> u64 {
+    match ui.scope {
+        .Assignments => 5, .Notifications => 3, .Calendar => 2,
+        .Project => if active_project(ui, store) is .Some(p) { enabled_project_tools(p, !store.cur_hill_chart.dots.is_empty()).len() } else { 0 },
+        _ => 0,
+    }
+}
+
+pub fn active_main_tab(ui: UiState, store: WorkspaceStore) -> u64 {
+    match ui.scope {
+        .Assignments => ui.assign_tab % 5, .Notifications => ui.notif_tab % 3, .Calendar => ui.cal_tab % 2,
+        .Project => { let n = main_tab_count(ui, store); if n == 0 { 0 } else { clamp_sel(ui.active_tool_idx, n) } }
+        _ => 0,
+    }
+}
+
+pub fn clamp_sel(sel: u64, len: u64) -> u64 { if len == 0 { 0 } else if sel >= len { len - 1 } else { sel } }
+
+priv fn row_ids(ui: UiState, store: WorkspaceStore, today: Today) -> Vec<i64> {
+    match active_list(ui, store) {
+        .None => []
+        .Assignments => [ a.id for a in visible_assignments(ui, store, today) ]
+        .Notifications => [ n.id for n in visible_notifications(ui, store) ]
+        .Calendar | .Schedule => if in_calendar_grid(ui, store) { [ ev.id for ev in visible_day_schedule(ui, store, effective_cal_date(ui, today), today) ] } else { [ ev.id for ev in visible_schedule(ui, store, today) ] }
+        .Pings => [ p.id for p in visible_pings(ui, store) ]
+        .Activity => [ ev.id for ev in visible_activity(ui, store) ]
+        .People => [ p.id for p in visible_people(ui, store) ]
+        .Todos => [ td.id for td in visible_project_todos(ui, store) ]
+        .Cards => if store.cur_card_table.columns.is_empty() { [] } else { [ c.id for c in visible_column_cards(ui, store.cur_card_table.columns[clamp_sel(ui.card_col, store.cur_card_table.columns.len())]) ] }
+        .Messages => [ m.id for m in visible_messages(ui, store) ]
+        .Checkins => [ q.id for q in visible_questions(ui, store) ]
+        .Docs => [ e.id for e in visible_doc_entries(ui, store) ]
+        .HillDots => [ d.id for d in visible_hill_dots(ui, store) ]
+    }
+}
+
+pub fn active_row_count(ui: UiState, store: WorkspaceStore, today: Today) -> (u64, u64) {
+    let n = row_ids(ui, store, today).len()
+    if n == 0 { return (0, 0) }
+    let sel = if in_calendar_grid(ui, store) { ui.cal_day_sel } else { ui.sel(active_list(ui, store)) }
+    (clamp_sel(sel, n) + 1, n)
+}
+
+pub fn UiState.set_cursor(mut ui: UiState, store: WorkspaceStore, row: u64) { ui.set_sel(active_list(ui, store), row) }
+
+pub fn UiState.move_cursor(mut ui: UiState, store: WorkspaceStore, today: Today, delta: i64) {
+    let rows = row_ids(ui, store, today).len()
+    if rows == 0 { return }
+    let at = clamp_sel(ui.sel(active_list(ui, store)), rows).to_i64() + delta
+    ui.set_cursor(store, std.num.clamp(at, 0, rows.to_i64() - 1).to_u64())
+}
+
+pub fn selected_id(ui: UiState, store: WorkspaceStore, today: Today) -> i64 {
+    let ids = row_ids(ui, store, today)
+    if ids.is_empty() { 0 } else { ids[clamp_sel(ui.sel(active_list(ui, store)), ids.len())] }
+}
+
+pub fn UiState.select_id(mut ui: UiState, store: WorkspaceStore, today: Today, id: i64) {
+    let list = active_list(ui, store)
+    if (row_ids(ui, store, today).find_index { other => other == id }) is .Some(row) && row != ui.sel(list) {
+        ui.set_sel(list, row)
+    }
+}
+
+priv fn due_part(due_on: str, done: bool, today: Today) -> str {
+    let d = format_due_detail(due_on, done, today)
+    if d.is_empty() { "" } else { "Due $d" }
+}
+
+pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option<SelectedItem> {
+    let list = active_list(ui, store)
+    if list == .None || list == .HillDots { return .None }
+    let rows = row_ids(ui, store, today).len()
+    if rows == 0 { return .None }
+    let row = clamp_sel(ui.sel(list), rows)
+    let parts: Vec<str> = []
+    let item = match list {
+        .Assignments => {
+            let a = visible_assignments(ui, store, today)[row]
+            parts = [a.project_name.clone(), a.list_name.clone(), due_part(a.due_on, a.completed, today), if a.completed { "Completed" } else { "" }]
+            SelectedItem { recording_id: a.id, title: a.title.clone(), app_url: a.app_url.clone(), body_at: if a.kind == "card" { .Card } else { .Todo }, comments_count: a.comments_count }
+        }
+        .Notifications => {
+            let n = visible_notifications(ui, store)[row]
+            parts = [n.bucket_name.clone(), n.creator_name.clone(), format_short_timestamp(n.updated_at, today)]
+            SelectedItem { recording_id: n.recording_id, title: n.title.clone(), app_url: n.app_url.clone(), body_html: if n.excerpt.is_empty() { "" } else { "<p>${html_escape(n.excerpt)}</p>" } }
+        }
+        .Pings => {
+            let p = visible_pings(ui, store)[row]
+            parts = ["${p.people.len()} participants", if p.updated_at.is_empty() { "" } else { format_short_timestamp(p.updated_at, today) }]
+            SelectedItem { recording_id: p.id, title: ping_display_name(p, store.me.id), comments_count: 0, is_ping: true }
+        }
+        .Activity => {
+            let ev = visible_activity(ui, store)[row]
+            parts = [ev.project_name.clone(), ev.creator_name.clone(), if ev.created_at.is_empty() { "" } else { format_short_timestamp(ev.created_at, today) }]
+            let title = if !ev.target.is_empty() { ev.target.clone() } else if !ev.title.is_empty() { ev.title.clone() } else { ev.action.clone() }
+            SelectedItem { recording_id: ev.id, title: move title, app_url: ev.app_url.clone(), body_html: "<p>${html_escape(if ev.excerpt.is_empty() { ev.action } else { ev.excerpt })}</p>", comments_count: 0 }
+        }
+        .People => {
+            let p = visible_people(ui, store)[row]
+            parts = [p.title.clone(), p.company.clone(), if p.admin { "Admin" } else { "" }]
+            let lines: Vec<str> = [
+                if p.email.is_empty() { "" } else { "<p><strong>Email:</strong> ${html_escape(p.email)}</p>" },
+                if p.time_zone.is_empty() { "" } else { "<p><strong>Time zone:</strong> ${html_escape(p.time_zone)}</p>" },
+                if p.bio.is_empty() { "" } else { "<p>${html_escape(p.bio)}</p>" },
+            ]
+            SelectedItem { recording_id: p.id, title: p.name.clone(), body_html: std.text.join(lines, ""), comments_count: 0, is_person: true }
+        }
+        .Todos => {
+            let td = visible_project_todos(ui, store)[row]
+            parts = [due_part(td.due_on, td.completed, today), if td.assignees.is_empty() { "" } else { td.assignees[0].name.clone() }, if td.comments_count > 0 { plural(td.comments_count, "comment") } else { "" }]
+            SelectedItem { recording_id: td.id, title: td.content.clone(), app_url: td.app_url.clone(), body_html: td.description.clone(), steps: td.steps.clone(), comments_count: td.comments_count }
+        }
+        .Cards => {
+            let col = store.cur_card_table.columns[clamp_sel(ui.card_col, store.cur_card_table.columns.len())]
+            let cards = visible_column_cards(ui, col)
+            let card = cards[row]
+            parts = [col.title.clone(), due_part(card.due_on, card.completed, today), if card.assignees.is_empty() { "" } else { card.assignees[0].name.clone() }]
+            SelectedItem { recording_id: card.id, title: card.title.clone(), app_url: card.app_url.clone(), body_html: card.content.clone(), steps: card.steps.clone(), comments_count: card.comments_count }
+        }
+        .Messages => {
+            let m = visible_messages(ui, store)[row]
+            parts = [m.creator.name.clone(), format_short_timestamp(m.created_at, today), m.category_name.clone()]
+            SelectedItem { recording_id: m.id, title: m.subject.clone(), app_url: m.app_url.clone(), body_html: m.content.clone(), comments_count: m.comments_count }
+        }
+        .Calendar | .Schedule => {
+            let .Some(ev) = selected_schedule_entry(ui, store, today) else { return .None }
+            let kind_lbl = if ev.kind == "due" { "Due" } else if ev.kind == "occurrence" { "Recurring" } else { "" }
+            parts = [format_schedule_span(ev.starts_at, ev.ends_at, ev.all_day, today), ev.project_name.clone(), kind_lbl]
+            let extra = ""
+            if !ev.participants.is_empty() {
+                let names = std.text.join([ p.name.clone() for p in ev.participants ], ", ")
+                extra.push("<p><strong>Participants:</strong> ${html_escape(names)}</p>")
+            }
+            if !ev.join_url.is_empty() {
+                let u = html_escape(ev.join_url)
+                extra.push("<p><strong>Join:</strong> <a href=\"${u}\">Join meeting</a></p>")
+            }
+            extra.push(ev.description)
+            SelectedItem {
+                recording_id: ev.id, title: ev.summary.clone(), app_url: ev.app_url.clone(),
+                body_at: if ev.kind == "due" && ev.description.is_empty() { .Todo } else { .Here },
+                body_html: move extra, comments_count: ev.comments_count,
+            }
+        }
+        .Checkins => {
+            let q = visible_questions(ui, store)[row]
+            parts = [q.schedule_summary.clone(), if q.paused { "Paused" } else { "" }, if q.answers_count > 0 { plural(q.answers_count, "answer") } else { "" }]
+            SelectedItem { recording_id: q.id, title: q.title.clone(), comments_count: 0, is_checkin: true }
+        }
+        _ => {
+            let e = visible_doc_entries(ui, store)[row]
+            parts = [e.creator.clone(), format_short_timestamp(e.updated_at, today), e.size.clone()]
+            SelectedItem { recording_id: e.id, title: e.title.clone(), app_url: e.app_url.clone(), body_html: e.body_html.clone(), comments_count: e.comments_count, is_folder: e.kind == .Folder }
+        }
+    }
+    parts.retain { p => !p.is_empty() }
+    item.meta = std.text.join(parts, "  ·  ")
+    .Some(move item)
+}
+
+pub fn sync_key(ui: UiState, store: WorkspaceStore) -> i64 {
+    if ui.scope != .Project { return 0 }
+    let fid = open_folder_id(ui)
+    if fid > 0 && active_project_tool(ui, store) == .Docs { -fid } else { ui.active_project_id }
+}
+
+pub fn detail_shown(ui: UiState, store: WorkspaceStore) -> bool {
+    if ui.screen_mode == .Full { return ui.focus == .Detail }
+    if ui.focus == .Detail { return true }
+    match active_list(ui, store) { .None | .HillDots => false, .Cards => ui.detail_open, _ => ui.detail_open || ui.term_cols >= WIDE_COLS }
+}
+
+pub fn rail_shown(ui: UiState) -> bool {
+    if ui.screen_mode == .Full { return ui.focus == .Workspace || ui.focus == .Projects }
+    if ui.screen_mode == .Half { return false }
+    ui.term_cols >= RAIL_COLS || ui.focus == .Workspace || ui.focus == .Projects
+}
+
+pub fn wanted_detail(ui: UiState, store: WorkspaceStore, today: Today) -> Option<DetailReq> {
+    if !store.authenticated || !detail_shown(ui, store) { return .None }
+    let item = selected_item(ui, store, today)?
+    if item.recording_id <= 0 || item.is_folder || item.is_ping || item.is_checkin || item.is_person { return .None }
+    let has_comments = item.comments_count != 0
+    if store.details.get_view(item.recording_id) is .Some(known) {
+        if !known.stale && !(item.body_at != .Here && !known.body_asked) { return .None }
+        has_comments = has_comments || !(known.comments ?? []).is_empty()
+    }
+    if item.body_at == .Here && !has_comments { return .None }
+    .Some(DetailReq { recording_id: item.recording_id, body_at: item.body_at, has_comments, asked_ms: 0 })
+}
+
+/// Unique `(label, url)` links found in the selected item's body and loaded comments.
+pub fn item_external_links(ui: UiState, store: WorkspaceStore, today: Today) -> Vec<(str, str)> {
+    let .Some(item) = selected_item(ui, store, today) else { return [] }
+    let htmls: Vec<str> = []
+    let known = store.details.get_cloned(item.recording_id) ?? ItemDetail {}
+    if item.body_at == .Here { htmls.push(item.body_html) } else if known.body is .Some((h, _)) { htmls.push(h) }
+    for c in known.comments ?? [] { htmls.push(c.content.clone()) }
+    let out: Vec<(str, str)> = []; let seen: Vec<str> = []
+    for html in htmls {
+        for line in render_rich_html(html, 0) {
+            for sp in line.spans {
+                if !sp.href.is_empty() && !seen.contains(sp.href) {
+                    seen.push(sp.href.clone())
+                    let lbl = sp.text.trim()
+                    out.push((if lbl.is_empty() { sp.href.clone() } else { move lbl }, sp.href.clone()))
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn boost_choices() -> Vec<(str, str)> { [("1", "🔥"), ("2", "⚡"), ("3", "🚀"), ("4", "🎉"), ("5", "👍"), ("6", "❤️"), ("7", "👀"), ("8", "💡")] }
+
+pub fn build_palette_commands(store: WorkspaceStore) -> Vec<tui.CommandSpec> {
+    let out: Vec<tui.CommandSpec> = [
+        tui.CommandSpec { id: 1, title: "Assignments", hint: "${open_assignments_count(store)} open", shortcut: "1", group: "Workspace" },
+        tui.CommandSpec { id: 2, title: "Notifications", hint: "${store.unread_count} unread", shortcut: "1", group: "Workspace" },
+        tui.CommandSpec { id: 8, title: "Calendar", hint: "${store.global_schedule.len()} events", shortcut: "1", group: "Workspace" },
+        tui.CommandSpec { id: 4, title: "Pings", hint: "${store.pings.len()} chats", shortcut: "", group: "Workspace" },
+        tui.CommandSpec { id: 5, title: "Activity", hint: "Recent timeline", shortcut: "", group: "Workspace" },
+        tui.CommandSpec { id: 6, title: "People", hint: "${store.people.len()} team", shortcut: "", group: "Workspace" },
+        tui.CommandSpec { id: 3, title: "Sync with Basecamp", hint: "Refresh now", shortcut: "R", group: "Actions" },
+        tui.CommandSpec { id: 7, title: "Toggle Zoom", hint: "Cycle Normal / Half / Full", shortcut: "+", group: "Actions" },
+        tui.CommandSpec { id: 9, title: "Campfire", hint: "Cozy ASCII fire & embers", shortcut: "", group: "Actions" },
+    ]
+    for i in 0..store.projects.len() {
+        out.push(tui.CommandSpec { id: 100u32 + i.to_u32(), title: store.projects[i].name.clone(), hint: "Project", shortcut: "", group: "Projects" })
+    }
+    out
+}
+
+pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
+    let out: Vec<HelpEntry> = match ui.focus {
+        .Workspace => [
+            HelpEntry { key: "j / k", label: "Switch workspace view in panel [1]", section: "Panel" },
+            HelpEntry { key: "Enter / l", label: "Focus the active list in panel [3]", section: "Panel" },
+        ]
+        .Projects => [
+            HelpEntry { key: "j / k", label: "Select a project", section: "Panel" },
+            HelpEntry { key: "/", label: "Search projects in panel [2]", section: "Panel" },
+            HelpEntry { key: "Enter / l", label: "Open selected project in panel [3]", section: "Panel" },
+        ]
+        .Detail => [
+            HelpEntry { key: "j / k", label: "Scroll details down / up", section: "Panel" },
+            HelpEntry { key: "J / K", label: "Page down / up in details", section: "Panel" },
+            HelpEntry { key: "/ · n / N", label: "Search inside document / next & previous match", section: "Panel" },
+            HelpEntry { key: "c", label: "Add inline comment", section: "Panel" },
+            HelpEntry { key: "b", label: "Add emoji boost", section: "Panel" },
+            HelpEntry { key: "o / O", label: "Open in Basecamp / external link from details", section: "Panel" },
+            HelpEntry { key: "h / Esc", label: "Clear search or return focus to main panel [3]", section: "Panel" },
+        ]
+        .Main => [
+            HelpEntry { key: "j / k", label: "Move selection down / up", section: "Panel" },
+            HelpEntry { key: "[ ] · Tab", label: "Previous / next inline panel tab", section: "Panel" },
+            HelpEntry { key: "Enter / l", label: "Focus details [4] or open folder", section: "Panel" },
+            HelpEntry { key: "Space / x", label: "Complete or reopen to-do / card assignment", section: "Panel" },
+            HelpEntry { key: "u", label: "Undo last completion", section: "Panel" },
+            HelpEntry { key: "a / i / r", label: "Add item/event · Campfire/Ping · Check-in reply", section: "Panel" },
+            HelpEntry { key: "h/l · j/k", label: "Move list, Card cols, or Calendar days", section: "Panel" },
+            HelpEntry { key: "< > · t · v", label: "Calendar month · Today · Grid/Agenda", section: "Panel" },
+            HelpEntry { key: "n/p · e · D", label: "Day item · edit event · trash event", section: "Panel" },
+            HelpEntry { key: "H / L", label: "Move card left/right or nudge Hill ±5%", section: "Panel" },
+            HelpEntry { key: "c / b", label: "Comment / Add emoji boost on selected item", section: "Panel" },
+            HelpEntry { key: "e / E", label: "Mark notification read / mark all read", section: "Panel" },
+            HelpEntry { key: "/", label: "Search / filter current pane or document", section: "Panel" },
+        ]
+    }
+    let globals: Vec<HelpEntry> = [
+        HelpEntry { key: "1 / 2 / 3 / 4", label: "Focus panel [1]–[4]", section: "Global" },
+        HelpEntry { key: "+ / _", label: "Zoom focused panel (Normal / Half / Full)", section: "Global" },
+        HelpEntry { key: "Ctrl+B", label: "Toggle left navigation panels", section: "Global" },
+        HelpEntry { key: "Ctrl+K", label: "Jump to any project, view, or action", section: "Global" },
+        HelpEntry { key: "o / O", label: "Open in Basecamp / external link in browser", section: "Global" },
+        HelpEntry { key: "R", label: "Sync with Basecamp now", section: "Global" },
+        HelpEntry { key: "Esc", label: "Back / close / clear filter / up folder", section: "Global" },
+        HelpEntry { key: "q / Ctrl+C", label: "Quit", section: "Global" },
+    ]
+    out.append_move(move globals)
+    out
+}
+
+pub fn format_sync_age(last_sync_ms: i64, now_ms: i64) -> str {
+    if last_sync_ms <= 0 { return "" }
+    let s = (now_ms - last_sync_ms) / 1000
+    if s < 60 { "Synced just now" } else if s < 3600 { "Synced ${s / 60}m ago" } else { "Synced ${s / 3600}h ago" }
+}
+
+pub fn format_due_calm(due_on: str, done: bool, today: Today) -> (str, u8) {
+    if due_on.is_empty() { return ("", 0) }
+    let .Some(d) = parse_iso_date(due_on) else { return (due_on.clone(), 0) }
+    let short = "${month_short(d.month)} ${d.day}"
+    if done { return (short, 0) }
+    let diff = day_number(d) - day_number(today.date)
+    if diff < 0 { ("${-diff}d late", 2) } else if diff == 0 { ("Today", 1) } else if diff == 1 { ("Tmrw", 0) } else { (short, 0) }
+}
+
+pub fn format_due_detail(due_on: str, done: bool, today: Today) -> str {
+    if due_on.is_empty() { return "" }
+    let .Some(d) = parse_iso_date(due_on) else { return due_on.clone() }
+    let short = "${month_short(d.month)} ${d.day}"
+    if done { return short }
+    let diff = day_number(d) - day_number(today.date)
+    if diff < 0 { "${short} (${-diff}d overdue)" } else if diff == 0 { "${short} (Today)" } else if diff == 1 { "${short} (Tomorrow)" } else { short }
+}
+
+pub fn plural(n: i64, noun: str) -> str { if n == 1 { "1 $noun" } else { "$n ${noun}s" } }

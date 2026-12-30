@@ -1,0 +1,620 @@
+/// Live-first Basecamp 5 workspace store backed by an atomic local offline snapshot cache.
+/// Cold starts hydrate instantly from disk; background sync reuses ETag/Fresh-After; mutations run FIFO with rollback.
+namespace lazycamp
+
+@derive(std.Json)
+pub struct ProjectCache {
+    pub project_id: i64 = 0, pub todolists: Vec<BcTodoList> = [], pub todos: Vec<BcTodo> = []
+    pub hill_chart: BcHillChart = BcHillChart {}, pub card_table: BcCardTable = BcCardTable {}
+    pub chat_lines: Vec<BcChatLine> = [], pub messages: Vec<BcMessage> = [], pub schedule: Vec<BcScheduleEntry> = []
+    pub questions: Vec<BcQuestion> = [], pub vaults: Vec<BcVault> = [], pub documents: Vec<BcDocument> = [], pub uploads: Vec<BcUpload> = []
+    pub synced_ms: i64 = 0
+}
+
+pub struct GlobalSyncPayload {
+    pub error: str = "", pub me: Option<BcPerson> = .None, pub projects: Option<Vec<BcProject>> = .None
+    pub assignments: Option<Vec<BcAssignment>> = .None, pub notifications: Option<Vec<BcNotification>> = .None
+    pub schedule: Option<Vec<BcScheduleEntry>> = .None
+    pub people: Option<Vec<BcPerson>> = .None, pub pings: Option<Vec<BcPing>> = .None, pub activity: Option<Vec<BcActivityEvent>> = .None
+    pub synced_ms: i64 = 0
+}
+
+pub struct ProjectSyncPayload {
+    pub project_id: i64 = 0, pub error: str = "", pub todos: Option<(Vec<BcTodoList>, Vec<BcTodo>)> = .None
+    pub hill_chart: Option<BcHillChart> = .None, pub card_table: Option<BcCardTable> = .None, pub chat_lines: Option<Vec<BcChatLine>> = .None
+    pub messages: Option<Vec<BcMessage>> = .None, pub schedule: Option<Vec<BcScheduleEntry>> = .None, pub questions: Option<Vec<BcQuestion>> = .None
+    pub vaults: Option<Vec<BcVault>> = .None, pub documents: Option<Vec<BcDocument>> = .None, pub uploads: Option<Vec<BcUpload>> = .None
+    pub synced_ms: i64 = 0
+}
+
+pub struct FolderSyncPayload {
+    pub folder_id: i64 = 0, pub error: str = "", pub vaults: Option<Vec<BcVault>> = .None
+    pub documents: Option<Vec<BcDocument>> = .None, pub uploads: Option<Vec<BcUpload>> = .None, pub synced_ms: i64 = 0
+}
+
+pub struct FolderContents { pub vaults: Vec<BcVault> = [], pub documents: Vec<BcDocument> = [], pub uploads: Vec<BcUpload> = [], pub synced_ms: i64 = 0 }
+pub struct PingSyncPayload { pub ping_id: i64 = 0, pub error: str = "", pub lines: Option<Vec<BcChatLine>> = .None, pub synced_ms: i64 = 0 }
+pub struct QuestionSyncPayload { pub question_id: i64 = 0, pub error: str = "", pub answers: Option<Vec<BcQuestionAnswer>> = .None, pub synced_ms: i64 = 0 }
+@derive(Copy) pub struct DetailReq { pub recording_id: i64 = 0, pub body_at: BodySource = .Here, pub has_comments: bool = false, pub asked_ms: i64 = 0 }
+pub struct DetailRep { pub req: DetailReq = DetailReq {}, pub error: str = "", pub body: Option<(str, Vec<BcSubtask>)> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None }
+pub struct ItemDetail { pub body: Option<(str, Vec<BcSubtask>)> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None, pub error: str = "", pub stale: bool = false, pub body_asked: bool = false, pub commented_ms: i64 = 0 }
+
+pub enum MutationReq {
+    SetCompleted { todo_id: i64, done: bool, is_card: bool, known_origin_col: i64, title: str }
+    MoveCard { card_id: i64, from_col_id: i64, target_col_id: i64, target_title: str }
+    UpdateHillDot { project_id: i64, todoset_id: i64, dot_id: i64, label: str, prev_pos: i64, next_pos: i64, dots: Vec<BcHillDot> }
+    MarkRead { notif_id: i64, marked_ids: Vec<i64>, sgids: Vec<str> }
+    CreateTodo { project_id: i64, todolist_id: i64, path: str, content: str }
+    CreateCard { project_id: i64, col_id: i64, title: str }
+    PostChat { project_id: i64, chat_id: i64, content: str }
+    PostPing { ping_id: i64, lines_url: str, content: str }
+    CreateMessage { project_id: i64, board_id: i64, subject: str, content: str }
+    AddComment { recording_id: i64, content: str }
+    PostCheckinAnswer { question_id: i64, content: str, group_on: str }
+    AddBoost { recording_id: i64, emoji: str }
+    CreateScheduleEntry { project_id: i64, schedule_id: i64, summary: str, starts_at: str, ends_at: str, all_day: bool, draft: str }
+    UpdateScheduleEntry { project_id: i64, entry_id: i64, prev: BcScheduleEntry, summary: str, starts_at: str, ends_at: str, all_day: bool, draft: str }
+    TrashScheduleEntry { project_id: i64, entry: BcScheduleEntry }
+}
+
+pub enum MutationOutcome {
+    None
+    Completed { todo_id: i64, done: bool, origin_col: i64, title: str }
+    MovedCard { card_id: i64, from_col_id: i64, target_col_id: i64, target_title: str }
+    UpdatedHill { project_id: i64, dot_id: i64, label: str, prev_pos: i64, next_pos: i64 }
+    MarkedRead { marked_ids: Vec<i64> }
+    CreatedTodo { project_id: i64, todolist_id: i64, draft: str, todo: Option<BcTodo> }
+    CreatedCard { project_id: i64, col_id: i64, draft: str, card: Option<BcCard> }
+    PostedChat { project_id: i64, draft: str, line: Option<BcChatLine> }
+    PostedPing { ping_id: i64, draft: str, line: Option<BcChatLine> }
+    CreatedMessage { project_id: i64, draft: str, message: Option<BcMessage> }
+    AddedComment { recording_id: i64, draft: str, comment: Option<BcComment> }
+    PostedCheckin { question_id: i64, draft: str, answer: Option<BcQuestionAnswer> }
+    AddedBoost { recording_id: i64, emoji: str, boost: Option<BcBoost> }
+    CreatedSchedule { project_id: i64, schedule_id: i64, draft: str, entry: Option<BcScheduleEntry> }
+    UpdatedSchedule { project_id: i64, prev: BcScheduleEntry, draft: str, entry: Option<BcScheduleEntry> }
+    TrashedSchedule { project_id: i64, entry: BcScheduleEntry }
+}
+
+pub struct MutationRep { pub ok: bool = false, pub error: str = "", pub fresh_tokens: Vec<str> = [], pub outcome: MutationOutcome = .None }
+
+pub struct WorkspaceStore {
+    pub authenticated: bool = false, pub cache_path: str = "", pub platform: PlatformInfo = PlatformInfo {}
+    pub config: AppConfig = AppConfig {}, pub creds: Credentials = Credentials {}, pub api: ApiClient = ApiClient {}
+    pub account_name: str = "", pub me: BcPerson = BcPerson {}
+    pub projects: Vec<BcProject> = [], pub people: Vec<BcPerson> = [], pub notifications: Vec<BcNotification> = []
+    pub unread_count: i64 = 0, pub assignments: Vec<BcAssignment> = [], pub global_schedule: Vec<BcScheduleEntry> = [], pub pings: Vec<BcPing> = [], pub activity: Vec<BcActivityEvent> = []
+    pub project_caches: Map<i64, ProjectCache> = Map.new()
+    pub loaded_project_id: i64 = 0, pub cur_todolists: Vec<BcTodoList> = [], pub cur_todos: Vec<BcTodo> = []
+    pub cur_hill_chart: BcHillChart = BcHillChart {}, pub cur_card_table: BcCardTable = BcCardTable {}
+    pub cur_chat_lines: Vec<BcChatLine> = [], pub cur_messages: Vec<BcMessage> = [], pub cur_schedule: Vec<BcScheduleEntry> = []
+    pub cur_questions: Vec<BcQuestion> = [], pub cur_vaults: Vec<BcVault> = [], pub cur_documents: Vec<BcDocument> = [], pub cur_uploads: Vec<BcUpload> = []
+    pub folders: Map<i64, FolderContents> = Map.new()
+    pub ping_lines: Map<i64, Vec<BcChatLine>> = Map.new()
+    pub question_answers: Map<i64, Vec<BcQuestionAnswer>> = Map.new()
+    pub details: Map<i64, ItemDetail> = Map.new()
+    pub card_origins: Map<i64, i64> = Map.new()
+    pub last_sync_ms: i64 = 0, pub sync_errors: Map<i64, str> = Map.new(), pub last_error: str = ""
+}
+
+pub fn WorkspaceStore.init(api_url_override: str, account_override: i64, hydrate_cache: bool) -> WorkspaceStore needs { HostBridge } {
+    let platform = decode_platform_info(host_platform_json())
+    let config = load_config(platform)
+    if account_override > 0 { config.account_id = account_override }
+    if !api_url_override.is_empty() { config.api_base_url = api_url_override.clone() }
+    let creds = load_credentials(platform)
+    let authenticated = !creds.access_token.is_empty() || !api_url_override.is_empty()
+    let last_error = ""
+    // Auto-discover default Basecamp account when authenticated without a configured account_id
+    if authenticated && config.account_id == 0 && api_url_override.is_empty() && !creds.access_token.is_empty() {
+        let probe = ApiClient.new("https://3.basecampapi.com", creds.access_token, config.user_agent)
+        probe.can_refresh_cli_token = creds.source == "basecamp-cli"
+        if probe.fetch_authorization() is .Some(info) && !info.accounts.is_empty() {
+            let chosen = info.accounts[0].clone()
+            for a in info.accounts { if a.product == "bc3" { chosen = a.clone(); break } }
+            if chosen.id > 0 {
+                config.account_id = chosen.id
+                if !chosen.name.is_empty() { config.account_name = chosen.name.clone() }
+                let _ = save_config(platform, config)
+                host_log("auto-discovered Basecamp account ${chosen.id}")
+            }
+        } else if !probe.last_error.is_empty() {
+            last_error = "Could not discover Basecamp account (${probe.last_error}); set BASECAMP_ACCOUNT_ID or run `lazycamp auth accounts`"
+            host_log(last_error)
+        }
+    }
+    let db_path = if api_url_override.is_empty() { cache_db_path(platform, config.account_id) } else { "" }
+    let acct = if !config.account_name.is_empty() { config.account_name.clone() } else if config.account_id > 0 { "Basecamp #${config.account_id}" } else { "Basecamp" }
+    let api = ApiClient.new(effective_api_base(config), creds.access_token, config.user_agent)
+    api.can_refresh_cli_token = creds.source == "basecamp-cli"
+    let store = WorkspaceStore {
+        authenticated,
+        cache_path: move db_path, platform, config, creds, api,
+        account_name: move acct, last_error,
+    }
+    if hydrate_cache && !store.cache_path.is_empty() { store.load_from_cache() }
+    store
+}
+
+pub fn WorkspaceStore.has_cached_data(s: WorkspaceStore) -> bool { !s.projects.is_empty() || !s.assignments.is_empty() || !s.notifications.is_empty() }
+
+pub fn WorkspaceStore.load_from_cache(mut s: WorkspaceStore) needs { HostBridge } {
+    if s.cache_path.is_empty() { return }
+    for row in cache_load_all(s.cache_path) {
+        let scope = row.0.clone(); let payload = row.1.clone(); let ts = row.2
+        match scope {
+            "me" => if (try std.json.decode<BcPerson>(payload)) is .Ok(v) { s.me = move v }
+            "projects" => if (try std.json.decode<Vec<BcProject>>(payload)) is .Ok(v) { s.projects = move v }
+            "assignments" => if (try std.json.decode<Vec<BcAssignment>>(payload)) is .Ok(v) { s.assignments = move v; s.last_sync_ms = ts }
+            "notifications" => if (try std.json.decode<Vec<BcNotification>>(payload)) is .Ok(v) { s.notifications = move v; s.recount_unreads() }
+            "schedule" => if (try std.json.decode<Vec<BcScheduleEntry>>(payload)) is .Ok(v) { s.global_schedule = move v }
+            "people" => if (try std.json.decode<Vec<BcPerson>>(payload)) is .Ok(v) { s.people = move v }
+            "pings" => if (try std.json.decode<Vec<BcPing>>(payload)) is .Ok(v) { s.pings = move v }
+            "activity" => if (try std.json.decode<Vec<BcActivityEvent>>(payload)) is .Ok(v) { s.activity = move v }
+            _ => if scope.starts_with("proj:") {
+                let pid = parse_i64_or(scope[5..], 0)
+                if pid > 0 && (try std.json.decode<ProjectCache>(payload)) is .Ok(pc) { s.project_caches.insert(pid, move pc) }
+            }
+        }
+    }
+    if !s.me.company.is_empty() && s.config.account_name.is_empty() { s.account_name = s.me.company.clone() }
+}
+
+pub fn WorkspaceStore.recount_unreads(mut s: WorkspaceStore) {
+    let n = 0i64; for item in s.notifications { if item.unread { n += 1 } }; s.unread_count = n
+}
+
+pub fn WorkspaceStore.persist(s: WorkspaceStore, batch: Vec<(str, str)>) needs { HostBridge } {
+    if !s.cache_path.is_empty() && !batch.is_empty() { let _ = cache_put_batch(s.cache_path, batch, s.last_sync_ms) }
+}
+pub fn WorkspaceStore.persist_assignments(s: WorkspaceStore) needs { HostBridge } { s.persist([("assignments", std.json.encode(s.assignments))]) }
+pub fn WorkspaceStore.persist_project(s: WorkspaceStore, pid: i64) needs { HostBridge } {
+    if !s.cache_path.is_empty() && pid > 0 && s.project_caches.get_view(pid) is .Some(pc) {
+        let _ = cache_put_snapshot(s.cache_path, "proj:${pid}", std.json.encode(pc), pc.synced_ms)
+    }
+}
+
+priv fn check_section<T>(move got: Option<T>, name: str, api: ApiClient, mut failed: Vec<str>) -> Option<T> {
+    if got.is_none() { failed.push("$name (${api.last_error})") }; got
+}
+priv fn sync_error_text(failed: Vec<str>) -> str { if failed.is_empty() { "" } else { "Could not load ${std.text.join(failed, ", ")}" } }
+
+priv fn upcoming_schedule_window() -> (str, str) needs { HostBridge } {
+    let today = today_in(Zone {}, host_wall_ms()).date
+    (format_iso_date(add_days(today, -35)), format_iso_date(add_days(today, 95)))
+}
+
+/// Parallel global sync across all workspace endpoints (used by `lazycamp sync`).
+pub fn fetch_global_sync_with(mut api: ApiClient) -> GlobalSyncPayload needs { HostBridge, std.tasks.Tasks } {
+    api.offline = false; let failed: Vec<str> = []
+    let out = GlobalSyncPayload { synced_ms: host_wall_ms() }
+    let (win_s, win_e) = upcoming_schedule_window()
+    scope {
+        let t_asgn = fork { let c = api.fork_child_for("/my/assignments"); let r = c.get_my_assignments(); (move r, move c) }
+        let t_notf = fork { let c = api.fork_child_for("/my/readings"); let r = c.get_readings(); (move r, move c) }
+        let t_proj = fork { let c = api.fork_child_for("/projects"); let r = c.list_projects("active"); (move r, move c) }
+        let t_me   = fork { let c = api.fork_child_for("/my/profile"); let r = c.get_my_profile(); (move r, move c) }
+        let t_sch  = fork { let c = api.fork_child_for("/reports/schedules"); let r = c.list_upcoming_schedule(win_s, win_e); (move r, move c) }
+        let t_ppl  = fork { let c = api.fork_child_for("/people"); let r = c.list_people(); (move r, move c) }
+        let t_ping = fork { let c = api.fork_child_for("/circles"); let r = c.list_pings(); (move r, move c) }
+        let t_act  = fork { let c = api.fork_child_for("/reports/progress"); let r = c.list_activity_timeline(); (move r, move c) }
+
+        let (r_asgn, a_asgn) = std.tasks.Task.join_ok(move t_asgn)
+        let (r_notf, a_notf) = std.tasks.Task.join_ok(move t_notf)
+        let (r_proj, a_proj) = std.tasks.Task.join_ok(move t_proj)
+        let (r_me, a_me)     = std.tasks.Task.join_ok(move t_me)
+        let (r_sch, a_sch)   = std.tasks.Task.join_ok(move t_sch)
+        let (r_ppl, a_ppl)   = std.tasks.Task.join_ok(move t_ppl)
+        let (r_ping, a_ping) = std.tasks.Task.join_ok(move t_ping)
+        let (r_act, a_act)   = std.tasks.Task.join_ok(move t_act)
+
+        out.assignments = check_section(move r_asgn, "assignments", a_asgn, mut failed)
+        out.notifications = check_section(move r_notf, "notifications", a_notf, mut failed)
+        out.projects = check_section(move r_proj, "projects", a_proj, mut failed)
+        out.me = check_section(move r_me, "profile", a_me, mut failed)
+        out.schedule = move r_sch; out.people = move r_ppl; out.pings = move r_ping; out.activity = move r_act
+        api.absorb(a_asgn); api.absorb(a_notf); api.absorb(a_proj); api.absorb(a_me)
+        api.absorb(a_sch); api.absorb(a_ppl); api.absorb(a_ping); api.absorb(a_act)
+    }
+    out.synced_ms = host_wall_ms()
+    out.error = sync_error_text(failed)
+    out
+}
+
+/// Progressive 2-phase parallel global sync for the TUI: emits Phase 1 (Assignments + Projects) the moment they
+/// arrive so the first screen & initial item detail hydrate immediately while remaining endpoints finish concurrently.
+pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<SyncRep>) -> bool needs { HostBridge, std.tasks.Tasks } {
+    api.offline = false
+    let ok_send = true
+    let (win_s, win_e) = upcoming_schedule_window()
+    scope {
+        let t_asgn = fork { let c = api.fork_child_for("/my/assignments"); let r = c.get_my_assignments(); (move r, move c) }
+        let t_proj = fork { let c = api.fork_child_for("/projects"); let r = c.list_projects("active"); (move r, move c) }
+        let t_notf = fork { let c = api.fork_child_for("/my/readings"); let r = c.get_readings(); (move r, move c) }
+        let t_me   = fork { let c = api.fork_child_for("/my/profile"); let r = c.get_my_profile(); (move r, move c) }
+        let t_sch  = fork { let c = api.fork_child_for("/reports/schedules"); let r = c.list_upcoming_schedule(win_s, win_e); (move r, move c) }
+        let t_ppl  = fork { let c = api.fork_child_for("/people"); let r = c.list_people(); (move r, move c) }
+        let t_ping = fork { let c = api.fork_child_for("/circles"); let r = c.list_pings(); (move r, move c) }
+        let t_act  = fork { let c = api.fork_child_for("/reports/progress"); let r = c.list_activity_timeline(); (move r, move c) }
+
+        let failed: Vec<str> = []
+        let (r_asgn, a_asgn) = std.tasks.Task.join_ok(move t_asgn)
+        let (r_proj, a_proj) = std.tasks.Task.join_ok(move t_proj)
+        let asgn = check_section(move r_asgn, "assignments", a_asgn, mut failed)
+        let projs = check_section(move r_proj, "projects", a_proj, mut failed)
+        if asgn.is_some() || projs.is_some() {
+            let p1 = GlobalSyncPayload { assignments: move asgn, projects: move projs, synced_ms: host_wall_ms() }
+            if rep_sink.try_send(.Global { payload: move p1, final_phase: false }).is_err() { ok_send = false }
+        }
+
+        let (r_notf, a_notf) = std.tasks.Task.join_ok(move t_notf)
+        let (r_me, a_me)     = std.tasks.Task.join_ok(move t_me)
+        let (r_sch, a_sch)   = std.tasks.Task.join_ok(move t_sch)
+        let (r_ppl, a_ppl)   = std.tasks.Task.join_ok(move t_ppl)
+        let (r_ping, a_ping) = std.tasks.Task.join_ok(move t_ping)
+        let (r_act, a_act)   = std.tasks.Task.join_ok(move t_act)
+        let notf = check_section(move r_notf, "notifications", a_notf, mut failed)
+        let me = check_section(move r_me, "profile", a_me, mut failed)
+        api.absorb(a_asgn); api.absorb(a_proj); api.absorb(a_notf); api.absorb(a_me); api.absorb(a_sch); api.absorb(a_ppl); api.absorb(a_ping); api.absorb(a_act)
+        if ok_send {
+            let p2 = GlobalSyncPayload {
+                error: sync_error_text(failed), me: move me, notifications: move notf, schedule: move r_sch,
+                people: move r_ppl, pings: move r_ping, activity: move r_act, synced_ms: host_wall_ms(),
+            }
+            if rep_sink.try_send(.Global { payload: move p2, final_phase: true }).is_err() { ok_send = false }
+        }
+    }
+    ok_send
+}
+
+pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject) -> ProjectSyncPayload needs { HostBridge, std.tasks.Tasks } {
+    api.offline = false; let failed: Vec<str> = []
+    let out = ProjectSyncPayload { project_id: proj.id, synced_ms: host_wall_ms() }
+    let ts_id = (proj.find_tool("todoset") ?? BcDockTool {}).id
+    let kb_id = (proj.find_tool("kanban_board") ?? BcDockTool {}).id
+    let ch_id = (proj.find_tool("chat") ?? BcDockTool {}).id
+    let mb_id = (proj.find_tool("message_board") ?? BcDockTool {}).id
+    let sc_id = (proj.find_tool("schedule") ?? BcDockTool {}).id
+    let q_id  = (proj.find_tool("questionnaire") ?? BcDockTool {}).id
+    let v_id  = (proj.find_tool("vault") ?? BcDockTool {}).id
+
+    scope {
+        let t_td = fork { let c = api.fork_child_for(""); let r = c.list_project_todos(proj.clone()); (move r, move c) }
+        let t_hc = fork { let c = api.fork_child_for("/hill"); let r: Option<BcHillChart> = if ts_id > 0 { c.get_hill_chart(ts_id) } else { .Some(BcHillChart {}) }; (move r, move c) }
+        let t_kb = fork { let c = api.fork_child_for("/card_tables"); let r: Option<BcCardTable> = if kb_id > 0 { c.get_card_table(kb_id) } else { .Some(BcCardTable {}) }; (move r, move c) }
+        let t_ch = fork { let c = api.fork_child_for("/chats/${ch_id}"); let r: Option<Vec<BcChatLine>> = if ch_id > 0 { c.list_chat_lines(ch_id) } else { .Some([]) }; (move r, move c) }
+        let t_mb = fork { let c = api.fork_child_for("/message_boards/${mb_id}"); let r: Option<Vec<BcMessage>> = if mb_id > 0 { c.list_messages(mb_id) } else { .Some([]) }; (move r, move c) }
+        let t_sc = fork { let c = api.fork_child_for("/schedules/${sc_id}"); let r: Option<Vec<BcScheduleEntry>> = if sc_id > 0 { c.list_schedule_entries(sc_id) } else { .Some([]) }; (move r, move c) }
+        let t_q  = fork { let c = api.fork_child_for("/questionnaires/${q_id}"); let r: Option<Vec<BcQuestion>> = if q_id > 0 { c.list_questions(q_id) } else { .Some([]) }; (move r, move c) }
+        let t_vs = fork { let c = api.fork_child_for("/vaults/${v_id}/vaults"); let r: Option<Vec<BcVault>> = if v_id > 0 { c.list_vaults(v_id) } else { .Some([]) }; (move r, move c) }
+        let t_ds = fork { let c = api.fork_child_for("/vaults/${v_id}/documents"); let r: Option<Vec<BcDocument>> = if v_id > 0 { c.list_documents(v_id) } else { .Some([]) }; (move r, move c) }
+        let t_us = fork { let c = api.fork_child_for("/vaults/${v_id}/uploads"); let r: Option<Vec<BcUpload>> = if v_id > 0 { c.list_uploads(v_id) } else { .Some([]) }; (move r, move c) }
+
+        let (r_td, a_td) = std.tasks.Task.join_ok(move t_td)
+        let (r_hc, a_hc) = std.tasks.Task.join_ok(move t_hc)
+        let (r_kb, a_kb) = std.tasks.Task.join_ok(move t_kb)
+        let (r_ch, a_ch) = std.tasks.Task.join_ok(move t_ch)
+        let (r_mb, a_mb) = std.tasks.Task.join_ok(move t_mb)
+        let (r_sc, a_sc) = std.tasks.Task.join_ok(move t_sc)
+        let (r_q,  a_q)  = std.tasks.Task.join_ok(move t_q)
+        let (r_vs, a_vs) = std.tasks.Task.join_ok(move t_vs)
+        let (r_ds, a_ds) = std.tasks.Task.join_ok(move t_ds)
+        let (r_us, a_us) = std.tasks.Task.join_ok(move t_us)
+
+        out.todos = check_section(move r_td, "to-dos", a_td, mut failed)
+        out.hill_chart = check_section(move r_hc, "hill chart", a_hc, mut failed)
+        out.card_table = check_section(move r_kb, "cards", a_kb, mut failed)
+        out.chat_lines = check_section(move r_ch, "Campfire", a_ch, mut failed)
+        out.messages = check_section(move r_mb, "messages", a_mb, mut failed)
+        out.schedule = check_section(move r_sc, "schedule", a_sc, mut failed)
+        out.questions = check_section(move r_q, "check-ins", a_q, mut failed)
+        out.vaults = check_section(move r_vs, "folders", a_vs, mut failed)
+        out.documents = check_section(move r_ds, "docs", a_ds, mut failed)
+        out.uploads = check_section(move r_us, "files", a_us, mut failed)
+
+        api.absorb(a_td); api.absorb(a_hc); api.absorb(a_kb); api.absorb(a_ch); api.absorb(a_mb)
+        api.absorb(a_sc); api.absorb(a_q); api.absorb(a_vs); api.absorb(a_ds); api.absorb(a_us)
+    }
+    out.synced_ms = host_wall_ms()
+    out.error = sync_error_text(failed); out
+}
+
+pub fn fetch_folder_sync_with(mut api: ApiClient, folder_id: i64) -> FolderSyncPayload needs { HostBridge, std.tasks.Tasks } {
+    api.offline = false; let failed: Vec<str> = []
+    let out = FolderSyncPayload { folder_id, synced_ms: host_wall_ms() }
+    scope {
+        let t_v = fork { let c = api.fork_child_for("/vaults/${folder_id}/vaults"); let r = c.list_vaults(folder_id); (move r, move c) }
+        let t_d = fork { let c = api.fork_child_for("/vaults/${folder_id}/documents"); let r = c.list_documents(folder_id); (move r, move c) }
+        let t_u = fork { let c = api.fork_child_for("/vaults/${folder_id}/uploads"); let r = c.list_uploads(folder_id); (move r, move c) }
+        let (rv, av) = std.tasks.Task.join_ok(move t_v)
+        let (rd, ad) = std.tasks.Task.join_ok(move t_d)
+        let (ru, au) = std.tasks.Task.join_ok(move t_u)
+        out.vaults = check_section(move rv, "folders", av, mut failed)
+        out.documents = check_section(move rd, "docs", ad, mut failed)
+        out.uploads = check_section(move ru, "files", au, mut failed)
+        api.absorb(av); api.absorb(ad); api.absorb(au)
+    }
+    out.synced_ms = host_wall_ms()
+    out.error = sync_error_text(failed); out
+}
+
+pub fn fetch_ping_sync_with(mut api: ApiClient, ping_id: i64, lines_url: str) -> PingSyncPayload needs { HostBridge } {
+    api.offline = false; let failed: Vec<str> = []
+    let lines: Option<Vec<BcChatLine>> = if lines_url.is_empty() { .Some([]) } else { check_section(api.list_ping_lines(lines_url), "ping messages", api, mut failed) }
+    PingSyncPayload { ping_id, synced_ms: host_wall_ms(), lines, error: sync_error_text(failed) }
+}
+
+pub fn fetch_question_sync_with(mut api: ApiClient, question_id: i64) -> QuestionSyncPayload needs { HostBridge } {
+    api.offline = false; let failed: Vec<str> = []
+    let answers = check_section(api.list_question_answers(question_id), "check-in answers", api, mut failed)
+    QuestionSyncPayload { question_id, synced_ms: host_wall_ms(), answers, error: sync_error_text(failed) }
+}
+
+pub fn fetch_detail_with(mut api: ApiClient, req: DetailReq) -> DetailRep needs { HostBridge, std.tasks.Tasks } {
+    api.offline = false; let id = req.recording_id; let failed: Vec<str> = []
+    let body: Option<(str, Vec<BcSubtask>)> = .None
+    let comments: Option<Vec<BcComment>> = .Some([])
+    let boosts: Option<Vec<BcBoost>> = .None
+    scope {
+        let t_b = fork {
+            let c = api.fork_child_for("/${id}.json")
+            let r: Option<(str, Vec<BcSubtask>)> = match req.body_at {
+                .Here => .None
+                .Todo => if c.get_todo(id) is .Some(td) { .Some((td.description.clone(), td.steps.clone())) } else { .None }
+                .Card => if c.get_card(id) is .Some(cd) { .Some((cd.content.clone(), cd.steps.clone())) } else { .None }
+            }
+            (move r, move c)
+        }
+        let t_c = fork {
+            let c = api.fork_child_for("/recordings/${id}/comments")
+            let r: Option<Vec<BcComment>> = if req.has_comments { c.list_comments(id) } else { .Some([]) }
+            (move r, move c)
+        }
+        let t_k = fork {
+            let c = api.fork_child_for("/recordings/${id}/boosts")
+            let r = c.list_boosts(id)
+            (move r, move c)
+        }
+        let (rb, ab) = std.tasks.Task.join_ok(move t_b)
+        let (rc, ac) = std.tasks.Task.join_ok(move t_c)
+        let (rk, ak) = std.tasks.Task.join_ok(move t_k)
+        body = if req.body_at == .Here { .None } else { check_section(move rb, "description", ab, mut failed) }
+        comments = if req.has_comments { check_section(move rc, "comments", ac, mut failed) } else { .Some([]) }
+        boosts = move rk
+        api.absorb(ab); api.absorb(ac); api.absorb(ak)
+    }
+    DetailRep { req, body, comments, boosts, error: sync_error_text(failed) }
+}
+
+/// Complete/reopen a card assignment by moving it to/from its table's `Kanban::DoneColumn`.
+priv fn complete_card_via_api(mut api: ApiClient, mut origins: Map<i64, i64>, card_id: i64, done: bool, known_origin: i64) -> (bool, i64) needs { HostBridge } {
+    api.offline = false
+    let .Some(card) = api.get_card(card_id) else { return (false, known_origin) }
+    let target = if known_origin > 0 { known_origin } else { origins.get_cloned(card_id) ?? 0 }
+    if done || target == 0 {
+        target = 0
+        if api.columns_beside(card.column_id) is .Some(cols) {
+            for col in cols { if target == 0 && (col.kind == "Kanban::DoneColumn") == done { target = col.id } }
+            if target == 0 { api.last_error = "This card table has no column to move the card to" }
+        }
+    }
+    if target <= 0 || !api.move_card(card_id, target, 1) { return (false, known_origin) }
+    let origin = if done { origins.insert(card_id, card.column_id); card.column_id } else { known_origin }
+    (true, origin)
+}
+
+priv fn mut_rep(api: ApiClient, ok: bool, move outcome: MutationOutcome) -> MutationRep {
+    MutationRep { ok, error: if ok { "" } else { api.last_error.clone() }, fresh_tokens: api.fresh_tokens.clone(), outcome: move outcome }
+}
+
+pub fn execute_mutation(mut api: ApiClient, mut card_origins: Map<i64, i64>, move req: MutationReq) -> MutationRep needs { HostBridge } {
+    api.offline = false
+    match move req {
+        .SetCompleted { todo_id, done, is_card, known_origin_col, title } => {
+            let (ok, origin_col) = if is_card { complete_card_via_api(mut api, mut card_origins, todo_id, done, known_origin_col) } else { (api.set_todo_completed(todo_id, done), known_origin_col) }
+            mut_rep(api, ok, .Completed { todo_id, done, origin_col, title })
+        }
+        .MoveCard { card_id, from_col_id, target_col_id, target_title } =>
+            mut_rep(api, api.move_card(card_id, target_col_id, 1), .MovedCard { card_id, from_col_id, target_col_id, target_title })
+        .UpdateHillDot { project_id, todoset_id, dot_id, label, prev_pos, next_pos, dots } =>
+            mut_rep(api, api.update_hill_chart(todoset_id, dots, ""), .UpdatedHill { project_id, dot_id, label, prev_pos, next_pos })
+        .MarkRead { marked_ids, sgids, .. } => mut_rep(api, sgids.is_empty() || api.mark_read(sgids), .MarkedRead { marked_ids })
+        .CreateTodo { project_id, todolist_id, path, content } => { let r = api.create_todo(path, content, "", ""); mut_rep(api, r.is_some(), .CreatedTodo { project_id, todolist_id, draft: content, todo: move r }) }
+        .CreateCard { project_id, col_id, title } => { let r = api.create_card(col_id, title, "", ""); mut_rep(api, r.is_some(), .CreatedCard { project_id, col_id, draft: title, card: move r }) }
+        .PostChat { project_id, chat_id, content } => { let r = api.post_chat_line(chat_id, content); mut_rep(api, r.is_some(), .PostedChat { project_id, draft: content, line: move r }) }
+        .PostPing { ping_id, lines_url, content } => { let r = api.post_ping_line(lines_url, content); mut_rep(api, r.is_some(), .PostedPing { ping_id, draft: content, line: move r }) }
+        .CreateMessage { project_id, board_id, subject, content } => { let r = api.create_message(board_id, subject, content, 0); mut_rep(api, r.is_some(), .CreatedMessage { project_id, draft: subject, message: move r }) }
+        .AddComment { recording_id, content } => { let r = api.create_comment(recording_id, content); mut_rep(api, r.is_some(), .AddedComment { recording_id, draft: content, comment: move r }) }
+        .PostCheckinAnswer { question_id, content, group_on } => { let r = api.post_question_answer(question_id, content, group_on); mut_rep(api, r.is_some(), .PostedCheckin { question_id, draft: content, answer: move r }) }
+        .AddBoost { recording_id, emoji } => { let r = api.create_boost(recording_id, emoji); mut_rep(api, r.is_some(), .AddedBoost { recording_id, emoji, boost: move r }) }
+        .CreateScheduleEntry { project_id, schedule_id, summary, starts_at, ends_at, all_day, draft } => {
+            let r = api.create_schedule_entry(schedule_id, summary, starts_at, ends_at, all_day, "")
+            mut_rep(api, r.is_some(), .CreatedSchedule { project_id, schedule_id, draft, entry: move r })
+        }
+        .UpdateScheduleEntry { project_id, entry_id, prev, summary, starts_at, ends_at, all_day, draft } => {
+            let r = api.update_schedule_entry(entry_id, summary, starts_at, ends_at, all_day, prev.description)
+            mut_rep(api, r.is_some(), .UpdatedSchedule { project_id, prev, draft, entry: move r })
+        }
+        .TrashScheduleEntry { project_id, entry } => {
+            mut_rep(api, api.trash_recording(entry.id), .TrashedSchedule { project_id, entry })
+        }
+    }
+}
+
+pub fn WorkspaceStore.apply_detail(mut s: WorkspaceStore, move rep: DetailRep) {
+    let id = rep.req.recording_id; let entry = s.details.get_cloned(id) ?? ItemDetail {}
+    entry.error = move rep.error; entry.body_asked = rep.req.body_at != .Here
+    if rep.body.is_some() { entry.body = move rep.body }
+    if rep.boosts.is_some() { entry.boosts = move rep.boosts }
+    entry.stale = entry.commented_ms > rep.req.asked_ms
+    if rep.comments.is_some() && !entry.stale { entry.comments = move rep.comments }
+    s.details.insert(id, move entry)
+}
+
+pub fn WorkspaceStore.expire_details(mut s: WorkspaceStore) { s.details.for_each_mut { _, mut e => e.stale = true } }
+
+pub fn WorkspaceStore.apply_folder_sync(mut s: WorkspaceStore, move p: FolderSyncPayload) {
+    let id = p.folder_id; let c = s.folders.get_cloned(id) ?? FolderContents {}
+    if p.error.is_empty() { c.synced_ms = p.synced_ms }
+    s.sync_errors.insert(-id, move p.error)
+    if move p.vaults is .Some(v) { c.vaults = move v }
+    if move p.documents is .Some(v) { c.documents = move v }
+    if move p.uploads is .Some(v) { c.uploads = move v }
+    s.folders.insert(id, move c)
+}
+
+pub fn WorkspaceStore.apply_ping_sync(mut s: WorkspaceStore, move p: PingSyncPayload) { if move p.lines is .Some(l) { s.ping_lines.insert(p.ping_id, move l) } }
+pub fn WorkspaceStore.apply_question_sync(mut s: WorkspaceStore, move p: QuestionSyncPayload) { if move p.answers is .Some(a) { s.question_answers.insert(p.question_id, move a) } }
+
+pub fn WorkspaceStore.apply_global_sync_partial(mut s: WorkspaceStore, move p: GlobalSyncPayload) {
+    if move p.me is .Some(me) { s.me = move me; if !s.me.company.is_empty() && s.config.account_name.is_empty() { s.account_name = s.me.company.clone() } }
+    if move p.projects is .Some(v) { s.projects = move v }
+    if move p.assignments is .Some(v) { s.assignments = move v }
+    if move p.notifications is .Some(v) { s.notifications = move v; s.recount_unreads() }
+    if move p.schedule is .Some(v) { s.global_schedule = move v }
+    if move p.people is .Some(v) { s.people = move v }
+    if move p.pings is .Some(v) { s.pings = move v }
+    if move p.activity is .Some(v) { s.activity = move v }
+}
+
+pub fn WorkspaceStore.apply_global_sync(mut s: WorkspaceStore, move p: GlobalSyncPayload) needs { HostBridge } {
+    if p.error.is_empty() { s.last_sync_ms = p.synced_ms }
+    s.last_error = p.error.clone(); s.sync_errors.insert(0, p.error.clone())
+    s.apply_global_sync_partial(move p)
+    let batch: Vec<(str, str)> = []
+    if s.me.id > 0 || !s.me.name.is_empty() { batch.push(("me", std.json.encode(s.me))) }
+    if !s.projects.is_empty() { batch.push(("projects", std.json.encode(s.projects))) }
+    if !s.assignments.is_empty() { batch.push(("assignments", std.json.encode(s.assignments))) }
+    if !s.notifications.is_empty() { batch.push(("notifications", std.json.encode(s.notifications))) }
+    if !s.global_schedule.is_empty() { batch.push(("schedule", std.json.encode(s.global_schedule))) }
+    if !s.people.is_empty() { batch.push(("people", std.json.encode(s.people))) }
+    if !s.pings.is_empty() { batch.push(("pings", std.json.encode(s.pings))) }
+    if !s.activity.is_empty() { batch.push(("activity", std.json.encode(s.activity))) }
+    s.persist(batch)
+}
+
+pub fn WorkspaceStore.apply_project_sync(mut s: WorkspaceStore, move p: ProjectSyncPayload) needs { HostBridge } {
+    let pid = p.project_id; let pc = s.project_caches.get_cloned(pid) ?? ProjectCache { project_id: pid }
+    if p.error.is_empty() { pc.synced_ms = p.synced_ms }
+    s.last_error = p.error.clone(); s.sync_errors.insert(pid, move p.error)
+    if move p.todos is .Some(t) { let (ls, tds) = move t; pc.todolists = move ls; pc.todos = move tds }
+    if move p.hill_chart is .Some(v) { pc.hill_chart = move v }
+    if move p.card_table is .Some(v) { pc.card_table = move v }
+    if move p.chat_lines is .Some(v) { pc.chat_lines = move v }
+    if move p.messages is .Some(v) { pc.messages = move v }
+    if move p.schedule is .Some(v) { pc.schedule = move v }
+    if move p.questions is .Some(v) { pc.questions = move v }
+    if move p.vaults is .Some(v) { pc.vaults = move v }
+    if move p.documents is .Some(v) { pc.documents = move v }
+    if move p.uploads is .Some(v) { pc.uploads = move v }
+    s.project_caches.insert(pid, move pc); s.persist_project(pid)
+    if s.loaded_project_id == pid { let _ = s.activate_cached_project(pid) }
+}
+
+pub fn WorkspaceStore.activate_cached_project(mut s: WorkspaceStore, project_id: i64) -> bool {
+    let cached = s.project_caches.get_cloned(project_id); let found = cached.is_some()
+    if !found && s.loaded_project_id == project_id { return false }
+    s.loaded_project_id = project_id
+    let pc = cached ?? ProjectCache {}
+    s.cur_todolists = move pc.todolists; s.cur_todos = move pc.todos; s.cur_hill_chart = move pc.hill_chart
+    s.cur_card_table = move pc.card_table; s.cur_chat_lines = move pc.chat_lines; s.cur_messages = move pc.messages
+    s.cur_schedule = move pc.schedule; s.cur_questions = move pc.questions; s.cur_vaults = move pc.vaults
+    s.cur_documents = move pc.documents; s.cur_uploads = move pc.uploads
+    found
+}
+
+pub fn WorkspaceStore.sync_cur_into_cache(mut s: WorkspaceStore) needs { HostBridge } {
+    let pid = s.loaded_project_id; if pid <= 0 { return }
+    s.project_caches.insert(pid, ProjectCache {
+        project_id: pid, todolists: s.cur_todolists.clone(), todos: s.cur_todos.clone(), hill_chart: s.cur_hill_chart.clone(),
+        card_table: s.cur_card_table.clone(), chat_lines: s.cur_chat_lines.clone(), messages: s.cur_messages.clone(),
+        schedule: s.cur_schedule.clone(), questions: s.cur_questions.clone(), vaults: s.cur_vaults.clone(),
+        documents: s.cur_documents.clone(), uploads: s.cur_uploads.clone(), synced_ms: s.project_synced_ms(pid),
+    })
+    s.persist_project(pid)
+}
+
+pub fn WorkspaceStore.project_synced_ms(s: WorkspaceStore, pid: i64) -> i64 { if s.project_caches.get_view(pid) is .Some(pc) { pc.synced_ms } else { 0 } }
+pub fn WorkspaceStore.find_project(s: WorkspaceStore, pid: i64) -> Option<BcProject> { for p in s.projects { if p.id == pid { return .Some(p.clone()) } }; .None }
+
+pub fn WorkspaceStore.refresh_global(mut s: WorkspaceStore) needs { HostBridge, std.tasks.Tasks } {
+    if !s.authenticated { return }
+    let api = ApiClient.for_sync(s.api.base_url, s.api.token, s.api.user_agent)
+    api.can_refresh_cli_token = s.creds.source == "basecamp-cli"
+    s.apply_global_sync(fetch_global_sync_with(mut api))
+}
+
+pub fn WorkspaceStore.upsert_schedule_local(mut s: WorkspaceStore, pid: i64, move ev: BcScheduleEntry) needs { HostBridge } {
+    let found_g = for i in 0..s.global_schedule.len() {
+        if s.global_schedule[i].id == ev.id { s.global_schedule[i] = ev.clone(); break true }
+    } else { false }
+    if !found_g { s.global_schedule.push(ev.clone()) }
+    s.persist([("schedule", std.json.encode(s.global_schedule))])
+    if pid > 0 && s.loaded_project_id == pid {
+        let found_p = for i in 0..s.cur_schedule.len() {
+            if s.cur_schedule[i].id == ev.id { s.cur_schedule[i] = ev.clone(); break true }
+        } else { false }
+        if !found_p { s.cur_schedule.push(move ev) }
+        s.sync_cur_into_cache()
+    }
+}
+
+pub fn WorkspaceStore.remove_schedule_local(mut s: WorkspaceStore, pid: i64, entry_id: i64) needs { HostBridge } {
+    s.global_schedule.retain { e => e.id != entry_id }
+    s.persist([("schedule", std.json.encode(s.global_schedule))])
+    if pid > 0 && s.loaded_project_id == pid {
+        s.cur_schedule.retain { e => e.id != entry_id }
+        s.sync_cur_into_cache()
+    }
+}
+
+pub fn WorkspaceStore.is_completed(s: WorkspaceStore, id: i64) -> bool {
+    s.cur_todos.any { td => td.id == id && td.completed } || s.assignments.any { a => a.id == id && a.completed }
+}
+pub fn WorkspaceStore.is_card_assignment(s: WorkspaceStore, id: i64) -> bool {
+    s.assignments.any { a => a.id == id && a.kind == "card" } || s.card_origins.get_cloned(id).is_some()
+}
+pub fn WorkspaceStore.todo_title(s: WorkspaceStore, id: i64) -> str {
+    for a in s.assignments { if a.id == id { return a.title.clone() } }
+    for td in s.cur_todos { if td.id == id { return td.content.clone() } }
+    ""
+}
+pub fn WorkspaceStore.mark_completed(mut s: WorkspaceStore, id: i64, done: bool) {
+    for td in mut s.cur_todos { if td.id == id { td.completed = done } }
+    for a in mut s.assignments { if a.id == id { a.completed = done } }
+}
+
+pub fn WorkspaceStore.move_card_local(mut s: WorkspaceStore, card_id: i64, target_col_id: i64) {
+    let moved: Vec<BcCard> = []
+    for col in mut s.cur_card_table.columns {
+        let kept: Vec<BcCard> = []
+        for card in move std.mem.take(mut col.cards) {
+            if card.id == card_id { card.column_id = target_col_id; moved.push(move card) } else { kept.push(move card) }
+        }
+        col.cards = move kept
+    }
+    for col in mut s.cur_card_table.columns {
+        if col.id == target_col_id { moved.append_move(std.mem.take(mut col.cards)); col.cards = std.mem.take(mut moved) }
+        col.cards_count = col.cards.len().to_i64()
+    }
+}
+
+pub fn WorkspaceStore.set_hill_dot_local(mut s: WorkspaceStore, dot_id: i64, pos: i64) {
+    let clamped = std.num.clamp(pos, 0, 100)
+    for d in mut s.cur_hill_chart.dots { if d.id == dot_id { d.position = clamped } }
+}
+
+pub fn WorkspaceStore.todo_create_path(s: WorkspaceStore, pid: i64, lid: i64) -> str {
+    let is_set = s.cur_todolists.any { tl => tl.id == lid && tl.is_todoset } || (s.find_project(pid) ?? BcProject {}).dock.any { t => t.id == lid }
+    if is_set { "/buckets/${pid}/todosets/${lid}/todos.json" } else { "/todolists/${lid}/todos.json" }
+}
+
+pub fn WorkspaceStore.append_comment_local(mut s: WorkspaceStore, rid: i64, move c: BcComment) needs { HostBridge } {
+    let e = s.details.get_cloned(rid) ?? ItemDetail { stale: true }; let cs = std.mem.take(mut e.comments) ?? []
+    cs.push(move c); e.comments = .Some(move cs); e.commented_ms = host_wall_ms(); s.details.insert(rid, move e)
+}
+
+pub fn WorkspaceStore.append_boost_local(mut s: WorkspaceStore, rid: i64, move b: BcBoost) {
+    let e = s.details.get_cloned(rid) ?? ItemDetail { stale: true }; let bs = std.mem.take(mut e.boosts) ?? []
+    bs.push(move b); e.boosts = .Some(move bs); s.details.insert(rid, move e)
+}

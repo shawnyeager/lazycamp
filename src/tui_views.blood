@@ -1,0 +1,1324 @@
+/// LazyGit-inspired 4-panel framed Basecamp 5 cockpit built on Blood 0.0.28 `pkg/tui` + `pkg/tui.kit`,
+/// styled live from Omarchy's `colors.toml`.
+namespace lazycamp
+
+priv fn clear_bg() -> ui.tokens.PackedColor { ui.tokens.PackedColor.default() }
+priv fn fit_str(s: str, max_cols: u64) -> str { if max_cols == 0 { "" } else { ui.tokens.fit(s, max_cols, ui.tokens.Cut.Right) } }
+priv fn term_rgb(c: Rgb) -> terminal.Color { terminal.rgb(c.r, c.g, c.b) }
+
+/// Selection highlight `(bg, marker, marker_fg)` shared across every list panel.
+priv fn sel_visual(is_sel: bool, focused: bool, th: tui.Theme) -> (ui.tokens.PackedColor, str, ui.tokens.PackedColor) {
+    let active = is_sel && focused
+    (if active { th.selected } else { clear_bg() }, if active { "▸" } else if is_sel { "›" } else { " " }, if active { th.accent.foreground } else { th.quiet.foreground })
+}
+
+priv fn due_color(th: tui.Theme, tone: u8) -> ui.tokens.PackedColor {
+    match tone { 2u8 => th.danger.foreground, 1u8 => th.warn.foreground, _ => th.faint.foreground }
+}
+
+priv fn draw_due_cell(mut v: tui.View<UiMsg>, due_on: str, done: bool, today: Today) {
+    let (label, tone) = format_due_calm(due_on, done, today)
+    v.text_untrusted(label, width: .fixed(9), align: .End, foreground: due_color(v.theme(), tone))
+}
+
+priv fn draw_stamp_cell(mut v: tui.View<UiMsg>, iso: str, today: Today) {
+    v.text_untrusted(format_row_timestamp(iso, today), width: .fixed(6), align: .End, foreground: v.theme().faint.foreground)
+}
+
+/// Shared 2-line selectable list row (Notifications, Activity, Messages, Check-ins).
+priv fn draw_two_line_row(
+    mut v: tui.View<UiMsg>, mut ui: UiState, key: str, idx: u64, is_sel: bool, focused: bool,
+    glyph: str, glyph_fg: ui.tokens.PackedColor, title: str, title_bold: bool,
+    stamp_iso: str, today: Today, sub: str,
+) {
+    let th = v.theme()
+    let (bg, marker, marker_fg) = sel_visual(is_sel, focused, th)
+    v.col_keyed(key, width: .Fill, padding: .x(1), background: bg, hover_background: th.selected) { v =>
+        v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+            v.text(marker, foreground: marker_fg)
+            if !glyph.is_empty() { v.text(glyph, foreground: glyph_fg) }
+            v.text_untrusted(title, width: .Fill, foreground: if title_bold || is_sel { th.title.foreground } else { th.text.foreground }, bold: title_bold || is_sel, cut: .Right)
+            if !stamp_iso.is_empty() { draw_stamp_cell(mut v, stamp_iso, today) }
+        }
+        v.row(width: .Fill, height: .fixed(1)) { v => v.text_untrusted(sub, width: .Fill, foreground: th.quiet.foreground, cut: .Right) }
+    }
+    v.on_click(.SelectRow { idx })
+    if is_sel { ui.marks.row = v.last_node_index() }
+}
+
+priv fn chat_line_html(line: BcChatLine) -> str {
+    if line.line_type.ends_with("::Text") { html_escape(line.content) } else { line.content.clone() }
+}
+
+/// Shared grouped-author chronological chat stream (Campfire and Ping DMs) with optional inline `/` search highlighting.
+priv fn draw_chat_stream(mut v: tui.View<UiMsg>, mut ui: UiState, key: str, lines: Vec<BcChatLine>, cols: u64, today: Today, show_attach: bool, query: str, track_matches: bool) {
+    let th = v.theme()
+    v.scroll(key, width: .Fill, height: .Fill, offset_y: ui.chat_max - std.num.min(ui.chat_scroll, ui.chat_max), scrollbar: false) { v =>
+        let prev = ""
+        for line in lines {
+            if line.creator.name != prev || prev.is_empty() {
+                if !prev.is_empty() { v.spacer(.fixed(1), .fixed(1)) }
+                let matched = track_matches && contains_phrase_ci(line.creator.name, query)
+                let is_act = if matched { let idx = ui.detail_match_count; ui.detail_match_count += 1; idx == ui.detail_match_idx } else { false }
+                let hl_st = search_hl_style(th, is_act)
+                v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+                    v.rich { v => emit_text_highlighted(mut v, line.creator.name, "", tui.Style { foreground: th.title.foreground, bold: true }, query, hl_st) }
+                    v.text_untrusted(format_short_timestamp(line.created_at, today), foreground: th.faint.foreground)
+                }
+                if is_act { ui.marks.detail_match = v.last_node_index() }
+            }
+            draw_rich_lines_marked(mut v, mut ui, render_rich_html(chat_line_html(line), cols), query, track_matches)
+            if show_attach && !line.attachment_name.is_empty() {
+                let att = "Attachment: ${line.attachment_name} (${format_bytes(line.attachment_size)})"
+                let matched = track_matches && contains_phrase_ci(att, query)
+                let is_act = if matched { let idx = ui.detail_match_count; ui.detail_match_count += 1; idx == ui.detail_match_idx } else { false }
+                let hl_st = search_hl_style(th, is_act)
+                v.rich(.{ width: .Fill, wrap: true }) { v => emit_text_highlighted(mut v, att, "", tui.Style { foreground: th.link.foreground }, query, hl_st) }
+                if is_act { ui.marks.detail_match = v.last_node_index() }
+            }
+            prev = line.creator.name.clone()
+        }
+    }
+    ui.marks.chat = v.last_node_index()
+}
+
+/// Top-level Lazycamp screen renderer (invoked by `paint_frame` and `tui.TestApp`).
+pub fn draw_lazycamp(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, now_ms: i64) {
+    let th = v.theme(); let today = today_in(ui.zone, now_ms); let vw = v.width()
+    let show_rail = rail_shown(ui); let show_detail = detail_shown(ui, store)
+    let show_main = ui.screen_mode != .Full || ui.focus == .Main
+    let detail: Option<SelectedItem> = if show_detail { selected_item(ui, store, today) } else { .None }
+
+    let narrow = vw < WIDE_COLS && ui.screen_mode != .Full
+    if narrow && (ui.focus == .Detail || ui.detail_open) { show_main = false; show_rail = false }
+    else if narrow && (ui.focus == .Workspace || ui.focus == .Projects) { show_detail = false }
+    else if vw < RAIL_COLS && ui.screen_mode == .Normal && ui.focus == .Main { show_rail = false }
+
+    ui.marks = ScrollMarks {}; ui.panels.clear()
+    let shown = selected_id(ui, store, today)
+    if shown != ui.detail_for {
+        ui.detail_for = shown; ui.detail_scroll = 0
+        ui.detail_search_query = ""; ui.detail_search_input.clear()
+        ui.detail_match_idx = 0; ui.detail_match_count = 0; ui.detail_jump = false
+        if ui.inline_mode == .DetailSearch { ui.inline_mode = .None }
+    }
+
+    v.col(width: .Fill, height: .Fill, background: th.base) { v =>
+        if !store.authenticated && !store.has_cached_data() {
+            draw_onboarding(mut v, store)
+        } else {
+            v.row(width: .Fill, height: .Fill) { v =>
+                if show_rail { draw_left_column(mut v, mut ui, store) }
+                if show_main { draw_main_panel(mut v, mut ui, store, today) }
+                if show_detail { draw_detail_panel(mut v, mut ui, store, today, detail, !show_main, show_rail) }
+            }
+        }
+        draw_bottom_bar(mut v, ui, store, now_ms)
+        match ui.overlay {
+            .Palette => draw_palette_overlay(mut v, mut ui, store)
+            .Help => draw_help_overlay(mut v, mut ui)
+            .Links => draw_links_overlay(mut v, mut ui, store, today)
+            .Campfire => draw_campfire_overlay(mut v)
+            .None => ()
+        }
+    }
+}
+
+// ==================== PANEL BORDER CHROME PAINTER (LAZYGIT SIGNATURE) ====================
+
+priv fn cell_covered_by_overlay(laid: tui.engine.Laid, x: u64, y: u64) -> bool {
+    for ov in laid.overlays {
+        let idx = ov.to_u64()
+        if idx >= laid.rect.len() { continue }
+        let r = laid.rect[idx]
+        if x >= r.x.to_u64() && x < r.x.to_u64() + r.w.to_u64() && y >= r.y.to_u64() && y < r.y.to_u64() + r.h.to_u64() { return true }
+    }
+    false
+}
+
+priv fn blit_text(laid: tui.engine.Laid, mut g: terminal.Grid, x0: u64, y: u64, max_x: u64, s: str, st: terminal.Style) -> u64 {
+    let x = x0
+    for ch in s.chars() {
+        if x >= max_x { break }
+        if !cell_covered_by_overlay(laid, x, y) { terminal.put_char(mut g, x, y, ch, st) }
+        x += 1
+    }
+    x
+}
+
+/// Stamp LazyGit-style `[N]─Title ─ Tab1 - Tab2`, right-border `▐` scrollbar thumb, and bottom-right counter.
+pub fn paint_panel_chrome(laid: tui.engine.Laid, mut g: terminal.Grid, pal: Palette, panels: Vec<PanelChrome>) {
+    let bg = term_rgb(pal.bg); let bold = terminal.Attr { bits: ui.tokens.ATTR_BOLD }; let plain = terminal.ATTR_NONE
+    let st_bf = terminal.style_full(term_rgb(pal.border_focus), bg, plain)
+    let st_bi = terminal.style_full(term_rgb(pal.border), bg, plain)
+    let st_num = terminal.style_full(term_rgb(pal.accent), bg, bold)
+    let st_tf = terminal.style_full(term_rgb(pal.fg), bg, bold)
+    let st_ti = terminal.style_full(term_rgb(rgb_blend(pal.fg, pal.bg, 34u8)), bg, plain)
+    let st_tab_i = terminal.style_full(term_rgb(rgb_blend(pal.fg, pal.bg, 42u8)), bg, plain)
+    let st_ff = terminal.style_full(term_rgb(pal.accent), bg, plain)
+    let st_th_i = terminal.style_full(term_rgb(rgb_blend(pal.fg, pal.bg, 48u8)), bg, plain)
+
+    for p in panels {
+        let idx = p.node.to_u64()
+        if idx >= laid.rect.len() { continue }
+        let area = laid.rect[idx]; let aw = area.w.to_u64(); let ah = area.h.to_u64()
+        if aw < 8 || ah < 3 { continue }
+        let ax = area.x.to_u64(); let ay = area.y.to_u64(); let top_lim = ax + aw - 2u64
+        let bst = if p.focused { st_bf } else { st_bi }
+        let x = ax + 2u64
+        if !p.number.is_empty() && x + 4 < top_lim {
+            x = blit_text(laid, mut g, x, ay, top_lim, "[${p.number}]", if p.focused { st_num } else { st_ti })
+            x = blit_text(laid, mut g, x, ay, top_lim, "─", bst)
+        }
+        if !p.title.is_empty() && x + 2 < top_lim {
+            let mt = if p.tabs.is_empty() { top_lim - x } else { std.num.min(top_lim - x, 18) }
+            x = blit_text(laid, mut g, x, ay, top_lim, fit_str(p.title, mt), if p.focused { st_tf } else { st_ti })
+        }
+        if !p.tabs.is_empty() && x + 5 < top_lim {
+            let wide_w = 0u64
+            for ti in 0..p.tabs.len() { wide_w += text_width(p.tabs[ti]) + (if ti > 0 { 3 } else { 0 }) }
+            let avail = if top_lim > x + 4 { top_lim - x - 4 } else { 0 }
+            let sep = if wide_w <= avail { " - " } else { " " }; let sep_w = text_width(sep)
+            let tot = 0u64
+            for ti in 0..p.tabs.len() { tot += text_width(p.tabs[ti]) + (if ti > 0 { sep_w } else { 0 }) }
+            let start_t = 0u64
+            if tot > avail && p.active_tab > 0 {
+                let acc = text_width(p.tabs[p.active_tab]); let s = p.active_tab
+                while s > 0 && acc + text_width(p.tabs[s - 1]) + sep_w + 2 <= avail { acc += text_width(p.tabs[s - 1]) + sep_w; s -= 1 }
+                start_t = s
+            }
+            x = blit_text(laid, mut g, x, ay, top_lim, " ─ ", bst)
+            if start_t > 0 && x + 2 < top_lim { x = blit_text(laid, mut g, x, ay, top_lim, "‹ ", st_bi) }
+            let emitted = 0u64
+            for ti in start_t..p.tabs.len() {
+                let tab = p.tabs[ti]
+                let st = if ti == p.active_tab { if p.focused { st_num } else { st_tf } } else { st_tab_i }
+                let need = text_width(tab) + (if emitted > 0 { sep_w } else { 0 })
+                let rem = if top_lim > x { top_lim - x } else { 0 }
+                if need <= rem {
+                    if emitted > 0 { x = blit_text(laid, mut g, x, ay, top_lim, sep, st_bi) }
+                    x = blit_text(laid, mut g, x, ay, top_lim, tab, st); emitted += 1
+                } else if emitted == 0 && rem >= 4 {
+                    x = blit_text(laid, mut g, x, ay, top_lim, fit_str(tab, rem), st); break
+                } else {
+                    if rem >= 2 { let _ = blit_text(laid, mut g, x, ay, top_lim, " ›", st_bi) }
+                    break
+                }
+            }
+            if x < top_lim { let _ = blit_text(laid, mut g, x, ay, top_lim, " ", bst) }
+        }
+        let inner_h = ah - 2
+        if inner_h >= 3 && p.scroll_total > inner_h {
+            let th = std.num.min(std.num.max(1, (inner_h * inner_h) / p.scroll_total), inner_h)
+            let max_p = p.scroll_total - 1; let pos = std.num.min(p.scroll_pos, max_p)
+            let off = if max_p > 0 { (pos * (inner_h - th)) / max_p } else { 0 }
+            let rx = ax + aw - 1; let tst = if p.focused { st_ff } else { st_th_i }
+            if std.text.Char.check(0x2590u32) is .Some(ch) {
+                for r in 0..th { if !cell_covered_by_overlay(laid, rx, ay + 1 + off + r) { terminal.put_char(mut g, rx, ay + 1 + off + r, ch, tst) } }
+            }
+        }
+        if !p.footer.is_empty() && aw > 6 {
+            let ftxt = fit_str(p.footer, aw - 5); let fw = text_width(ftxt)
+            if fw + 3 < aw { let _ = blit_text(laid, mut g, ax + aw - 2 - fw, ay + ah - 1, ax + aw - 1, ftxt, if p.focused { st_ff } else { st_tab_i }) }
+        }
+    }
+}
+
+// ==================== LEFT COLUMN: [1]-WORKSPACE & [2]-PROJECTS ====================
+
+priv fn draw_left_column(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore) {
+    let left_w = if ui.screen_mode == .Full { tui.Sizing.Fill } else { tui.Sizing.Fixed { cells: 22 } }
+    v.col_keyed("left_col", width: left_w, height: .Fill) { v =>
+        if ui.screen_mode != .Full || ui.focus == .Workspace { draw_workspace_panel(mut v, mut ui, store) }
+        if ui.screen_mode != .Full || ui.focus == .Projects { draw_projects_panel(mut v, mut ui, store) }
+    }
+}
+
+priv fn draw_workspace_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore) {
+    let th = v.theme(); let focused = ui.focus == .Workspace
+    let open_n = open_assignments_count(store); let active_ws = workspace_row_from_scope(ui.scope)
+    v.col_keyed("panel_ws", width: .Fill, height: if ui.screen_mode == .Full { .Fill } else { .fixed(8) }, border: .Rounded, border_color: if focused { th.border_focus } else { th.border }, background: th.base) { v =>
+        let rows: Vec<(str, str, bool, Scope)> = [
+            ("Assignments", if open_n > 0 { "${open_n}" } else { "" }, false, .Assignments),
+            ("Notifications", if store.unread_count > 0 { "${store.unread_count}" } else { "" }, store.unread_count > 0, .Notifications),
+            ("Calendar", if !store.global_schedule.is_empty() { "${store.global_schedule.len()}" } else { "" }, false, .Calendar),
+            ("Pings", if !store.pings.is_empty() { "${store.pings.len()}" } else { "" }, false, .Pings),
+            ("Activity", "", false, .Activity),
+            ("People", if !store.people.is_empty() { "${store.people.len()}" } else { "" }, false, .People),
+        ]
+        for i in 0..rows.len() {
+            let r = rows[i]
+            let is_cur = if focused { i == ui.workspace_sel } else { active_ws == .Some(i) }
+            let (bg, marker, marker_fg) = sel_visual(is_cur, focused, th)
+            v.row_keyed("ws_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: bg, hover_background: th.selected) { v =>
+                v.text(marker, foreground: marker_fg)
+                v.text(r.0, width: .Fill, foreground: if is_cur { th.title.foreground } else { th.text.foreground }, bold: is_cur, cut: .Right)
+                if !r.1.is_empty() { v.text(r.1, foreground: if r.2 { th.accent.foreground } else { th.faint.foreground }, bold: r.2) }
+            }
+            v.on_click(.SelectScope { scope: r.3 })
+        }
+    }
+    v.on_click(.Focus { pane: .Workspace })
+    if v.last_node_index() is .Some(node) {
+        ui.panels.push(PanelChrome { node, focused, number: "1", title: "Workspace", footer: "${(if focused { ui.workspace_sel } else { active_ws ?? ui.workspace_sel }) + 1} of 6" })
+    }
+}
+
+priv fn draw_projects_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore) {
+    let th = v.theme(); let focused = ui.focus == .Projects
+    let projs = visible_projects(ui, store); let n = projs.len(); let p_sel = clamp_sel(ui.project_sel, n)
+    v.col_keyed("panel_proj", width: .Fill, height: .Fill, border: .Rounded, border_color: if focused { th.border_focus } else { th.border }, background: th.base) { v =>
+        if ui.inline_mode == .ProjectFilter {
+            draw_inline_input(mut v, "proj_filter_box", "/", mut ui.proj_filter_input, "Project…")
+        } else if !ui.proj_filter_query.is_empty() {
+            v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v =>
+                v.text_untrusted("/${ui.proj_filter_query}", width: .Fill, foreground: th.accent.foreground, bold: true, cut: .Right)
+            }
+        }
+        if n == 0 {
+            v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center) { v =>
+                v.text(if !ui.proj_filter_query.is_empty() { "No match" } else if ui.syncing { "Loading…" } else { "No projects" }, foreground: th.faint.foreground)
+            }
+        } else {
+            v.scroll("rail_projs", width: .Fill, height: .Fill, offset_y: ui.proj_scroll, scrollbar: false) { v =>
+                for i in 0..n {
+                    let p = projs[i]
+                    let is_open = ui.scope == .Project && ui.active_project_id == p.id
+                    let is_cur = focused && i == p_sel
+                    let (bg, marker, marker_fg) = sel_visual(is_cur || is_open, is_cur, th)
+                    v.row_keyed("rp_${p.id}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: bg, hover_background: th.selected) { v =>
+                        v.text(marker, foreground: marker_fg)
+                        v.text("●", foreground: project_dot_color(ui.palette, p.color))
+                        v.text_untrusted(p.name, width: .Fill, foreground: if is_cur || is_open { th.title.foreground } else { th.text.foreground }, bold: is_cur || is_open, cut: .Right)
+                    }
+                    v.on_click(.SelectProject { project_id: p.id })
+                    if is_cur || (!focused && is_open) { ui.marks.proj_row = v.last_node_index() }
+                }
+            }
+        }
+    }
+    v.on_click(.Focus { pane: .Projects })
+    if v.last_node_index() is .Some(node) {
+        let footer = if n == 0 { "0" } else if focused { "${p_sel + 1} of ${n}" }
+            else if ui.scope == .Project && (projs.find_index { p => p.id == ui.active_project_id }) is .Some(ai) { "${ai + 1} of ${n}" } else { "${n}" }
+        ui.panels.push(PanelChrome { node, focused, number: "2", title: "Projects", footer, scroll_pos: p_sel, scroll_total: n })
+    }
+}
+
+// ==================== CENTER PANEL: [3]-MAIN ====================
+
+priv fn main_panel_meta(ui: UiState, store: WorkspaceStore, today: Today) -> (str, Vec<str>, u64, str) {
+    let (cur, total) = active_row_count(ui, store, today)
+    let base = if total > 0 { "${cur} of ${total}" } else { "0 items" }
+    match ui.scope {
+        .Assignments => ("Assignments", ["All", "Overdue", "Today", "Upcoming", "Done"], ui.assign_tab % 5, move base)
+        .Notifications => ("Notifications", ["All", "Unread", "Bubble-ups"], ui.notif_tab % 3, move base)
+        .Calendar => ("Calendar", ["Calendar", "Agenda"], ui.cal_tab % 2, if ui.cal_tab % 2 == 0 { "${month_short(effective_cal_date(ui, today).month)} ${effective_cal_date(ui, today).day} · ${base}" } else { move base })
+        .Pings => ("Pings", [], 0, move base), .Activity => ("Activity", [], 0, move base), .People => ("People", [], 0, move base)
+        .Project => {
+            let .Some(proj) = active_project(ui, store) else { return ("Project", [], 0, "0 items") }
+            let tools = enabled_project_tools(proj, !store.cur_hill_chart.dots.is_empty())
+            let t_idx = clamp_sel(ui.active_tool_idx, tools.len())
+            let footer = if tools.is_empty() { "0 tools" } else {
+                match tools[t_idx] {
+                    .Campfire => "${visible_chat_lines(ui, store).len()} lines"
+                    .CardTable => { let nc = store.cur_card_table.columns.len(); if nc == 0 { "0 columns" } else { "Col ${clamp_sel(ui.card_col, nc) + 1}/${nc} · ${base}" } }
+                    _ => move base
+                }
+            }
+            (proj.name.clone(), [ tool_label(t) for t in tools ], t_idx, move footer)
+        }
+    }
+}
+
+priv fn draw_main_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today) {
+    let th = v.theme(); let focused = ui.focus == .Main
+    let (title, tabs, active_tab, footer) = main_panel_meta(ui, store, today)
+    v.col_keyed("panel_main", width: .Fill, height: .Fill, border: .Rounded, border_color: if focused { th.border_focus } else { th.border }, background: th.base) { v =>
+        if ui.inline_mode == .Filter {
+            draw_inline_input(mut v, "filter_box", "Filter", mut ui.filter_input, "Type words to filter…")
+        } else if !ui.filter_query.is_empty() {
+            v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v =>
+                v.text_untrusted("Filter: \"${ui.filter_query}\"", foreground: th.accent.foreground, bold: true)
+                v.spacer(.Fill, .fixed(1)); v.text("Esc to clear", foreground: th.faint.foreground)
+            }
+        }
+        match ui.scope {
+            .Assignments => draw_assignments_body(mut v, mut ui, store, today, focused)
+            .Notifications => draw_notifications_body(mut v, mut ui, store, today, focused)
+            .Calendar => draw_schedule_view(mut v, mut ui, store, today, focused)
+            .Pings => draw_pings_body(mut v, mut ui, store, today, focused)
+            .Activity => draw_activity_body(mut v, mut ui, store, today, focused)
+            .People => draw_people_body(mut v, mut ui, store, focused)
+            .Project => draw_project_body(mut v, mut ui, store, today, focused)
+        }
+    }
+    v.on_click(.Focus { pane: .Main })
+    if v.last_node_index() is .Some(node) {
+        let (cur_pos, cur_tot) = active_row_count(ui, store, today)
+        ui.panels.push(PanelChrome { node, focused, number: "3", title, tabs, active_tab, footer, scroll_pos: if cur_pos > 0 { cur_pos - 1 } else { 0 }, scroll_total: cur_tot })
+    }
+}
+
+priv fn draw_empty_list(mut v: tui.View<UiMsg>, ui: UiState, store: WorkspaceStore, noun: str, title: str, hint: str) {
+    let err = store.sync_errors.get_cloned(sync_key(ui, store)) ?? ""
+    if !ui.filter_query.is_empty() { draw_empty_state(mut v, "No matching $noun", "Press Esc to clear the filter") }
+    else if ui.syncing { draw_empty_state(mut v, "Loading $noun…", "") }
+    else if !err.is_empty() { draw_empty_state(mut v, "Nothing to show", "$err. Press R to try again") }
+    else { draw_empty_campfire_state(mut v, title, hint, ui.palette) }
+}
+
+priv fn draw_assignments_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme(); let items = visible_assignments(ui, store, today); let sel = clamp_sel(ui.sel(.Assignments), items.len())
+    if items.is_empty() {
+        let title = match ui.assign_tab % 5 { 1 => "Nothing overdue", 2 => "Nothing due today", 3 => "Nothing upcoming", 4 => "No completed items", _ => "All caught up" }
+        draw_empty_list(mut v, ui, store, "assignments", title, "Press [ or ] to switch tab, or R to sync"); return
+    }
+    v.scroll("assign_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        let prev = 99u64
+        for i in 0..items.len() {
+            let a = items[i]; let b = assignment_bucket(a, today)
+            if b != prev {
+                if prev != 99 { v.spacer(.fixed(1), .fixed(1)) }
+                v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v =>
+                    v.text(assignment_bucket_label(b), foreground: if b == 1 { th.danger.foreground } else if b == 2 { th.warn.foreground } else { th.faint.foreground }, bold: b == 1 || b == 2)
+                }
+                prev = b
+            }
+            let is_sel = i == sel; let (bg, marker, marker_fg) = sel_visual(is_sel, focused, th)
+            v.row_keyed("as_${a.id}_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: bg, hover_background: th.selected) { v =>
+                v.text(marker, foreground: marker_fg)
+                v.text(if a.completed { "✓" } else { "○" }, foreground: if a.completed { th.ok.foreground } else if is_sel && focused { th.accent.foreground } else { th.quiet.foreground }, bold: a.completed)
+                v.text_untrusted(a.title, width: .Fill, foreground: if a.completed { th.faint.foreground } else if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel && !a.completed, strike: a.completed, cut: .Right)
+                v.text_untrusted(a.project_name, width: .fixed(11), foreground: th.quiet.foreground, cut: .Right)
+                draw_due_cell(mut v, a.due_on, a.completed, today)
+            }
+            v.on_click(.SelectRow { idx: i })
+            if is_sel { ui.marks.row = v.last_node_index() }
+        }
+    }
+}
+
+priv fn draw_notifications_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme(); let items = visible_notifications(ui, store); let sel = clamp_sel(ui.sel(.Notifications), items.len())
+    if items.is_empty() {
+        let title = if ui.notif_tab == 1 { "No unread notifications" } else if ui.notif_tab == 2 { "No bubble-ups" } else { "No notifications yet" }
+        draw_empty_list(mut v, ui, store, "notifications", title, "Press [ or ] to switch tab or R to refresh"); return
+    }
+    v.scroll("notif_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..items.len() {
+            let n = items[i]
+            let sub = if !n.creator_name.is_empty() && !n.bucket_name.is_empty() { "    ${n.bucket_name} · ${n.creator_name}" } else if !n.bucket_name.is_empty() { "    ${n.bucket_name}" } else { "    ${n.kind}" }
+            draw_two_line_row(mut v, mut ui, "nf_${n.id}_${i}", i, i == sel, focused, if n.unread { "●" } else if n.section == "bubbles" { "◦" } else { " " }, if n.unread { th.accent.foreground } else { th.warn.foreground }, n.title, n.unread, n.updated_at, today, sub)
+        }
+    }
+}
+
+priv fn draw_pings_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme(); let items = visible_pings(ui, store); let sel = clamp_sel(ui.sel(.Pings), items.len())
+    if items.is_empty() { draw_empty_list(mut v, ui, store, "pings", "No Ping conversations", "Direct messages from Basecamp appear here"); return }
+    v.scroll("ping_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..items.len() {
+            let p = items[i]; let is_sel = i == sel; let (bg, marker, marker_fg) = sel_visual(is_sel, focused, th)
+            v.row_keyed("pg_${p.id}_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: bg, hover_background: th.selected) { v =>
+                v.text(marker, foreground: marker_fg)
+                v.text("●", foreground: if p.unread_count > 0 { th.accent.foreground } else { th.quiet.foreground })
+                v.text_untrusted(ping_display_name(p, store.me.id), width: .Fill, foreground: if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel || p.unread_count > 0, cut: .Right)
+                draw_stamp_cell(mut v, p.updated_at, today)
+            }
+            v.on_click(.SelectRow { idx: i })
+            if is_sel { ui.marks.row = v.last_node_index() }
+        }
+    }
+}
+
+priv fn draw_activity_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme(); let items = visible_activity(ui, store); let sel = clamp_sel(ui.sel(.Activity), items.len())
+    if items.is_empty() { draw_empty_list(mut v, ui, store, "activity", "No recent activity", "Press R to refresh workspace activity"); return }
+    v.scroll("act_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..items.len() {
+            let ev = items[i]
+            let title = if !ev.target.is_empty() { ev.target } else if !ev.title.is_empty() { ev.title } else { ev.action }
+            let sub = "  ${ev.creator_name} · ${ev.action}${if ev.project_name.is_empty() { "" } else { " · ${ev.project_name}" }}"
+            draw_two_line_row(mut v, mut ui, "act_${ev.id}_${i}", i, i == sel, focused, "", th.quiet.foreground, title, false, ev.created_at, today, sub)
+        }
+    }
+}
+
+priv fn draw_people_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, focused: bool) {
+    let th = v.theme(); let items = visible_people(ui, store); let sel = clamp_sel(ui.sel(.People), items.len())
+    if items.is_empty() { draw_empty_list(mut v, ui, store, "people", "No people loaded", "Press R to sync the team directory"); return }
+    v.scroll("ppl_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..items.len() {
+            let p = items[i]; let is_sel = i == sel; let (bg, marker, marker_fg) = sel_visual(is_sel, focused, th)
+            v.row_keyed("pp_${p.id}_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: bg, hover_background: th.selected) { v =>
+                v.text(marker, foreground: marker_fg)
+                v.text_untrusted(p.initials(), width: .fixed(2), foreground: th.accent.foreground, bold: is_sel)
+                v.text_untrusted(p.name, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel, cut: .Right)
+                if !p.title.is_empty() { v.text_untrusted(p.title, width: .fixed(16), align: .End, foreground: th.quiet.foreground, cut: .Right) }
+            }
+            v.on_click(.SelectRow { idx: i })
+            if is_sel { ui.marks.row = v.last_node_index() }
+        }
+    }
+}
+
+priv fn draw_project_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let .Some(proj) = active_project(ui, store) else { draw_empty_state(mut v, "No projects loaded", "Press R to sync your Basecamp account"); return }
+    let tools = enabled_project_tools(proj, !store.cur_hill_chart.dots.is_empty())
+    if tools.is_empty() { draw_empty_state(mut v, "No enabled tools on this project", "Enable tools in Basecamp project settings"); return }
+    match tools[clamp_sel(ui.active_tool_idx, tools.len())] {
+        .Todos => draw_project_todos(mut v, mut ui, store, today, focused)
+        .CardTable => draw_project_cards(mut v, mut ui, store, today, focused)
+        .Messages => draw_project_messages(mut v, mut ui, store, today, focused)
+        .Campfire => draw_project_campfire(mut v, mut ui, store, today)
+        .Schedule => draw_project_schedule(mut v, mut ui, store, today, focused)
+        .Checkins => draw_project_checkins(mut v, mut ui, store, focused)
+        .Docs => draw_project_docs(mut v, mut ui, store, today, focused)
+        .HillChart => draw_project_hill(mut v, mut ui, store, focused)
+    }
+}
+
+priv fn draw_project_todos(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme(); let items = visible_project_todos(ui, store); let sel = clamp_sel(ui.sel(.Todos), items.len())
+    if ui.inline_mode == .AddTodo {
+        let list = if (store.cur_todolists.find_index { tl => tl.id == ui.compose_target_id }) is .Some(at) { list_title(store.cur_todolists[at]) } else { "To-dos" }
+        draw_inline_input(mut v, "add_todo", "Add to ${fit_str(list, 22)}", mut ui.compose_input, "What needs to be done?")
+        v.spacer(.fixed(1), .fixed(1))
+    }
+    if items.is_empty() { draw_empty_list(mut v, ui, store, "to-dos", "No open to-dos", "Press a to add a to-do"); return }
+    v.scroll("todos_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        let cur_lid = -1i64
+        for i in 0..items.len() {
+            let td = items[i]
+            if td.todolist_id != cur_lid {
+                if cur_lid != -1 { v.spacer(.fixed(1), .fixed(1)) }
+                let lname = "To-dos"; let ratio = ""
+                for tl in store.cur_todolists { if tl.id == td.todolist_id { lname = list_title(tl); ratio = tl.completed_ratio.clone(); break } }
+                v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v =>
+                    v.text_untrusted(lname, foreground: th.title.foreground, bold: true)
+                    v.spacer(.Fill, .fixed(1))
+                    if !ratio.is_empty() { v.text_untrusted(ratio, foreground: th.faint.foreground) }
+                }
+                v.divider(axis: .Horizontal, foreground: th.border)
+                cur_lid = td.todolist_id
+            }
+            let is_sel = i == sel; let (bg, marker, marker_fg) = sel_visual(is_sel, focused, th)
+            v.row_keyed("td_${td.id}_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: bg, hover_background: th.selected) { v =>
+                v.text(marker, foreground: marker_fg)
+                v.text(if td.completed { "✓" } else { "○" }, foreground: if td.completed { th.ok.foreground } else if is_sel && focused { th.accent.foreground } else { th.quiet.foreground }, bold: td.completed)
+                v.text_untrusted(td.content, width: .Fill, foreground: if td.completed { th.faint.foreground } else if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel && !td.completed, strike: td.completed, cut: .Right)
+                v.text_untrusted(if td.assignees.is_empty() { "" } else { td.assignees[0].initials() }, width: .fixed(2), foreground: th.quiet.foreground)
+                draw_due_cell(mut v, td.due_on, td.completed, today)
+            }
+            v.on_click(.SelectRow { idx: i })
+            if is_sel { ui.marks.row = v.last_node_index() }
+        }
+    }
+}
+
+priv fn draw_project_cards(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme(); let cols = store.cur_card_table.columns
+    if cols.is_empty() { draw_empty_list(mut v, ui, store, "cards", "No columns on this card table", "Press R to refresh"); return }
+    let csel = clamp_sel(ui.card_col, cols.len())
+    let avail_w = if v.width() > 30u16 { (v.width() - 28u16).to_u64() } else { 60u64 }
+    let vis = std.num.clamp(avail_w / 26, 1, cols.len())
+    let first = if csel >= vis { csel + 1 - vis } else { 0 }
+
+    if ui.inline_mode == .AddCard {
+        draw_inline_input(mut v, "add_card", "Add to ${cols[csel].title}", mut ui.compose_input, "Card title")
+        v.spacer(.fixed(1), .fixed(1))
+    }
+    if cols.len() > vis {
+        v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v =>
+            v.text("${if first > 0 { "‹ " } else { "  " }}Columns ${first + 1}–${first + vis} of ${cols.len()}${if first + vis < cols.len() { " ›" } else { "  " }}", foreground: th.faint.foreground)
+        }
+    }
+    v.row(width: .Fill, height: .Fill, gap: 2) { v =>
+        for ci in first..std.num.min(first + vis, cols.len()) {
+            let col = cols[ci]; let active = ci == csel
+            let cards = visible_column_cards(ui, col); let rsel = clamp_sel(ui.sel(.Cards), cards.len())
+            v.col_keyed("kcol_${col.id}", width: .Fill, height: .Fill) { v =>
+                v.row(width: .Fill, height: .fixed(1), gap: 1, padding: .x(1)) { v =>
+                    v.text("●", foreground: project_dot_color(ui.palette, col.color))
+                    v.text_untrusted(col.title, width: .Fill, foreground: if active { th.title.foreground } else { th.quiet.foreground }, bold: active, cut: .Right)
+                    v.text("${cards.len()}", foreground: if active { th.accent.foreground } else { th.faint.foreground })
+                }
+                v.divider(axis: .Horizontal, foreground: if active && focused { th.border_focus } else { th.border })
+                if cards.is_empty() {
+                    v.spacer(.fixed(1), .fixed(1))
+                    v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text(if ui.filter_query.is_empty() { "No cards" } else { "No matches" }, foreground: th.faint.foreground) }
+                } else {
+                    v.scroll("kcol_s_${col.id}", width: .Fill, height: .Fill, offset_y: if active { ui.list_scroll } else { 0 }, scrollbar: false) { v =>
+                        for ri in 0..cards.len() {
+                            let card = cards[ri]; let is_sel = active && ri == rsel
+                            let (bg, marker, marker_fg) = sel_visual(is_sel, focused, th)
+                            let (due_txt, due_tone) = format_due_calm(card.due_on, card.completed, today)
+                            v.col_keyed("kc_${card.id}", width: .Fill, padding: .x(1), background: bg, hover_background: th.selected) { v =>
+                                v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+                                    v.text(marker, foreground: marker_fg)
+                                    v.text_untrusted(card.title, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel, cut: .Right)
+                                }
+                                if !due_txt.is_empty() || !card.assignees.is_empty() || card.subtasks_count > 0 || card.comments_count > 0 {
+                                    v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+                                        v.text(" ", foreground: th.faint.foreground)
+                                        if !due_txt.is_empty() { v.text_untrusted(due_txt, foreground: due_color(th, due_tone)) }
+                                        if card.subtasks_count > 0 { v.text("${card.subtasks_completed}/${card.subtasks_count}", foreground: th.quiet.foreground) }
+                                        if card.comments_count > 0 { v.text("${card.comments_count}c", foreground: th.faint.foreground) }
+                                        v.spacer(.Fill, .fixed(1))
+                                        if !card.assignees.is_empty() { v.text_untrusted(card.assignees[0].initials(), foreground: th.quiet.foreground) }
+                                    }
+                                }
+                                v.divider(axis: .Horizontal, foreground: th.border)
+                            }
+                            v.on_click(.SelectCard { col: ci, row: ri })
+                            if is_sel { ui.marks.row = v.last_node_index() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_project_messages(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme()
+    if ui.inline_mode == .AddMessage {
+        draw_inline_input(mut v, "add_msg", "New message", mut ui.compose_input, "Subject (or Subject | Body)")
+        v.spacer(.fixed(1), .fixed(1))
+    }
+    let msgs = visible_messages(ui, store)
+    if msgs.is_empty() { draw_empty_list(mut v, ui, store, "messages", "No messages on this board", "Press a to post a message or [ or ] to switch tools"); return }
+    let sel = clamp_sel(ui.sel(.Messages), msgs.len())
+    v.scroll("msg_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..msgs.len() {
+            let m = msgs[i]
+            let sub = if m.comments_count > 0 { "  ${m.creator.name} · ${plural(m.comments_count, "comment")}" } else { "  ${m.creator.name}" }
+            draw_two_line_row(mut v, mut ui, "msg_${m.id}", i, i == sel, focused, "", th.quiet.foreground, m.subject, false, m.created_at, today, sub)
+        }
+    }
+}
+
+priv fn draw_project_campfire(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today) {
+    let vw = v.width().to_u64(); let taken = if rail_shown(ui) { 28u64 } else { 6u64 }
+    let cols = if vw > taken + 20 { vw - taken } else { 20 }
+    let lines = visible_chat_lines(ui, store)
+    v.col(width: .Fill, height: .Fill, padding: .x(1)) { v =>
+        if lines.is_empty() {
+            draw_empty_list(mut v, ui, store, "Campfire", "No messages in Campfire yet", "Press i to send the first message")
+        } else {
+            draw_chat_stream(mut v, mut ui, "chat_scroll", lines, cols, today, true, ui.filter_query.clone(), false)
+        }
+        v.spacer(.fixed(1), .fixed(1))
+        if ui.inline_mode == .Chat { draw_inline_input(mut v, "chat_box", "Message", mut ui.compose_input, "Write to Campfire") }
+        else { v.row(width: .Fill, height: .fixed(1)) { v => v.text("Press i to write in Campfire · / to search", foreground: v.theme().faint.foreground) } }
+    }
+}
+
+priv fn draw_project_schedule(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    draw_schedule_view(mut v, mut ui, store, today, focused)
+}
+
+/// Shared visual Month Calendar Grid + Selected-Day Agenda AND Chronological Agenda view
+/// for both Global `[1]─Calendar` and Per-Project `Schedule`.
+priv fn draw_schedule_view(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    if ui.inline_mode == .AddSchedule {
+        let sel_d = format_iso_date(effective_cal_date(ui, today))
+        draw_inline_input(mut v, "add_sched", "New event (${sel_d})", mut ui.compose_input, "Summary (or Summary | 09:30-10:30)")
+        v.spacer(.fixed(1), .fixed(1))
+    } else if ui.inline_mode == .EditSchedule {
+        draw_inline_input(mut v, "edit_sched", "Edit event", mut ui.compose_input, "Summary | YYYY-MM-DD HH:MM-HH:MM")
+        v.spacer(.fixed(1), .fixed(1))
+    }
+    if in_calendar_grid(ui, store) {
+        draw_calendar_month_grid(mut v, mut ui, store, today, focused)
+    } else {
+        draw_schedule_agenda_list(mut v, mut ui, store, today, focused)
+    }
+}
+
+priv fn draw_calendar_month_grid(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme()
+    let sel_d = effective_cal_date(ui, today)
+    let all = visible_schedule(ui, store, today)
+    let dim = days_in_month(sel_d.year, sel_d.month)
+    let first_w = weekday_sun0(SimpleDate { year: sel_d.year, month: sel_d.month, day: 1 })
+    let month_start_dn = day_number(SimpleDate { year: sel_d.year, month: sel_d.month, day: 1 })
+
+    let marks = Vec.filled(32, 0u8)
+    for ev in all {
+        if entry_date_range(ev.starts_at, ev.ends_at, today.zone) is .Some((sd, ed)) {
+            let sdn = day_number(sd); let edn = day_number(ed)
+            let lo = std.num.max(sdn, month_start_dn)
+            let hi = std.num.min(edn, month_start_dn + dim - 1)
+            let mkind = if ev.kind == "due" { 1u8 } else { 2u8 }
+            let d = lo
+            while d <= hi {
+                let idx = (d - month_start_dn + 1).to_u64()
+                if idx <= 31 && mkind > marks[idx] { marks[idx] = mkind }
+                d += 1
+            }
+        }
+    }
+
+    v.row(width: .Fill, height: .fixed(1), padding: .x(1), gap: 1) { v =>
+        v.text("◀", foreground: th.faint.foreground)
+        v.text("${month_full(sel_d.month)} ${sel_d.year}", foreground: th.title.foreground, bold: true)
+        v.text("▶", foreground: th.faint.foreground)
+        v.spacer(.Fill, .fixed(1))
+        v.text("< > month · t today · v agenda", foreground: th.faint.foreground)
+    }
+    v.row(width: .Fill, height: .fixed(1), padding: .x(1), gap: 1) { v =>
+        for wn in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] {
+            v.text(" ${wn}  ", width: .fixed(5), foreground: th.faint.foreground)
+        }
+    }
+    let total_cells = first_w + dim
+    let weeks = (total_cells + 6) / 7
+    for wk in 0..weeks {
+        v.row(width: .Fill, height: .fixed(1), padding: .x(1), gap: 1) { v =>
+            for wd in 0i64..7i64 {
+                let cell = wk * 7 + wd
+                let day_num = cell - first_w + 1
+                if day_num < 1 || day_num > dim {
+                    v.text("     ", width: .fixed(5), foreground: th.faint.foreground)
+                } else {
+                    let cd = SimpleDate { year: sel_d.year, month: sel_d.month, day: day_num }
+                    let is_sel = cd == sel_d
+                    let is_tod = cd == today.date
+                    let mk = marks[day_num.to_u64()]
+                    let dot = if mk == 2u8 { "•" } else if mk == 1u8 { "◦" } else { " " }
+                    let num_s = if day_num < 10 { " ${day_num}" } else { "${day_num}" }
+                    let bg = if is_sel { if focused { th.selected } else { th.raised } } else { th.base }
+                    let fg = if is_sel { th.title.foreground } else if is_tod { th.accent.foreground } else if mk > 0u8 { th.text.foreground } else { th.quiet.foreground }
+                    let dot_fg = if mk == 2u8 { th.accent.foreground } else if mk == 1u8 { th.warn.foreground } else { th.faint.foreground }
+                    v.row_keyed("cal_d_${day_num}", width: .fixed(5), height: .fixed(1), background: bg, hover_background: th.selected) { v =>
+                        v.text(" ${num_s}", foreground: fg, bold: is_sel || is_tod)
+                        v.text("${dot} ", foreground: dot_fg, bold: mk == 2u8)
+                    }
+                    v.on_click(.SelectDay { year: cd.year, month: cd.month, day: cd.day })
+                }
+            }
+        }
+    }
+
+    v.divider(axis: .Horizontal, foreground: th.border)
+
+    let day_items = visible_day_schedule(ui, store, sel_d, today)
+    let day_lbl = "${weekday_short(weekday_sun0(sel_d))} ${month_short(sel_d.month)} ${sel_d.day}"
+    v.row(width: .Fill, height: .fixed(1), padding: .x(1), gap: 1) { v =>
+        v.text(if sel_d == today.date { "Today · ${day_lbl}" } else { day_lbl }, foreground: th.title.foreground, bold: true)
+        v.spacer(.Fill, .fixed(1))
+        v.text(if day_items.is_empty() { "Open · a to add" } else { plural(day_items.len().to_i64(), "item") }, foreground: th.faint.foreground)
+    }
+
+    if day_items.is_empty() {
+        v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center) { v =>
+            v.text("Nothing scheduled on this day", foreground: th.faint.foreground)
+            v.text("Press a to add an event · h/j/k/l to move days", foreground: th.faint.foreground)
+        }
+        return
+    }
+
+    let sel = clamp_sel(ui.cal_day_sel, day_items.len())
+    v.scroll("cal_day_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..day_items.len() {
+            let ev = day_items[i]; let is_sel = i == sel
+            let (bg, marker, marker_fg) = sel_visual(is_sel, focused, th)
+            let time_s = if ev.kind == "due" { "Due" } else if ev.all_day { "All day" } else if local_date_time(ev.starts_at, today.zone) is .Some((_, t)) && !t.is_empty() { t } else { "Event" }
+            let dot = if ev.kind == "due" { "◦" } else { "•" }
+            let dot_fg = if ev.kind == "due" { th.warn.foreground } else { th.accent.foreground }
+            v.row_keyed("cev_${ev.id}_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: bg, hover_background: th.selected) { v =>
+                v.text(marker, foreground: marker_fg)
+                v.text(dot, foreground: dot_fg)
+                v.text_untrusted(time_s, width: .fixed(8), foreground: th.quiet.foreground)
+                v.text_untrusted(ev.summary, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel, cut: .Right)
+                if ui.scope == .Calendar && !ev.project_name.is_empty() {
+                    v.text_untrusted(fit_str(ev.project_name, 14), foreground: th.faint.foreground)
+                }
+            }
+            v.on_click(.SelectCalRow { idx: i })
+            if is_sel { ui.marks.row = v.last_node_index() }
+        }
+    }
+}
+
+priv fn draw_schedule_agenda_list(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme(); let entries = visible_schedule(ui, store, today)
+    if entries.is_empty() { draw_empty_list(mut v, ui, store, "schedule", "Nothing on the schedule", "Press a to add an event, v for Calendar grid, or R to refresh"); return }
+    let list = if ui.scope == .Calendar { ListKind.Calendar } else { ListKind.Schedule }
+    let sel = clamp_sel(ui.sel(list), entries.len())
+    v.scroll("sched_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        let sec = ""
+        for i in 0..entries.len() {
+            let ev = entries[i]; let up = is_upcoming(ev, today); let hdr = if up { "Upcoming" } else { "Past" }
+            if hdr != sec {
+                if !sec.is_empty() { v.spacer(.fixed(1), .fixed(1)) }
+                v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text(hdr, foreground: th.faint.foreground) }
+                sec = hdr
+            }
+            let is_sel = i == sel; let (bg, marker, marker_fg) = sel_visual(is_sel, focused, th)
+            let dot = if ev.kind == "due" { "◦" } else { "•" }
+            let dot_fg = if ev.kind == "due" { th.warn.foreground } else { th.accent.foreground }
+            v.row_keyed("ev_${ev.id}_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: bg, hover_background: th.selected) { v =>
+                v.text(marker, foreground: marker_fg)
+                v.text(dot, foreground: dot_fg)
+                v.text_untrusted(if up { format_short_timestamp(ev.starts_at, today) } else { format_row_timestamp(ev.starts_at, today) }, width: .fixed(13), foreground: th.quiet.foreground)
+                v.text_untrusted(ev.summary, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel, cut: .Right)
+                if ui.scope == .Calendar && !ev.project_name.is_empty() {
+                    v.text_untrusted(fit_str(ev.project_name, 14), foreground: th.faint.foreground)
+                }
+            }
+            v.on_click(.SelectRow { idx: i })
+            if is_sel { ui.marks.row = v.last_node_index() }
+        }
+    }
+}
+
+priv fn draw_project_checkins(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, focused: bool) {
+    let th = v.theme(); let qs = visible_questions(ui, store)
+    if qs.is_empty() { draw_empty_list(mut v, ui, store, "check-ins", "No Automatic Check-ins", "Recurring questions in this project appear here"); return }
+    let sel = clamp_sel(ui.sel(.Checkins), qs.len())
+    v.scroll("chk_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..qs.len() {
+            let q = qs[i]
+            let sub = "    ${if q.schedule_summary.is_empty() { "Recurring" } else { q.schedule_summary }} · ${plural(q.answers_count, "answer")}"
+            draw_two_line_row(mut v, mut ui, "chk_${q.id}_${i}", i, i == sel, focused, if q.paused { "◦" } else { "●" }, if q.paused { th.faint.foreground } else { th.ok.foreground }, q.title, false, "", Today {}, sub)
+        }
+    }
+}
+
+priv fn draw_project_docs(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme()
+    if !ui.folder_path.is_empty() {
+        let path = "Docs"
+        for f in ui.folder_path { path.push(" › ${f.title}") }
+        v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text_untrusted(path, width: .Fill, foreground: th.accent.foreground, cut: .Left) }
+        v.divider(axis: .Horizontal, foreground: th.border)
+    }
+    let entries = visible_doc_entries(ui, store)
+    if entries.is_empty() {
+        draw_empty_list(mut v, ui, store, "docs & files", "No documents or files here", if ui.folder_path.is_empty() { "Press [ or ] to switch tools or R to refresh" } else { "Press Esc to go back up" }); return
+    }
+    let sel = clamp_sel(ui.sel(.Docs), entries.len())
+    v.scroll("doc_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..entries.len() {
+            let e = entries[i]; let is_sel = i == sel; let is_dir = e.kind == .Folder
+            let (bg, marker, marker_fg) = sel_visual(is_sel, focused, th)
+            let glyph = match e.kind { .Folder => "▫", .Document => "·", .Upload => "◦" }
+            v.row_keyed("doc_${e.id}_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: bg, hover_background: th.selected) { v =>
+                v.text(marker, foreground: marker_fg)
+                v.text(glyph, foreground: if is_dir { th.accent.foreground } else { th.quiet.foreground })
+                v.text_untrusted(if is_dir { "${e.title}/" } else { e.title }, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel, cut: .Right)
+                v.text_untrusted(e.size, width: .fixed(9), align: .End, foreground: th.quiet.foreground)
+                draw_stamp_cell(mut v, e.updated_at, today)
+            }
+            v.on_click(.SelectRow { idx: i })
+            if is_sel { ui.marks.row = v.last_node_index() }
+        }
+    }
+}
+
+priv fn draw_project_hill(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, focused: bool) {
+    let th = v.theme(); let dots = visible_hill_dots(ui, store)
+    if dots.is_empty() { draw_empty_list(mut v, ui, store, "hill chart tracks", "Nothing tracked on the Hill Chart", "Track a to-do list on the Hill Chart in Basecamp"); return }
+    let sel = clamp_sel(ui.sel(.HillDots), dots.len())
+    v.col(width: .Fill, height: .Fill, gap: 1, padding: .x(1)) { v =>
+        v.canvas("hill_canvas", width: .Fill, height: .fixed(11))
+        v.row(width: .Fill, height: .fixed(1)) { v =>
+            v.text("Figuring things out", foreground: th.faint.foreground); v.spacer(.Fill, .fixed(1)); v.text("Making it happen", foreground: th.faint.foreground)
+        }
+        v.divider(axis: .Horizontal, foreground: th.border)
+        for i in 0..dots.len() {
+            let d = dots[i]; let is_sel = i == sel; let (bg, marker, marker_fg) = sel_visual(is_sel, focused, th)
+            v.row_keyed("hd_${d.id}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 2, background: bg, hover_background: th.selected) { v =>
+                v.text(marker, foreground: marker_fg)
+                v.text("●", foreground: project_dot_color(ui.palette, d.color))
+                v.text_untrusted(d.label, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel, cut: .Right)
+                v.text(if d.position < 50 { "Uphill" } else { "Downhill" }, foreground: if d.position >= 50 { th.ok.foreground } else { th.quiet.foreground })
+                v.text("${d.position}%", width: .fixed(4), foreground: th.title.foreground, align: .End)
+            }
+            v.on_click(.SelectRow { idx: i })
+        }
+    }
+}
+
+pub fn paint_hill_canvas(area: ui.tokens.Area, mut g: terminal.Grid, pal: Palette, hill_sel: u64, store: WorkspaceStore) {
+    let aw = area.w.to_u64(); let ah = area.h.to_u64(); let ax = area.x.to_u64(); let ay = area.y.to_u64()
+    let dots = store.cur_hill_chart.dots
+    if aw < 20 || ah < 5 || dots.is_empty() { return }
+    let pw = aw * 2; let ph = ah * 4; let bits = Vec.filled(aw * ah, 0u8)
+    let curve_st = terminal.style_fg(term_rgb(pal.accent)); let mid_st = terminal.style_fg(term_rgb(rgb_blend(pal.fg, pal.bg, 65u8)))
+    for x in 2u64..(pw - 2) {
+        let t = (x - 2).to_f64() / (pw - 5).to_f64(); let u = 1.0 - t; let h = 16.0 * t * t * u * u
+        let py = (ph - 3) - (h * (ph - 6).to_f64()).to_u64()
+        let dx = x % 2; let dy = py % 4
+        let bit: u8 = if dx == 0 { if dy < 3 { 1u8 << dy.to_u8() } else { 0x40u8 } } else { if dy < 3 { 8u8 << dy.to_u8() } else { 0x80u8 } }
+        let idx = (py / 4) * aw + (x / 2)
+        if idx < bits.len() { bits[idx] = bits[idx] | bit }
+    }
+    if std.text.Char.check(0x2506u32) is .Some(mc) { for r in 0..ah { terminal.put_char(mut g, ax + aw / 2, ay + r, mc, mid_st) } }
+    for r in 0..ah {
+        for c in 0..aw {
+            let b = bits[r * aw + c]
+            if b != 0 && std.text.Char.check(0x2800u32 | b.to_u32()) is .Some(ch) { terminal.put_char(mut g, ax + c, ay + r, ch, curve_st) }
+        }
+    }
+    let sel = clamp_sel(hill_sel, dots.len())
+    for di in 0..dots.len() {
+        let d = dots[di]; let pos = std.num.clamp(d.position, 0i64, 100i64).to_f64() / 100.0; let u = 1.0 - pos
+        let cx = ax + 1 + (pos * (aw - 3).to_f64()).to_u64()
+        let cy = ay + (ah - 1) - (16.0 * pos * pos * u * u * (ah - 2).to_f64()).to_u64()
+        if std.text.Char.check(if di == sel { 0x25C9u32 } else { 0x25CFu32 }) is .Some(ch) {
+            terminal.put_char(mut g, cx, cy, ch, terminal.style_fg(term_rgb(basecamp_color(pal, d.color))))
+        }
+    }
+}
+
+// ==================== RIGHT PANEL: [4]-DETAILS ====================
+
+priv fn search_hl_style(th: tui.Theme, active: bool) -> tui.Style {
+    tui.Style { foreground: th.base, background: if active { th.warn.foreground } else { th.accent.foreground }, bold: true }
+}
+
+/// Emit `text` as spans, highlighting case-insensitive occurrences of `needle` while preserving OSC-8 links.
+priv fn emit_text_highlighted(mut v: tui.View<UiMsg>, text: str, href: str, base_st: tui.Style, needle: str, hl_st: tui.Style) {
+    let q = needle.trim()
+    if q.is_empty() || text.is_empty() { v.link_span(text, href, base_st); return }
+    let hay = std.text.ascii_lower_str(text); let pat = std.text.ascii_lower_str(q); let nlen = pat.len()
+    let pos = 0u64
+    while pos < text.len() {
+        if (try hay.find_from(pat, pos)) is .Ok(at) {
+            if at > pos { v.link_span("${text[pos..at]}", href, base_st) }
+            let end = at + nlen
+            v.link_span("${text[at..end]}", href, hl_st)
+            pos = end
+        } else {
+            v.link_span("${text[pos..text.len()]}", href, base_st)
+            break
+        }
+    }
+}
+
+priv fn draw_detail_search_bar(mut v: tui.View<UiMsg>, mut ui: UiState) {
+    let th = v.theme()
+    if ui.inline_mode == .DetailSearch {
+        v.spacer(.fixed(1), .fixed(1))
+        let count_lbl = if ui.detail_search_query.trim().is_empty() { "" }
+            else if ui.detail_match_count > 0 { "${clamp_sel(ui.detail_match_idx, ui.detail_match_count) + 1}/${ui.detail_match_count}" }
+            else { "0" }
+        v.row(width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.text("Find:", foreground: th.accent.foreground, bold: true)
+            tui.text_input_themed(mut v, "detail_search_box", mut ui.detail_search_input, "Search inside item…", .{ width: .Fill, background: th.raised, placeholder_color: th.faint.foreground })
+            if !count_lbl.is_empty() { v.text(count_lbl, foreground: if ui.detail_match_count > 0 { th.accent.foreground } else { th.danger.foreground }, bold: true) }
+        }
+    } else if !ui.detail_search_query.is_empty() {
+        v.spacer(.fixed(1), .fixed(1))
+        v.row(width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+            v.text_untrusted("Find: \"${ui.detail_search_query}\"", width: .Fill, foreground: th.accent.foreground, bold: true, cut: .Right)
+            if ui.detail_match_count > 0 {
+                v.text("${clamp_sel(ui.detail_match_idx, ui.detail_match_count) + 1}/${ui.detail_match_count} · n/N · Esc", foreground: th.quiet.foreground)
+            } else {
+                v.text("No matches · Esc", foreground: th.danger.foreground)
+            }
+        }
+    }
+}
+
+priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, item_opt: Option<SelectedItem>, full_width: bool, show_rail: bool) {
+    let th = v.theme(); let focused = ui.focus == .Detail
+    let pct = if focused { 48u8 } else { 36u8 }
+    let pane_w = if full_width { tui.Sizing.Fill } else { tui.Sizing.Percent { percent: pct } }
+    let vw_u = v.width().to_u64(); let rail_c = if show_rail { 22u64 } else { 0u64 }
+    let pane_cols = if full_width { if vw_u > rail_c { vw_u - rail_c } else { 40 } } else { (vw_u * pct.to_u64()) / 100 }
+    let prose_cols = std.num.clamp(if pane_cols > 6 { pane_cols - 6 } else { 24 }, 24, 72)
+    let footer = ""
+    let dquery = ui.detail_search_query.clone()
+    ui.detail_match_count = 0
+
+    v.col_keyed("panel_detail", width: pane_w, height: .Fill, border: .Rounded, border_color: if focused { th.border_focus } else { th.border }, background: th.base, padding: .xy(2, 1)) { v =>
+        let .Some(item) = item_opt else { draw_empty_state(mut v, "Nothing selected", "Select an item in [3] to read its details"); return }
+        if full_width && ui.screen_mode != .Full {
+            v.row(width: .Fill, height: .fixed(1)) { v => v.text("← Esc to return", foreground: th.faint.foreground) }
+            v.spacer(.fixed(1), .fixed(1))
+        }
+        v.text_untrusted(item.title, width: .Fill, foreground: th.title.foreground, bold: true, wrap: true)
+        if !item.meta.is_empty() { v.text_untrusted(item.meta, width: .Fill, foreground: th.quiet.foreground, wrap: true) }
+        v.spacer(.fixed(1), .fixed(1)); v.divider(axis: .Horizontal, foreground: th.border); v.spacer(.fixed(1), .fixed(1))
+
+        if item.is_ping {
+            let lines = store.ping_lines.get_cloned(item.recording_id) ?? []
+            if lines.is_empty() {
+                v.col(width: .Fill, height: .Fill) { v => v.text(if store.authenticated { "Loading conversation…" } else { "No messages yet." }, foreground: th.faint.foreground) }
+            } else {
+                draw_chat_stream(mut v, mut ui, "detail_scroll", lines, prose_cols, today, false, dquery.clone(), true)
+            }
+            draw_detail_search_bar(mut v, mut ui)
+            v.spacer(.fixed(1), .fixed(1))
+            if ui.inline_mode == .PingChat { draw_inline_input(mut v, "ping_box", "Ping", mut ui.compose_input, "Write a message") }
+            else { v.text("Press i to reply · / to search", foreground: th.faint.foreground) }
+            footer = "${lines.len()} messages"; return
+        }
+
+        if item.is_checkin {
+            let answers = store.question_answers.get_cloned(item.recording_id) ?? []
+            v.scroll("detail_scroll", width: .Fill, height: .Fill, offset_y: ui.detail_scroll, scrollbar: false) { v =>
+                if answers.is_empty() { v.text(if store.authenticated { "Loading answers…" } else { "No answers yet." }, foreground: th.faint.foreground) }
+                else {
+                    let prev_day = ""
+                    for ans in answers {
+                        if !ans.group_on.is_empty() && ans.group_on != prev_day {
+                            if !prev_day.is_empty() { v.spacer(.fixed(1), .fixed(1)) }
+                            v.text_untrusted(ans.group_on, foreground: th.accent.foreground, bold: true); prev_day = ans.group_on.clone()
+                        }
+                        v.spacer(.fixed(1), .fixed(1))
+                        let matched = contains_phrase_ci(ans.creator.name, dquery)
+                        let is_act = if matched { let idx = ui.detail_match_count; ui.detail_match_count += 1; idx == ui.detail_match_idx } else { false }
+                        let hl_st = search_hl_style(th, is_act)
+                        v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+                            v.rich { v => emit_text_highlighted(mut v, ans.creator.name, "", tui.Style { foreground: th.title.foreground, bold: true }, dquery, hl_st) }
+                            v.text_untrusted(format_short_timestamp(ans.created_at, today), foreground: th.faint.foreground)
+                        }
+                        if is_act { ui.marks.detail_match = v.last_node_index() }
+                        draw_rich_lines_marked(mut v, mut ui, render_rich_html(ans.content, prose_cols), dquery, true)
+                    }
+                }
+            }
+            ui.marks.detail = v.last_node_index()
+            draw_detail_search_bar(mut v, mut ui)
+            v.spacer(.fixed(1), .fixed(1))
+            if ui.inline_mode == .CheckinReply { draw_inline_input(mut v, "chk_box", "Answer", mut ui.compose_input, "Write your check-in answer") }
+            else { v.text("Press r to answer · / to search", foreground: th.faint.foreground) }
+            footer = plural(answers.len().to_i64(), "answer"); return
+        }
+
+        let known = store.details.get_cloned(item.recording_id); let fetched = known.is_some(); let entry = known ?? ItemDetail {}
+        let failed = !entry.error.is_empty() && !entry.stale
+        let body: Option<(str, Vec<BcSubtask>)> = if item.body_at == .Here { .Some((item.body_html.clone(), item.steps.clone())) } else { entry.body.clone() }
+        let comments = entry.comments.clone() ?? []; let boosts = entry.boosts.clone() ?? []
+
+        v.scroll("detail_scroll", width: .Fill, height: .Fill, offset_y: ui.detail_scroll, scrollbar: false) { v =>
+            v.col(width: .Fill, max_width: 72u16) { v =>
+                if item.is_folder { v.text("Press Enter to open this folder.", foreground: th.faint.foreground) }
+                else if body is .Some((html, steps)) {
+                    if html.is_empty() { v.text("No description.", foreground: th.faint.foreground, italic: true) }
+                    else { draw_rich_lines_marked(mut v, mut ui, render_rich_html(html, prose_cols), dquery, true) }
+                    if !steps.is_empty() {
+                        v.spacer(.fixed(1), .fixed(1)); v.text("Steps", foreground: th.title.foreground, bold: true)
+                        for st in steps {
+                            let matched = contains_phrase_ci(st.title, dquery)
+                            let is_act = if matched { let idx = ui.detail_match_count; ui.detail_match_count += 1; idx == ui.detail_match_idx } else { false }
+                            let hl_st = search_hl_style(th, is_act)
+                            let base_st = tui.Style { foreground: if st.completed { th.faint.foreground } else { th.text.foreground }, strike: st.completed }
+                            v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+                                v.text(if st.completed { "✓" } else { "○" }, foreground: if st.completed { th.ok.foreground } else { th.quiet.foreground })
+                                v.rich(.{ width: .Fill }) { v => emit_text_highlighted(mut v, st.title, "", base_st, dquery, hl_st) }
+                            }
+                            if is_act { ui.marks.detail_match = v.last_node_index() }
+                        }
+                    }
+                } else if !failed { v.text(if store.authenticated { "Loading…" } else { "Sign in to load the description." }, foreground: th.faint.foreground) }
+
+                if !boosts.is_empty() {
+                    v.spacer(.fixed(1), .fixed(1))
+                    v.text_untrusted("Boosts: ${std.text.join([ b.content.clone() for b in boosts ], "  ")}", width: .Fill, foreground: th.quiet.foreground, wrap: true)
+                }
+                if !comments.is_empty() {
+                    v.spacer(.fixed(1), .fixed(1)); v.divider(axis: .Horizontal, foreground: th.border); v.spacer(.fixed(1), .fixed(1))
+                    v.text("Comments (${comments.len()})", foreground: th.title.foreground, bold: true)
+                    for c in comments {
+                        v.spacer(.fixed(1), .fixed(1))
+                        let matched = contains_phrase_ci(c.creator.name, dquery)
+                        let is_act = if matched { let idx = ui.detail_match_count; ui.detail_match_count += 1; idx == ui.detail_match_idx } else { false }
+                        let hl_st = search_hl_style(th, is_act)
+                        v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+                            v.rich { v => emit_text_highlighted(mut v, c.creator.name, "", tui.Style { foreground: th.title.foreground, bold: true }, dquery, hl_st) }
+                            v.text_untrusted(format_short_timestamp(c.created_at, today), foreground: th.faint.foreground)
+                        }
+                        if is_act { ui.marks.detail_match = v.last_node_index() }
+                        draw_rich_lines_marked(mut v, mut ui, render_rich_html(c.content, prose_cols), dquery, true)
+                    }
+                } else if !fetched && body.is_some() && item.comments_count != 0 && item.recording_id > 0 && store.authenticated && !item.is_person {
+                    v.spacer(.fixed(1), .fixed(1)); v.text("Loading comments…", foreground: th.faint.foreground)
+                }
+                if failed {
+                    v.spacer(.fixed(1), .fixed(1))
+                    v.text_untrusted("${entry.error}. Press R to try again.", width: .Fill, foreground: th.danger.foreground, wrap: true)
+                }
+                if !item.app_url.is_empty() {
+                    v.spacer(.fixed(1), .fixed(1))
+                    v.rich { v => v.link_span("Open in Basecamp ↗", item.app_url, .{ foreground: th.link.foreground, underline: true }) }
+                }
+            }
+        }
+        ui.marks.detail = v.last_node_index()
+        draw_detail_search_bar(mut v, mut ui)
+        if ui.inline_mode == .Comment {
+            v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "comment_box", "Comment", mut ui.compose_input, "Write a comment")
+        } else if ui.inline_mode == .BoostPick {
+            v.spacer(.fixed(1), .fixed(1))
+            v.row(width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+                v.text("Boost:", foreground: th.accent.foreground, bold: true)
+                for ch in boost_choices() { v.rich { v => v.span(ch.0, .{ foreground: th.accent.foreground, bold: true }); v.span(ch.1, .{}) } }
+                v.spacer(.Fill, .fixed(1)); v.text("Esc", foreground: th.faint.foreground)
+            }
+        }
+        let sc = if ui.detail_max == 0 { "All" } else if ui.detail_scroll == 0 { "Top" } else if ui.detail_scroll >= ui.detail_max { "Bot" } else { "${(ui.detail_scroll.to_u64() * 100) / ui.detail_max.to_u64()}%" }
+        let mtag = if dquery.trim().is_empty() { "" } else if ui.detail_match_count > 0 { "${clamp_sel(ui.detail_match_idx, ui.detail_match_count) + 1}/${ui.detail_match_count} · " } else { "0 matches · " }
+        footer = if !comments.is_empty() { "${mtag}${plural(comments.len().to_i64(), "comment")} · ${sc}" } else { "${mtag}${sc}" }
+    }
+    v.on_click(.Focus { pane: .Detail })
+    if v.last_node_index() is .Some(node) {
+        ui.panels.push(PanelChrome { node, focused, number: "4", title: "Details", footer, scroll_pos: ui.detail_scroll.to_u64(), scroll_total: if ui.detail_max > 0 { ui.detail_max.to_u64() + 18 } else { 0 } })
+    }
+}
+
+priv fn draw_rich_lines_marked(mut v: tui.View<UiMsg>, mut ui: UiState, lines: Vec<RichLine>, query: str, track_matches: bool) {
+    let th = v.theme(); let q = query.trim(); let searching = !q.is_empty()
+    for line in lines {
+        if line.is_hr { v.divider(axis: .Horizontal, foreground: th.border); continue }
+        if line.spans.is_empty() { v.spacer(.fixed(1), .fixed(1)); continue }
+        let matched = searching && contains_phrase_ci(line.plain(), q)
+        let is_act = if matched && track_matches {
+            let idx = ui.detail_match_count; ui.detail_match_count += 1; idx == ui.detail_match_idx
+        } else { false }
+        let hl_st = search_hl_style(th, is_act)
+        v.rich(.{ width: .Fill, wrap: true }) { v =>
+            if line.is_quote { v.span("▎ ", .{ foreground: th.accent.foreground }) }
+            if line.indent > 0 { v.span(std.text.repeat(" ", std.num.min(line.indent, 8)), .{}) }
+            for sp in line.spans {
+                let st = match sp.style {
+                    .Bold | .Heading => tui.Style { foreground: th.title.foreground, bold: true }
+                    .Italic => tui.Style { foreground: th.text.foreground, italic: true }
+                    .Code => tui.Style { foreground: th.accent.foreground, background: th.raised }
+                    .Link => tui.Style { foreground: th.link.foreground, underline: true }
+                    .Mention => tui.Style { foreground: th.accent.foreground, bold: true }
+                    .Quote => tui.Style { foreground: th.quiet.foreground, italic: true }
+                    .Attachment => tui.Style { foreground: th.link.foreground }
+                    .Highlight => tui.Style { foreground: th.warn.foreground, bold: true }
+                    .Muted => tui.Style { foreground: th.quiet.foreground }
+                    .Normal => tui.Style { foreground: th.text.foreground }
+                }
+                if matched { emit_text_highlighted(mut v, sp.text, sp.href, st, q, hl_st) }
+                else { v.link_span(sp.text, sp.href, st) }
+            }
+        }
+        if is_act { ui.marks.detail_match = v.last_node_index() }
+    }
+}
+
+// ==================== BOTTOM BAR, INPUTS & OVERLAYS ====================
+
+priv fn status_right_text(ui: UiState, store: WorkspaceStore, now_ms: i64) -> (str, ui.tokens.PackedColor) {
+    let th = ui.palette.tui_theme; let key = sync_key(ui, store)
+    let ember_fg = pack_rgb(ui.palette.orange)
+    if ui.pending_writes > 0 { return ("${campfire_sync_glyph(ui.spinner_tick)} Saving (${ui.pending_writes})", ember_fg) }
+    if ui.syncing { return ("${campfire_sync_glyph(ui.spinner_tick)} Syncing", ember_fg) }
+    if !(store.sync_errors.get_cloned(key) ?? "").is_empty() { return ("Sync error · R", th.danger.foreground) }
+    let synced_ms = if key < 0 { (store.folders.get_cloned(-key) ?? FolderContents {}).synced_ms } else if key > 0 { store.project_synced_ms(key) } else { store.last_sync_ms }
+    let age = format_sync_age(synced_ms, now_ms)
+    let zoom = match ui.screen_mode { .Normal => "", .Half => "Half · ", .Full => "Full · " }
+    let ro = if ui.read_only { "RO · " } else { "" }
+    ("${zoom}${ro}lazycamp · ${if !age.is_empty() { age } else { ui.palette.name }}", th.faint.foreground)
+}
+
+priv fn draw_bottom_bar(mut v: tui.View<UiMsg>, ui: UiState, store: WorkspaceStore, now_ms: i64) {
+    let th = v.theme(); let (status_txt, status_fg) = status_right_text(ui, store, now_ms)
+    if ui.active_toast(now_ms) is .Some((kind, msg)) {
+        let (glyph, fg) = match kind { .Ok => ("✓", th.ok.foreground), .Danger => ("✗", th.danger.foreground), .Warn => ("!", th.warn.foreground), .Info => ("·", th.accent.foreground) }
+        v.row_keyed("status_bar", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: th.sunken) { v =>
+            v.text(glyph, foreground: fg, bold: true); v.text_untrusted(msg, width: .Fill, foreground: th.title.foreground, cut: .Right); v.text_untrusted(status_txt, foreground: status_fg)
+        }
+        return
+    }
+    let hints = key_hints(ui, store); let total_cols = v.width().to_u64()
+    let right_w = text_width(status_txt) + 4; let budget = if total_cols > right_w { total_cols - right_w } else { 20 }
+    let n = hints.len(); let tail_n = std.num.min(n, 2); let always = hints.slice(n - tail_n, n); hints.truncate(n - tail_n)
+    while hints_width(hints) + hints_width(always) > budget && !hints.is_empty() { hints.truncate(hints.len() - 1) }
+    hints.append_move(move always)
+    let key_st: tui.Style = .{ foreground: th.accent.foreground, bold: true }; let lbl_st: tui.Style = .{ foreground: th.quiet.foreground }
+    v.row_keyed("status_bar", width: .Fill, height: .fixed(1), padding: .x(1), gap: 2, background: th.sunken) { v =>
+        for h in hints { v.rich { v => v.span(h.0, key_st); v.span(" ${h.1}", lbl_st) } }
+        v.spacer(.Fill, .fixed(1))
+        if total_cols >= 68 { v.text_untrusted(status_txt, foreground: status_fg) }
+    }
+}
+
+priv fn hints_width(hints: Vec<(str, str)>) -> u64 {
+    let t = 0u64; for h in hints { t += text_width(h.0) + text_width(h.1) + 3 }; t
+}
+
+priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
+    if ui.overlay == .Campfire { return [("Any key", "return to cockpit")] }
+    if ui.overlay == .Help { return [("Type", "filter"), ("↑/↓", "scroll"), ("Esc", "close")] }
+    if ui.overlay == .Palette || ui.overlay == .Links { return [("↑/↓", "select"), ("Enter", "open"), ("Esc", "close")] }
+    if ui.inline_mode == .BoostPick { return [("1-8", "pick boost"), ("Esc", "cancel")] }
+    if ui.inline_mode != .None { return [("Enter", "confirm"), ("Esc", "cancel")] }
+    let hints: Vec<(str, str)> = match ui.focus {
+        .Workspace => [("j/k", "switch"), ("Enter", "open"), ("/", "search"), ("1-4", "panel"), ("+", "zoom")]
+        .Projects => [("j/k", "project"), ("Enter", "open"), ("/", "filter"), ("1-4", "panel"), ("+", "zoom")]
+        .Detail => {
+            let h: Vec<(str, str)> = [("j/k", "scroll"), ("/", "search")]
+            if !ui.detail_search_query.is_empty() { h.push(("n/N", "match")) }
+            h.append_move([("c", "comment"), ("b", "boost"), ("o", "Basecamp"), ("O", "links"), ("+", "zoom"), ("Esc", "back")]); h
+        }
+        .Main => match ui.scope {
+            .Assignments => {
+                let h: Vec<(str, str)> = [("j/k", "move"), ("Space", "complete")]
+                if ui.last_completed > 0 { h.push(("u", "undo")) }
+                h.append_move([("[ ]", "tab"), ("/", "filter"), ("c", "comment"), ("+", "zoom")]); h
+            }
+            .Notifications => [("j/k", "move"), ("e", "read"), ("[ ]", "tab"), ("/", "filter"), ("o", "browser"), ("+", "zoom")]
+            .Calendar => if ui.cal_tab % 2 == 0 {
+                [("h/j/k/l", "day/wk"), ("< >", "month"), ("t", "today"), ("a", "add"), ("e/D", "edit/del"), ("[ ]", "agenda")]
+            } else {
+                [("j/k", "move"), ("a", "add"), ("e/D", "edit/del"), ("[ ]", "calendar"), ("/", "filter")]
+            }
+            .Pings => [("j/k", "move"), ("i", "reply"), ("l", "thread"), ("/", "filter")]
+            .Activity | .People => [("j/k", "move"), ("l", "details"), ("/", "filter"), ("+", "zoom")]
+            .Project => match active_project_tool(ui, store) {
+                .Todos => {
+                    let h: Vec<(str, str)> = [("j/k", "move"), ("Space", "complete")]
+                    if ui.last_completed > 0 { h.push(("u", "undo")) }
+                    h.append_move([("a", "add"), ("[ ]", "tool"), ("/", "filter"), ("+", "zoom")]); h
+                }
+                .CardTable => [("h/l", "col"), ("j/k", "card"), ("H/L", "move"), ("a", "add"), ("/", "filter"), ("Enter", "detail"), ("[ ]", "tool")]
+                .Campfire => [("i", "message"), ("j/k", "scroll"), ("/", "search"), ("[ ]", "tool"), ("+", "zoom")]
+                .HillChart => [("j/k", "dot"), ("H/L", "nudge ±5%"), ("/", "filter"), ("[ ]", "tool")]
+                .Checkins => [("j/k", "question"), ("r", "answer"), ("/", "filter"), ("[ ]", "tool")]
+                .Messages => [("j/k", "move"), ("a", "new"), ("c", "comment"), ("/", "filter"), ("[ ]", "tool")]
+                .Docs => {
+                    let h: Vec<(str, str)> = [("j/k", "move"), ("Enter", "open")]
+                    if !ui.folder_path.is_empty() { h.push(("Esc", "up")) }
+                    h.append_move([("[ ]", "tool"), ("/", "filter")]); h
+                }
+                .Schedule => if ui.cal_tab % 2 == 0 {
+                    [("h/j/k/l", "day/wk"), ("< >", "month"), ("t", "today"), ("v", "agenda"), ("a", "add"), ("e/D", "edit/del"), ("[ ]", "tool")]
+                } else {
+                    [("j/k", "move"), ("v", "calendar"), ("a", "add"), ("e/D", "edit/del"), ("/", "filter"), ("[ ]", "tool")]
+                }
+            }
+        }
+    }
+    hints.push(("Ctrl+K", "jump")); hints.push(("?", "keys")); hints
+}
+
+priv fn draw_inline_input(mut v: tui.View<UiMsg>, key: str, label: str, mut state: tui.TextInputState, placeholder: str) {
+    let th = v.theme()
+    v.row(width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
+        v.text("${label}:", foreground: th.accent.foreground, bold: true)
+        tui.text_input_themed(mut v, key, mut state, placeholder, .{ width: .Fill, background: th.raised, placeholder_color: th.faint.foreground })
+    }
+}
+
+priv fn draw_empty_state(mut v: tui.View<UiMsg>, title: str, hint: str) {
+    let th = v.theme()
+    v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center, gap: 1) { v =>
+        v.text_untrusted(title, foreground: th.text.foreground, bold: true)
+        if !hint.is_empty() { v.text_untrusted(hint, width: .Percent { percent: 90 }, align: .Center, foreground: th.faint.foreground, wrap: true) }
+    }
+}
+
+priv fn draw_empty_campfire_state(mut v: tui.View<UiMsg>, title: str, hint: str, pal: Palette) {
+    let th = v.theme()
+    v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center, gap: 1) { v =>
+        if v.height() >= 18 && v.width() >= 76 { draw_empty_campfire(mut v, pal) }
+        v.text_untrusted(title, foreground: th.text.foreground, bold: true)
+        if !hint.is_empty() { v.text_untrusted(hint, width: .Percent { percent: 90 }, align: .Center, foreground: th.faint.foreground, wrap: true) }
+    }
+}
+
+priv fn draw_campfire_overlay(mut v: tui.View<UiMsg>) {
+    let th = v.theme()
+    let mw = std.num.clamp(if v.width() > 6u16 { v.width() - 6u16 } else { 40u16 }, 40u16, 66u16)
+    let mh = std.num.clamp(if v.height() > 6u16 { v.height() - 6u16 } else { 14u16 }, 14u16, 22u16)
+    let ch = if mh > 4u16 { mh - 4u16 } else { 10u16 }
+    tui.kit.modal(mut v, "campfire_modal", "", .{ width: .Fixed(mw), height: .Hug, anchor: .Center, padding: .xy(2, 1) }) { v =>
+        v.canvas("campfire_canvas", .{ width: .Fill, height: .fixed(ch), tag: 1u32 })
+        v.row(width: .Fill, height: .fixed(1)) { v =>
+            v.text("lazycamp · forged in Blood 0.0.28", foreground: th.faint.foreground)
+            v.spacer(.Fill, .fixed(1))
+            v.text("Press any key to return", foreground: th.accent.foreground)
+        }
+    }
+}
+
+priv fn draw_onboarding(mut v: tui.View<UiMsg>, store: WorkspaceStore) {
+    let th = v.theme()
+    v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center, gap: 1, border: .Rounded, border_color: th.border_focus) { v =>
+        v.text("Connect your Basecamp account", foreground: th.title.foreground, bold: true)
+        v.text("lazycamp reuses your basecamp CLI session automatically, or accepts a saved token.", foreground: th.quiet.foreground)
+        v.spacer(.fixed(1), .fixed(1))
+        v.text("basecamp auth login", foreground: th.accent.foreground, bold: true)
+        v.text("or: lazycamp auth token <access_token> [account_id]", foreground: th.quiet.foreground)
+        v.text("verify setup: lazycamp doctor --check-api", foreground: th.faint.foreground)
+        if !store.last_error.is_empty() { v.spacer(.fixed(1), .fixed(1)); v.text_untrusted(store.last_error, foreground: th.danger.foreground) }
+    }
+}
+
+priv fn draw_palette_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore) {
+    let th = v.theme(); let cmds = build_palette_commands(store); let matches: Vec<u64> = []
+    tui.filter_commands(cmds, ui.palette_input.text(), mut matches)
+    let sel = clamp_sel(ui.palette_sel, matches.len())
+    let list_rows = std.num.clamp(matches.len(), 1, std.num.clamp(v.height().to_u64(), 13, 26) - 12)
+    tui.kit.modal(mut v, "palette", "Jump to…", .{ width: .Fixed(58), height: .Hug, anchor: .TopCenter, offset_y: 3, padding: .xy(2, 1) }) { v =>
+        tui.text_input_themed(mut v, "pal_in", mut ui.palette_input, "Type a project or view…", .{ width: .Fill, background: th.raised, placeholder_color: th.faint.foreground })
+        v.divider(axis: .Horizontal, foreground: th.border)
+        if matches.is_empty() { v.text("No matching destinations", foreground: th.faint.foreground); return }
+        v.scroll("pal_list", width: .Fill, height: .fixed(list_rows.to_u16()), offset_y: ui.palette_scroll, scrollbar: false) { v =>
+            for i in 0..matches.len() {
+                let c = cmds[matches[i]]; let is_sel = i == sel
+                v.row_keyed("pc_${c.id}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: if is_sel { th.selected } else { th.overlay }, hover_background: th.selected) { v =>
+                    v.text(if is_sel { "▸" } else { " " }, foreground: th.accent.foreground)
+                    v.text_untrusted(c.title, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel, cut: .Right)
+                    v.text_untrusted(c.hint, foreground: th.faint.foreground)
+                    if !c.shortcut.is_empty() { v.text(c.shortcut, foreground: th.accent.foreground) }
+                }
+                v.on_click(.PalettePick { cmd_id: c.id })
+                if is_sel { ui.marks.palette_row = v.last_node_index() }
+            }
+        }
+    }
+}
+
+priv fn draw_help_overlay(mut v: tui.View<UiMsg>, mut ui: UiState) {
+    let th = v.theme(); let q = ui.help_input.text(); let shown: Vec<HelpEntry> = []
+    for e in help_entries(ui) { if matches_filter(q, "${e.key} ${e.label} ${e.section}") { shown.push(e.clone()) } }
+    let sel = clamp_sel(ui.help_sel, shown.len())
+    let max_rows = if v.height() > 10u16 { std.num.min((v.height() - 9u16).to_u64(), 26) } else { 8 }
+    tui.kit.modal(mut v, "help", "Keyboard Reference", .{ width: .Fixed(68), height: .Hug, anchor: .Center, padding: .xy(2, 1) }) { v =>
+        tui.text_input_themed(mut v, "help_in", mut ui.help_input, "Type to filter keybindings…", .{ width: .Fill, background: th.raised, placeholder_color: th.faint.foreground })
+        v.divider(axis: .Horizontal, foreground: th.border)
+        if shown.is_empty() { v.text("No matching keybindings", foreground: th.faint.foreground); return }
+        v.scroll("help_list", width: .Fill, height: .fixed(std.num.clamp(shown.len(), 1, max_rows).to_u16()), offset_y: ui.help_scroll, scrollbar: false) { v =>
+            for i in 0..shown.len() {
+                let r = shown[i]; let is_sel = i == sel
+                v.row_keyed("hk_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 2, background: if is_sel { th.selected } else { th.overlay }) { v =>
+                    v.text(r.key, width: .fixed(13), foreground: th.accent.foreground, bold: true)
+                    v.text_untrusted(r.label, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.text.foreground }, cut: .Right)
+                }
+                if is_sel { ui.marks.help_row = v.last_node_index() }
+            }
+        }
+    }
+}
+
+priv fn draw_links_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today) {
+    let th = v.theme(); let links = item_external_links(ui, store, today); let sel = clamp_sel(ui.links_sel, links.len())
+    let max_rows = if v.height() > 10u16 { std.num.min((v.height() - 9u16).to_u64(), 16) } else { 6 }
+    tui.kit.modal(mut v, "links", "External Links", .{ width: .Fixed(68), height: .Hug, anchor: .Center, padding: .xy(2, 1) }) { v =>
+        if links.is_empty() { v.text("No external links in this item", foreground: th.faint.foreground); return }
+        v.scroll("links_list", width: .Fill, height: .fixed(std.num.clamp(links.len(), 1, max_rows).to_u16()), offset_y: ui.links_scroll, scrollbar: false) { v =>
+            for i in 0..links.len() {
+                let lnk = links[i]; let is_sel = i == sel
+                v.row_keyed("lk_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: if is_sel { th.selected } else { th.overlay }, hover_background: th.selected) { v =>
+                    v.text(if is_sel { "▸" } else { " " }, foreground: th.accent.foreground)
+                    v.text_untrusted(lnk.0, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.link.foreground }, bold: is_sel, cut: .Right)
+                    v.text_untrusted(lnk.1, width: .fixed(28), align: .End, foreground: th.faint.foreground, cut: .Right)
+                }
+                v.on_click(.OpenLink { idx: i })
+                if is_sel { ui.marks.link_row = v.last_node_index() }
+            }
+        }
+    }
+}

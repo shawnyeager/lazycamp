@@ -1,0 +1,14 @@
+dist/
+target/
+.blood/
+.toolchain/
+build/
+*.o
+*.a
+*.com
+*.com.dbg
+*.ll
+*.s
+*.tmp
+.DS_Store
+.audit/

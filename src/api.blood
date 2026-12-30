@@ -1,0 +1,388 @@
+/// Basecamp 4/5 REST API client: User-Agent, ETag/304 caching, Fresh-After ring,
+/// RFC 5988 Link pagination, 429 Retry-After backoff, and Account Inactive detection.
+namespace lazycamp
+
+pub struct ApiResult {
+    pub ok: bool = false, pub status: i32 = 0, pub body: str = "", pub next_url: str = ""
+    pub total_count: i64 = -1, pub from_cache: bool = false, pub error: str = ""
+}
+
+pub struct ApiClient {
+    pub base_url: str = "https://3.basecampapi.com", pub token: str = ""
+    pub user_agent: str = "lazycamp/0.1 (https://github.com/shawnyeager/lazycamp)", pub timeout_ms: i64 = 15000
+    pub etags: Map<str, str> = Map.new(), pub bodies: Map<str, str> = Map.new()
+    pub fresh_tokens: Vec<str> = [], pub last_status: i32 = 0, pub last_error: str = ""
+    pub request_count: u64 = 0, pub cache_hits: u64 = 0, pub account_inactive: bool = false
+    pub max_retry_wait_s: i64 = 5, pub offline: bool = false, pub can_refresh_cli_token: bool = false
+}
+
+pub fn ApiClient.new(base_url: str, token: str, user_agent: str) -> ApiClient {
+    ApiClient { base_url: base_url.clone(), token: token.clone(), user_agent: if user_agent.is_empty() { "lazycamp/0.1 (https://github.com/shawnyeager/lazycamp)" } else { user_agent.clone() } }
+}
+
+pub fn ApiClient.for_sync(base_url: str, token: str, user_agent: str) -> ApiClient {
+    let cli = ApiClient.new(base_url, token, user_agent); cli.max_retry_wait_s = 20; cli
+}
+
+/// Clone a lightweight worker client carrying only ETag/body entries matching `prefix` (or all if empty).
+pub fn ApiClient.fork_child_for(cli: ApiClient, prefix: str) -> ApiClient {
+    let etags: Map<str, str> = Map.new()
+    let bodies: Map<str, str> = Map.new()
+    cli.etags.for_each { k, v =>
+        if prefix.is_empty() || k.contains(prefix) {
+            etags.insert(k.clone(), v.clone())
+            if cli.bodies.get_cloned(k) is .Some(b) { bodies.insert(k.clone(), move b) }
+        }
+    }
+    ApiClient {
+        base_url: cli.base_url.clone(), token: cli.token.clone(), user_agent: cli.user_agent.clone(),
+        timeout_ms: cli.timeout_ms, etags: move etags, bodies: move bodies,
+        fresh_tokens: cli.fresh_tokens.clone(), max_retry_wait_s: cli.max_retry_wait_s,
+        can_refresh_cli_token: cli.can_refresh_cli_token,
+    }
+}
+
+/// Merge a forked worker client's updated ETags, cached bodies, stats, and error status back into `cli`.
+pub fn ApiClient.absorb(mut cli: ApiClient, child: ApiClient) {
+    child.etags.for_each { k, v => cli.etags.insert(k.clone(), v.clone()) }
+    child.bodies.for_each { k, v => cli.bodies.insert(k.clone(), v.clone()) }
+    cli.request_count += child.request_count
+    cli.cache_hits += child.cache_hits
+    if child.account_inactive { cli.account_inactive = true }
+    if !child.last_error.is_empty() { cli.last_error = child.last_error.clone() }
+}
+
+priv fn header_get(headers_json: str, key: str) -> str { (try std.json.Cursor.new(headers_json).str_or(key, "")).ok() ?? "" }
+
+priv fn push_fresh_token(mut cli: ApiClient, tok: str) {
+    let t = tok.trim(); if t.is_empty() { return }
+    let next: Vec<str> = Vec.with_capacity(5); next.push(move t)
+    for old in move std.mem.take(mut cli.fresh_tokens) { if next.len() >= 4 { break }; next.push(move old) }
+    cli.fresh_tokens = move next
+}
+
+pub fn ApiClient.merge_fresh_tokens(mut cli: ApiClient, tokens: Vec<str>) { for tok in tokens { push_fresh_token(mut cli, tok) } }
+
+pub fn ApiClient.request(mut cli: ApiClient, method: str, path_or_url: str, body: str) -> ApiResult needs { HostBridge } {
+    let url = join_api_url(cli.base_url, path_or_url)
+    let is_get = method == "GET" || method == "HEAD"
+    if is_get && cli.offline { return ApiResult { error: cli.last_error.clone() } }
+
+    for attempt in 1u64..3u64 {
+        let hdrs: Vec<(str, str)> = [("User-Agent", cli.user_agent.clone()), ("Accept", "application/json")]
+        if !cli.token.is_empty() { hdrs.push(("Authorization", "Bearer ${cli.token}")) }
+        if method == "POST" || method == "PUT" || method == "PATCH" { hdrs.push(("Content-Type", "application/json; charset=utf-8")) }
+        if is_get {
+            if cli.etags.get_cloned(url) is .Some(etag) && !etag.is_empty() { hdrs.push(("If-None-Match", move etag)) }
+            if !cli.fresh_tokens.is_empty() { hdrs.push(("Fresh-After", std.text.join(cli.fresh_tokens, ", "))) }
+        }
+        cli.request_count += 1
+        let t0 = host_mono_ms()
+        let resp = host_http_call(encode_http_req(method, url, hdrs, body, cli.timeout_ms, true).view_of())
+        let elapsed = host_mono_ms() - t0
+        cli.last_status = resp.status
+
+        if !resp.error.is_empty() && resp.status == 0 {
+            host_log("http ${method} ${url} -> transport error (${elapsed}ms): ${resp.error}")
+            cli.last_error = resp.error.clone()
+            if is_get && attempt < 2 { host_sleep_ms(300); continue }
+            cli.offline = true
+            return ApiResult { error: resp.error }
+        }
+        cli.offline = false
+        if resp.status == 304 {
+            cli.cache_hits += 1
+            return ApiResult { ok: true, status: 304, body: cli.bodies.get_cloned(url) ?? "", from_cache: true }
+        }
+        if resp.status == 401 && attempt < 2 && cli.can_refresh_cli_token {
+            host_log("http 401 on ${url}; attempting basecamp-cli token refresh")
+            if host_basecamp_cli_token() is .Some(fresh) && !fresh.is_empty() && fresh != cli.token {
+                cli.token = move fresh
+                continue
+            }
+        }
+        if resp.status == 429 && attempt < 2 {
+            let secs = (try std.num.parse_i64(header_get(resp.headers_json, "retry-after").trim())).ok() ?? 2
+            host_log("http 429 on ${url}; backing off ${secs}s")
+            host_sleep_ms(std.num.clamp(secs, 1, cli.max_retry_wait_s) * 1000); continue
+        }
+        if is_get && resp.status >= 500 && resp.status <= 504 && attempt < 2 {
+            host_log("http ${resp.status} on ${url}; retrying")
+            host_sleep_ms(400); continue
+        }
+        if resp.status == 404 && header_get(resp.headers_json, "reason") == "Account Inactive" {
+            cli.account_inactive = true; cli.last_error = "Basecamp account is inactive or expired."
+            host_log("http 404 account inactive on ${url}")
+            return ApiResult { status: 404, body: resp.body, error: cli.last_error.clone() }
+        }
+        if !is_get && resp.status >= 200 && resp.status < 300 {
+            let fa = header_get(resp.headers_json, "fresh-after"); if !fa.is_empty() { push_fresh_token(mut cli, fa) }
+        }
+        if is_get && resp.status == 200 && header_get(resp.headers_json, "freshness") != "stale" {
+            let etag = header_get(resp.headers_json, "etag")
+            if !etag.is_empty() { cli.etags.insert(url.clone(), move etag); cli.bodies.insert(url.clone(), resp.body.clone()) }
+        }
+        let is_ok = resp.status >= 200 && resp.status < 300
+        let err = if is_ok { "" } else if resp.status == 401 { "HTTP 401 (session expired — run `basecamp auth login`)" } else { "HTTP ${resp.status}" }
+        if !is_ok { host_log("http ${method} ${url} -> ${resp.status} (${elapsed}ms) ${err}") }
+        cli.last_error = err.clone()
+        return ApiResult {
+            ok: is_ok, status: resp.status, body: resp.body,
+            next_url: parse_link_next(header_get(resp.headers_json, "link")) ?? "",
+            total_count: (try std.num.parse_i64(header_get(resp.headers_json, "x-total-count").trim())).ok() ?? -1,
+            error: err,
+        }
+    }
+    ApiResult { error: "request exhausted" }
+}
+
+pub fn ApiClient.get(mut cli: ApiClient, path: str) -> ApiResult needs { HostBridge } { cli.request("GET", path, "") }
+pub fn ApiClient.post(mut cli: ApiClient, path: str, body: str) -> ApiResult needs { HostBridge } { cli.request("POST", path, body) }
+pub fn ApiClient.put(mut cli: ApiClient, path: str, body: str) -> ApiResult needs { HostBridge } { cli.request("PUT", path, body) }
+pub fn ApiClient.delete(mut cli: ApiClient, path: str) -> ApiResult needs { HostBridge } { cli.request("DELETE", path, "") }
+
+priv const MAX_PAGES: u64 = 100
+
+priv fn ApiClient.get_one<T>(mut cli: ApiClient, path: str, decode: str -> T) -> Option<T> needs { HostBridge } {
+    let r = cli.get(path); if r.ok { .Some(decode(r.body)) } else { .None }
+}
+
+priv fn ApiClient.post_one<T>(mut cli: ApiClient, path: str, body: str, decode: str -> T) -> Option<T> needs { HostBridge } {
+    let r = cli.post(path, body); if r.ok { .Some(decode(r.body)) } else { .None }
+}
+
+priv fn ApiClient.put_one<T>(mut cli: ApiClient, path: str, body: str, decode: str -> T) -> Option<T> needs { HostBridge } {
+    let r = cli.put(path, body); if r.ok { .Some(decode(r.body)) } else { .None }
+}
+
+priv fn ApiClient.list_all<T>(mut cli: ApiClient, path: str, max_pages: u64, decode: str -> Vec<T>) -> Option<Vec<T>> needs { HostBridge } {
+    let out: Vec<T> = []; let seen: Vec<str> = []; let next = path.clone(); let page = 0u64
+    while !next.is_empty() && page < max_pages {
+        if seen.contains(next) { break }
+        seen.push(next.clone()); page += 1
+        let r = cli.get(next)
+        if r.status == 404 && !cli.account_inactive { break }
+        if !r.ok { return .None }
+        out.append_move(decode(r.body)); next = r.next_url
+    }
+    .Some(move out)
+}
+
+priv fn ApiClient.list_chat_at(mut cli: ApiClient, path: str) -> Option<Vec<BcChatLine>> needs { HostBridge } {
+    let lines = cli.list_all(path, 1, decode_chat_lines)?
+    lines.sort_by { (a: BcChatLine, b: BcChatLine) -> Ordering => if a.created_at == b.created_at { a.id.cmp(b.id) } else { a.created_at.cmp(b.created_at) } }
+    .Some(move lines)
+}
+
+// ==================== HIGH-LEVEL BASECAMP 4/5 ENDPOINTS ====================
+
+pub fn ApiClient.fetch_authorization(mut cli: ApiClient) -> Option<BcAuthInfo> needs { HostBridge } {
+    if cli.get_one("https://3.basecampapi.com/authorization.json", decode_auth_info) is .Some(a) { return .Some(move a) }
+    cli.get_one("https://launchpad.37signals.com/authorization.json", decode_auth_info)
+}
+
+pub fn ApiClient.get_my_profile(mut cli: ApiClient) -> Option<BcPerson> needs { HostBridge } { cli.get_one("/my/profile.json", decode_person) }
+pub fn ApiClient.list_people(mut cli: ApiClient) -> Option<Vec<BcPerson>> needs { HostBridge } { cli.list_all("/people.json", MAX_PAGES, decode_people) }
+pub fn ApiClient.list_projects(mut cli: ApiClient, status: str) -> Option<Vec<BcProject>> needs { HostBridge } {
+    cli.list_all(if status.is_empty() || status == "active" { "/projects.json" } else { "/projects.json?status=${url_encode(status)}" }, MAX_PAGES, decode_projects)
+}
+
+pub fn ApiClient.list_project_todos(mut cli: ApiClient, proj: BcProject) -> Option<(Vec<BcTodoList>, Vec<BcTodo>)> needs { HostBridge, std.tasks.Tasks } {
+    let todosets: Vec<BcDockTool> = [ t.clone() for t in proj.enabled_tools() if t.name == "todoset" ]
+    if todosets.is_empty() { return .Some(([], [])) }
+
+    let set_results = std.tasks.for_n_bounded(todosets.len(), 4u64) { (si: u64) -> (Option<(Vec<BcTodoList>, Vec<BcTodo>)>, ApiClient) =>
+        let tool = todosets[si].clone()
+        let set_title = if si > 0 { tool.title.clone() } else { "" }
+        let base_cli = cli.fork_child_for("")
+        let ts_opt: Option<BcTodoSet> = .None
+        let tl_opt: Option<Vec<BcTodoList>> = .None
+        scope {
+            let t_ts = fork { let c = base_cli.fork_child_for("/todosets/${tool.id}"); let r = c.get_one("/todosets/${tool.id}.json", decode_todoset); (move r, move c) }
+            let t_tl = fork { let c = base_cli.fork_child_for("/todosets/${tool.id}/todolists"); let r = c.list_all("/todosets/${tool.id}/todolists.json", MAX_PAGES, decode_todolists); (move r, move c) }
+            let (r_ts, a_ts) = std.tasks.Task.join_ok(move t_ts)
+            let (r_tl, a_tl) = std.tasks.Task.join_ok(move t_tl)
+            base_cli.absorb(a_ts); base_cli.absorb(a_tl)
+            ts_opt = move r_ts; tl_opt = move r_tl
+        }
+        let .Some(ts) = move ts_opt else { return (.None, move base_cli) }
+        let .Some(raw_lists) = move tl_opt else { return (.None, move base_cli) }
+
+        let loose_todos: Option<Vec<BcTodo>> = .Some([])
+        let list_results: Vec<(Option<(Vec<BcTodoList>, Vec<BcTodo>)>, ApiClient)> = []
+        scope {
+            let t_loose = fork {
+                let c = base_cli.fork_child_for("/todosets/${tool.id}/todos")
+                let r: Option<Vec<BcTodo>> = if ts.todos_count > 0 { c.list_all("/buckets/${proj.id}/todosets/${tool.id}/todos.json", MAX_PAGES, decode_todos) } else { .Some([]) }
+                (move r, move c)
+            }
+            list_results = std.tasks.for_n_bounded(raw_lists.len(), 6u64) { (li: u64) -> (Option<(Vec<BcTodoList>, Vec<BcTodo>)>, ApiClient) =>
+                let list = raw_lists[li].clone()
+                list.parent_title = set_title.clone()
+                let open = open_in_ratio(list.completed_ratio)
+                let lid = list.id; let ltitle = list.title.clone()
+                let c = base_cli.fork_child_for("/todolists/${lid}")
+                let out_lists: Vec<BcTodoList> = [move list]
+                if open == .Some(0) { return (.Some((move out_lists, [])), move c) }
+                let .Some(direct) = c.list_all("/todolists/${lid}/todos.json", MAX_PAGES, decode_todos) else { return (.None, move c) }
+                let grouped = open != .Some(direct.len().to_i64())
+                let out_todos = move direct
+                if !grouped { return (.Some((move out_lists, move out_todos)), move c) }
+                let .Some(raw_groups) = c.list_all("/todolists/${lid}/groups.json", MAX_PAGES, decode_todolists) else { return (.None, move c) }
+                let open_groups: Vec<BcTodoList> = [ g.clone() for g in raw_groups if open_in_ratio(g.completed_ratio) != .Some(0) ]
+                let grp_results = std.tasks.for_n_bounded(open_groups.len(), 6u64) { gi =>
+                    let grp = open_groups[gi].clone()
+                    let gc = base_cli.fork_child_for("/todolists/${grp.id}")
+                    let r = gc.list_all("/todolists/${grp.id}/todos.json", MAX_PAGES, decode_todos)
+                    (move r, move grp, move gc)
+                }
+                for gr in move grp_results {
+                    let (todos_opt, grp, gc) = move gr
+                    c.absorb(gc)
+                    let .Some(g_todos) = move todos_opt else { return (.None, move c) }
+                    out_todos.append_move(move g_todos)
+                    grp.parent_title = ltitle.clone()
+                    out_lists.push(move grp)
+                }
+                (.Some((move out_lists, move out_todos)), move c)
+            }
+            let (r_loose, a_loose) = std.tasks.Task.join_ok(move t_loose)
+            base_cli.absorb(a_loose)
+            loose_todos = move r_loose
+        }
+        let .Some(loose) = move loose_todos else { return (.None, move base_cli) }
+        let out_lists: Vec<BcTodoList> = []
+        let out_todos: Vec<BcTodo> = []
+        if ts.todos_count > 0 {
+            out_lists.push(BcTodoList { id: tool.id, title: tool.title.clone(), is_todoset: true })
+            out_todos.append_move(move loose)
+        }
+        for lr in move list_results {
+            let (pair_opt, lc) = move lr
+            base_cli.absorb(lc)
+            let .Some((ls, tds)) = move pair_opt else { return (.None, move base_cli) }
+            out_lists.append_move(move ls)
+            out_todos.append_move(move tds)
+        }
+        (.Some((move out_lists, move out_todos)), move base_cli)
+    }
+
+    let lists: Vec<BcTodoList> = []; let todos: Vec<BcTodo> = []
+    for sr in move set_results {
+        let (pair_opt, sc) = move sr
+        cli.absorb(sc)
+        let .Some((ls, tds)) = move pair_opt else { return .None }
+        lists.append_move(move ls); todos.append_move(move tds)
+    }
+    .Some((move lists, move todos))
+}
+
+pub fn ApiClient.get_todo(mut cli: ApiClient, id: i64) -> Option<BcTodo> needs { HostBridge } { cli.get_one("/todos/${id}.json", decode_todo) }
+pub fn ApiClient.create_todo(mut cli: ApiClient, path: str, content: str, desc: str, due_on: str) -> Option<BcTodo> needs { HostBridge } {
+    cli.post_one(path, encode_create_todo(content, desc, "", due_on, []), decode_todo)
+}
+pub fn ApiClient.set_todo_completed(mut cli: ApiClient, id: i64, done: bool) -> bool needs { HostBridge } {
+    if done { cli.post("/todos/${id}/completion.json", "").ok } else { cli.delete("/todos/${id}/completion.json").ok }
+}
+
+pub fn ApiClient.get_hill_chart(mut cli: ApiClient, todoset_id: i64) -> Option<BcHillChart> needs { HostBridge } {
+    let r = cli.get("/todosets/${todoset_id}/hill.json")
+    if r.status == 404 && !cli.account_inactive { return .Some(BcHillChart {}) }
+    if !r.ok { return .None }
+    let hc = decode_hill_chart(r.body); if hc.todoset_id == 0 { hc.todoset_id = todoset_id }; .Some(move hc)
+}
+pub fn ApiClient.update_hill_chart(mut cli: ApiClient, ts_id: i64, dots: Vec<BcHillDot>, desc: str) -> bool needs { HostBridge } {
+    cli.post("/todosets/${ts_id}/hills/versions.json", encode_hill_update(dots, desc)).ok
+}
+
+pub fn ApiClient.get_card_table(mut cli: ApiClient, table_id: i64) -> Option<BcCardTable> needs { HostBridge, std.tasks.Tasks } {
+    let tbl = cli.get_one("/card_tables/${table_id}.json", decode_card_table)?
+    let specs: Vec<(bool, str)> = [
+        (col.cards_count == 0, if col.cards_url.is_empty() { "/card_tables/lists/${col.id}/cards.json" } else { col.cards_url.clone() })
+        for col in tbl.columns
+    ]
+    let col_results = std.tasks.for_n_bounded(specs.len(), 6u64) { ci =>
+        let spec = specs[ci].clone()
+        let c = cli.fork_child_for(spec.1)
+        let r: Option<Vec<BcCard>> = if spec.0 { .Some([]) } else { c.list_all(spec.1, MAX_PAGES, decode_cards) }
+        (move r, move c)
+    }
+    for i in 0..col_results.len() {
+        let (cards_opt, cc) = col_results[i].clone()
+        cli.absorb(cc)
+        let .Some(cards) = move cards_opt else { return .None }
+        tbl.columns[i].cards_count = cards.len().to_i64()
+        tbl.columns[i].cards = move cards
+    }
+    .Some(move tbl)
+}
+pub fn ApiClient.get_card(mut cli: ApiClient, id: i64) -> Option<BcCard> needs { HostBridge } { cli.get_one("/card_tables/cards/${id}.json", decode_card) }
+pub fn ApiClient.create_card(mut cli: ApiClient, col_id: i64, title: str, content: str, due_on: str) -> Option<BcCard> needs { HostBridge } {
+    cli.post_one("/card_tables/lists/${col_id}/cards.json", encode_create_card(title, content, due_on, []), decode_card)
+}
+pub fn ApiClient.move_card(mut cli: ApiClient, card_id: i64, col_id: i64, pos: i64) -> bool needs { HostBridge } {
+    cli.post("/card_tables/cards/${card_id}/moves.json", encode_move_card(col_id, pos)).ok
+}
+
+pub fn ApiClient.columns_beside(mut cli: ApiClient, col_id: i64) -> Option<Vec<BcCardColumn>> needs { HostBridge } {
+    let id = col_id
+    for _ in 0..2 {
+        let (pid, pkind) = cli.get_one("/card_tables/columns/${id}.json", decode_parent)?
+        if pkind == "Kanban::Board" { return .Some(cli.get_one("/card_tables/${pid}.json", decode_card_table)?.columns) }
+        id = pid
+    }
+    cli.last_error = "Could not find this card's table"; .None
+}
+
+pub fn ApiClient.list_chat_lines(mut cli: ApiClient, chat_id: i64) -> Option<Vec<BcChatLine>> needs { HostBridge } { cli.list_chat_at("/chats/${chat_id}/lines.json") }
+pub fn ApiClient.post_chat_line(mut cli: ApiClient, chat_id: i64, content: str) -> Option<BcChatLine> needs { HostBridge } {
+    cli.post_one("/chats/${chat_id}/lines.json", encode_post_chat_line(content, false), decode_chat_line)
+}
+pub fn ApiClient.list_pings(mut cli: ApiClient) -> Option<Vec<BcPing>> needs { HostBridge } { cli.list_all("/circles.json", 1, decode_pings) }
+pub fn ApiClient.list_ping_lines(mut cli: ApiClient, url: str) -> Option<Vec<BcChatLine>> needs { HostBridge } { cli.list_chat_at(url) }
+pub fn ApiClient.post_ping_line(mut cli: ApiClient, url: str, content: str) -> Option<BcChatLine> needs { HostBridge } {
+    cli.post_one(url, encode_post_chat_line(content, false), decode_chat_line)
+}
+
+pub fn ApiClient.list_messages(mut cli: ApiClient, board_id: i64) -> Option<Vec<BcMessage>> needs { HostBridge } { cli.list_all("/message_boards/${board_id}/messages.json", MAX_PAGES, decode_messages) }
+pub fn ApiClient.create_message(mut cli: ApiClient, board_id: i64, subject: str, content: str, cat_id: i64) -> Option<BcMessage> needs { HostBridge } {
+    cli.post_one("/message_boards/${board_id}/messages.json", encode_create_message(subject, content, cat_id), decode_message)
+}
+pub fn ApiClient.list_schedule_entries(mut cli: ApiClient, sid: i64) -> Option<Vec<BcScheduleEntry>> needs { HostBridge } { cli.list_all("/schedules/${sid}/entries.json", MAX_PAGES, decode_schedule_entries) }
+pub fn ApiClient.list_upcoming_schedule(mut cli: ApiClient, start_date: str, end_date: str) -> Option<Vec<BcScheduleEntry>> needs { HostBridge } {
+    cli.get_one("/reports/schedules/upcoming.json?window_starts_on=${url_encode(start_date)}&window_ends_on=${url_encode(end_date)}", decode_upcoming_schedule)
+}
+pub fn ApiClient.create_schedule_entry(mut cli: ApiClient, sid: i64, summary: str, starts_at: str, ends_at: str, all_day: bool, description: str) -> Option<BcScheduleEntry> needs { HostBridge } {
+    cli.post_one("/schedules/${sid}/entries.json", encode_schedule_entry(summary, starts_at, ends_at, all_day, description), decode_schedule_entry)
+}
+pub fn ApiClient.update_schedule_entry(mut cli: ApiClient, eid: i64, summary: str, starts_at: str, ends_at: str, all_day: bool, description: str) -> Option<BcScheduleEntry> needs { HostBridge } {
+    cli.put_one("/schedule_entries/${eid}.json", encode_schedule_entry(summary, starts_at, ends_at, all_day, description), decode_schedule_entry)
+}
+pub fn ApiClient.trash_recording(mut cli: ApiClient, rid: i64) -> bool needs { HostBridge } {
+    cli.put("/recordings/${rid}/status/trashed.json", "").ok
+}
+pub fn ApiClient.list_questions(mut cli: ApiClient, qid: i64) -> Option<Vec<BcQuestion>> needs { HostBridge } { cli.list_all("/questionnaires/${qid}/questions.json", MAX_PAGES, decode_questions) }
+pub fn ApiClient.list_question_answers(mut cli: ApiClient, qid: i64) -> Option<Vec<BcQuestionAnswer>> needs { HostBridge } { cli.list_all("/questions/${qid}/answers.json", 3, decode_question_answers) }
+pub fn ApiClient.post_question_answer(mut cli: ApiClient, qid: i64, content: str, group_on: str) -> Option<BcQuestionAnswer> needs { HostBridge } {
+    cli.post_one("/questions/${qid}/answers.json", encode_create_question_answer(content, group_on), decode_question_answer)
+}
+pub fn ApiClient.list_vaults(mut cli: ApiClient, vid: i64) -> Option<Vec<BcVault>> needs { HostBridge } { cli.list_all("/vaults/${vid}/vaults.json", MAX_PAGES, decode_vaults) }
+pub fn ApiClient.list_documents(mut cli: ApiClient, vid: i64) -> Option<Vec<BcDocument>> needs { HostBridge } { cli.list_all("/vaults/${vid}/documents.json", MAX_PAGES, decode_documents) }
+pub fn ApiClient.list_uploads(mut cli: ApiClient, vid: i64) -> Option<Vec<BcUpload>> needs { HostBridge } { cli.list_all("/vaults/${vid}/uploads.json", MAX_PAGES, decode_uploads) }
+pub fn ApiClient.list_comments(mut cli: ApiClient, rid: i64) -> Option<Vec<BcComment>> needs { HostBridge } { cli.list_all("/recordings/${rid}/comments.json", MAX_PAGES, decode_comments) }
+pub fn ApiClient.create_comment(mut cli: ApiClient, rid: i64, content: str) -> Option<BcComment> needs { HostBridge } {
+    cli.post_one("/recordings/${rid}/comments.json", encode_create_comment(content), decode_comment)
+}
+pub fn ApiClient.list_boosts(mut cli: ApiClient, rid: i64) -> Option<Vec<BcBoost>> needs { HostBridge } { cli.list_all("/recordings/${rid}/boosts.json", 1, decode_boosts) }
+pub fn ApiClient.create_boost(mut cli: ApiClient, rid: i64, emoji: str) -> Option<BcBoost> needs { HostBridge } {
+    cli.post_one("/recordings/${rid}/boosts.json", encode_create_boost(emoji), decode_boost)
+}
+pub fn ApiClient.get_readings(mut cli: ApiClient) -> Option<Vec<BcNotification>> needs { HostBridge } { cli.get_one("/my/readings.json", decode_readings) }
+pub fn ApiClient.mark_read(mut cli: ApiClient, sgids: Vec<str>) -> bool needs { HostBridge } { sgids.is_empty() || cli.put("/my/unreads.json", encode_mark_read(sgids)).ok }
+pub fn ApiClient.get_my_assignments(mut cli: ApiClient) -> Option<Vec<BcAssignment>> needs { HostBridge } { cli.get_one("/my/assignments.json", decode_assignments) }
+pub fn ApiClient.list_activity_timeline(mut cli: ApiClient) -> Option<Vec<BcActivityEvent>> needs { HostBridge } { cli.list_all("/reports/progress.json", 1, decode_activity_events) }
+
+test "api binary http request frame encoding" {
+    let req = encode_http_req("POST", "https://3.basecampapi.com/1/projects.json", [("User-Agent", "lazycamp")], "{\"name\":\"Test\"}", 5000, true)
+    assert req.len() > 40 && req[4] == 1u8
+}

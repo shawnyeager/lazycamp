@@ -1,0 +1,274 @@
+/// Live Omarchy `colors.toml` theme loader mapped onto Blood's `tui.Theme`.
+/// Reads `${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme/colors.toml` (with
+/// `~/.config/omarchy/current/` fallback), honors modern Omarchy tokens & legacy `color0`–`color15`.
+namespace lazycamp
+
+@derive(Copy, Eq)
+pub struct Rgb { pub r: u8 = 0, pub g: u8 = 0, pub b: u8 = 0 }
+
+pub struct Palette {
+    pub name: str = "slate"
+    pub is_dark: bool = true
+    pub omarchy_live: bool = false
+    pub generation: str = ""
+    pub tui_theme: tui.Theme = tui.Theme.dark(.Truecolor)
+    pub bg: Rgb = Rgb { r: 12, g: 16, b: 20 }
+    pub sunken: Rgb = Rgb { r: 8, g: 12, b: 15 }
+    pub raised: Rgb = Rgb { r: 22, g: 30, b: 38 }
+    pub selected: Rgb = Rgb { r: 24, g: 38, b: 48 }
+    pub border: Rgb = Rgb { r: 34, g: 48, b: 54 }
+    pub border_focus: Rgb = Rgb { r: 110, g: 197, b: 214 }
+    pub fg: Rgb = Rgb { r: 214, g: 222, b: 230 }
+    pub accent: Rgb = Rgb { r: 110, g: 197, b: 214 }
+    pub red: Rgb = Rgb { r: 224, g: 116, b: 116 }
+    pub green: Rgb = Rgb { r: 120, g: 204, b: 152 }
+    pub yellow: Rgb = Rgb { r: 226, g: 194, b: 118 }
+    pub blue: Rgb = Rgb { r: 118, g: 174, b: 230 }
+    pub magenta: Rgb = Rgb { r: 196, g: 146, b: 220 }
+    pub cyan: Rgb = Rgb { r: 110, g: 197, b: 214 }
+    pub orange: Rgb = Rgb { r: 224, g: 156, b: 102 }
+}
+
+pub fn pack_rgb(c: Rgb) -> ui.tokens.PackedColor {
+    ui.tokens.PackedColor.from_raw(terminal.pack_color(terminal.rgb(c.r, c.g, c.b)))
+}
+
+pub fn rgb_blend(a: Rgb, b: Rgb, pct_b: u8) -> Rgb {
+    let p = std.num.min(pct_b.to_u64(), 100u64)
+    let inv = 100u64 - p
+    Rgb {
+        r: ((a.r.to_u64() * inv + b.r.to_u64() * p + 50u64) / 100u64).to_u8(),
+        g: ((a.g.to_u64() * inv + b.g.to_u64() * p + 50u64) / 100u64).to_u8(),
+        b: ((a.b.to_u64() * inv + b.b.to_u64() * p + 50u64) / 100u64).to_u8(),
+    }
+}
+
+pub fn parse_hex_rgb(raw: str) -> Option<Rgb> {
+    let s = raw.trim()
+    let n = s.len()
+    let off = if (n == 7 || n == 9) && s.byte(0) == '#' { 1u64 } else if n == 6 || n == 8 { 0u64 } else { return .None }
+    .Some(Rgb {
+        r: (std.enc.hex_nibble(s.byte(off))? << 4) | std.enc.hex_nibble(s.byte(off + 1))?,
+        g: (std.enc.hex_nibble(s.byte(off + 2))? << 4) | std.enc.hex_nibble(s.byte(off + 3))?,
+        b: (std.enc.hex_nibble(s.byte(off + 4))? << 4) | std.enc.hex_nibble(s.byte(off + 5))?,
+    })
+}
+
+/// Parse `#RRGGBB` or Hyprland expressions like `"rgba(7fc9c4ee) rgba(68a5a2ee) 45deg"`.
+pub fn parse_omarchy_color_expr(raw: str) -> Option<Rgb> {
+    let s = raw.trim()
+    if parse_hex_rgb(s) is .Some(c) { return .Some(c) }
+    for tok in s.split(" ") {
+        let t = tok.trim()
+        if t.starts_with("rgba(") && t.ends_with(")") && t.len() >= 12 {
+            if parse_hex_rgb(t[5..(t.len() - 1)]) is .Some(c) { return .Some(c) }
+        }
+        if t.starts_with("rgb(") && t.ends_with(")") && t.len() >= 11 {
+            if parse_hex_rgb(t[4..(t.len() - 1)]) is .Some(c) { return .Some(c) }
+        }
+    }
+    .None
+}
+
+priv fn rgb24(c: Rgb) -> u32 { (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32() }
+priv fn is_dark_rgb(c: Rgb) -> bool { c.r.to_u64() * 299 + c.g.to_u64() * 587 + c.b.to_u64() * 114 < 128_000u64 }
+
+priv fn ensure_aa(ink: Rgb, fg: Rgb, bg: Rgb) -> Rgb {
+    if ui.tokens.meets_aa(rgb24(ink), rgb24(bg)) { return ink }
+    let p = 5u8
+    while p <= 100u8 {
+        let cand = rgb_blend(ink, fg, p)
+        if ui.tokens.meets_aa(rgb24(cand), rgb24(bg)) { return cand }
+        p += 5u8
+    }
+    fg
+}
+
+priv fn readable_blend(fg: Rgb, bg: Rgb, pct: u8) -> Rgb {
+    let p = pct
+    while p > 0u8 && !ui.tokens.meets_aa(rgb24(rgb_blend(fg, bg, p)), rgb24(bg)) { p -= 1u8 }
+    rgb_blend(fg, bg, p)
+}
+
+pub struct PaletteTokens {
+    pub name: str = "slate", pub omarchy_live: bool = false, pub generation: str = "", pub dark: bool = true
+    pub bg: Rgb = Rgb { r: 10, g: 15, b: 19 }, pub sunken: Option<Rgb> = .None, pub raised: Option<Rgb> = .None, pub selected: Option<Rgb> = .None
+    pub fg: Rgb = Rgb { r: 214, g: 224, b: 230 }, pub title_fg: Option<Rgb> = .None, pub quiet_fg: Option<Rgb> = .None, pub faint_fg: Option<Rgb> = .None
+    pub border: Option<Rgb> = .None, pub border_focus: Option<Rgb> = .None, pub accent: Rgb = Rgb { r: 110, g: 197, b: 214 }
+    pub red: Rgb = Rgb { r: 224, g: 116, b: 116 }, pub green: Rgb = Rgb { r: 120, g: 204, b: 152 }, pub yellow: Rgb = Rgb { r: 226, g: 194, b: 118 }
+    pub blue: Rgb = Rgb { r: 118, g: 174, b: 230 }, pub magenta: Rgb = Rgb { r: 196, g: 146, b: 220 }, pub cyan: Rgb = Rgb { r: 110, g: 197, b: 214 }
+    pub orange: Rgb = Rgb { r: 224, g: 156, b: 102 }
+}
+
+priv fn ink(c: Rgb, attr: u16 = 0u16) -> tui.InkPen { tui.InkPen { foreground: pack_rgb(c), attributes: attr } }
+
+pub fn build_palette_from_tokens(t: PaletteTokens) -> Palette {
+    let dark = t.dark; let bg = t.bg; let fg = t.fg; let accent = t.accent
+    let sunken = t.sunken ?? (if dark { rgb_blend(bg, Rgb {}, 24u8) } else { rgb_blend(bg, fg, 6u8) })
+    let raised = t.raised ?? rgb_blend(bg, fg, 8u8)
+    let selected = t.selected ?? rgb_blend(bg, accent, if dark { 16u8 } else { 14u8 })
+    let title_rgb = t.title_fg ?? (if dark { rgb_blend(fg, Rgb { r: 255, g: 255, b: 255 }, 25u8) } else { fg })
+    let quiet_rgb = ensure_aa(t.quiet_fg ?? readable_blend(fg, bg, 30u8), fg, bg)
+    let faint_rgb = ensure_aa(t.faint_fg ?? readable_blend(fg, bg, 54u8), fg, bg)
+    let border_rgb = match t.border {
+        .Some(b) => {
+            let d = (b.r.to_i64() - bg.r.to_i64()).abs() + (b.g.to_i64() - bg.g.to_i64()).abs() + (b.b.to_i64() - bg.b.to_i64()).abs()
+            if d < 36 { rgb_blend(b, fg, 18u8) } else { b }
+        }
+        .None => rgb_blend(bg, fg, if dark { 20u8 } else { 22u8 })
+    }
+    let border_focus_rgb = t.border_focus ?? accent
+    let tt = tui.Theme {
+        sunken: pack_rgb(sunken), base: pack_rgb(bg), raised: pack_rgb(raised),
+        overlay: pack_rgb(if dark { raised } else { bg }), selected: pack_rgb(selected),
+        text: ink(fg), title: ink(title_rgb, ui.tokens.ATTR_BOLD), quiet: ink(quiet_rgb), faint: ink(faint_rgb),
+        accent: ink(accent), link: ink(t.blue, ui.tokens.ATTR_UNDERLINE),
+        ok: ink(t.green), warn: ink(t.yellow), danger: ink(t.red),
+        border: pack_rgb(border_rgb), border_focus: pack_rgb(border_focus_rgb),
+        depth: .Truecolor, mode: if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light },
+    }
+    Palette {
+        name: t.name.clone(), is_dark: dark, omarchy_live: t.omarchy_live, generation: t.generation.clone(),
+        tui_theme: move tt, bg, sunken, raised, selected, border: border_rgb, border_focus: border_focus_rgb,
+        fg, accent, red: t.red, green: t.green, yellow: t.yellow, blue: t.blue, magenta: t.magenta, cyan: t.cyan, orange: t.orange,
+    }
+}
+
+pub fn default_dark_palette() -> Palette { build_palette_from_tokens(PaletteTokens { name: "slate", dark: true }) }
+
+pub fn default_light_palette() -> Palette {
+    build_palette_from_tokens(PaletteTokens {
+        name: "paper", dark: false, bg: Rgb { r: 247, g: 246, b: 242 }, fg: Rgb { r: 28, g: 33, b: 39 },
+        accent: Rgb { r: 18, g: 112, b: 148 }, red: Rgb { r: 186, g: 52, b: 52 }, green: Rgb { r: 34, g: 126, b: 74 },
+        yellow: Rgb { r: 168, g: 116, b: 18 }, blue: Rgb { r: 34, g: 98, b: 182 }, magenta: Rgb { r: 132, g: 68, b: 168 },
+        cyan: Rgb { r: 18, g: 112, b: 148 }, orange: Rgb { r: 190, g: 96, b: 28 },
+    })
+}
+
+/// Built-in obsidian + restrained crimson preset (`--theme blood`) celebrating the Blood language.
+pub fn blood_palette() -> Palette {
+    build_palette_from_tokens(PaletteTokens {
+        name: "blood", dark: true,
+        bg: Rgb { r: 17, g: 14, b: 18 }, sunken: .Some(Rgb { r: 11, g: 9, b: 12 }),
+        raised: .Some(Rgb { r: 28, g: 22, b: 29 }), selected: .Some(Rgb { r: 52, g: 24, b: 32 }),
+        fg: Rgb { r: 235, g: 227, b: 230 }, border: .Some(Rgb { r: 62, g: 45, b: 54 }),
+        border_focus: .Some(Rgb { r: 224, g: 79, b: 95 }), accent: Rgb { r: 224, g: 79, b: 95 },
+        red: Rgb { r: 240, g: 98, b: 114 }, green: Rgb { r: 132, g: 206, b: 154 },
+        yellow: Rgb { r: 232, g: 192, b: 116 }, blue: Rgb { r: 134, g: 178, b: 236 },
+        magenta: Rgb { r: 214, g: 136, b: 218 }, cyan: Rgb { r: 128, g: 204, b: 214 },
+        orange: Rgb { r: 236, g: 146, b: 98 },
+    })
+}
+
+priv fn toml_opt_rgb(doc: toml.Value, keys: Vec<str>) -> Option<Rgb> {
+    for key in keys { if doc.get_str(key) is .Some(raw) && parse_omarchy_color_expr(raw) is .Some(c) { return .Some(c) } }
+    .None
+}
+
+pub fn parse_omarchy_colors_toml(name: str, generation: str, raw: str) -> Option<Palette> {
+    let .Ok(doc) = (try toml.parse(raw)) else { return .None }
+    let bg = toml_opt_rgb(doc, ["background"]) ?? Rgb { r: 10, g: 15, b: 19 }
+    let fg = toml_opt_rgb(doc, ["foreground"]) ?? Rgb { r: 214, g: 224, b: 230 }
+    let dark = match doc.get_str("mode") { .Some(m) => std.text.ascii_lower_str(m.trim()) != "light", .None => is_dark_rgb(bg) }
+    let red = toml_opt_rgb(doc, ["red", "color1"]) ?? Rgb { r: 224, g: 116, b: 116 }
+    let green = toml_opt_rgb(doc, ["green", "color2"]) ?? Rgb { r: 120, g: 204, b: 152 }
+    let yellow = toml_opt_rgb(doc, ["yellow", "color3"]) ?? Rgb { r: 226, g: 194, b: 118 }
+    let blue = toml_opt_rgb(doc, ["blue", "color4"]) ?? Rgb { r: 118, g: 174, b: 230 }
+    let magenta = toml_opt_rgb(doc, ["magenta", "color5"]) ?? Rgb { r: 196, g: 146, b: 220 }
+    let cyan = toml_opt_rgb(doc, ["cyan", "color6"]) ?? Rgb { r: 110, g: 197, b: 214 }
+    .Some(build_palette_from_tokens(PaletteTokens {
+        name: if name.trim().is_empty() { "omarchy" } else { name.trim() }, omarchy_live: true, generation: generation.clone(), dark,
+        bg, fg, accent: toml_opt_rgb(doc, ["accent"]) ?? cyan, red, green, yellow, blue, magenta, cyan,
+        orange: toml_opt_rgb(doc, ["orange", "color9"]) ?? rgb_blend(red, yellow, 50u8),
+        sunken: toml_opt_rgb(doc, ["dark_background", "darker_background"]),
+        raised: toml_opt_rgb(doc, ["lighter_background"]),
+        selected: toml_opt_rgb(doc, ["selection", "selection_background"]),
+        title_fg: toml_opt_rgb(doc, ["bright_foreground", "light_foreground"]),
+        quiet_fg: toml_opt_rgb(doc, ["dark_foreground", "muted"]),
+        faint_fg: toml_opt_rgb(doc, ["muted", "dark_foreground", "color8"]),
+        border: toml_opt_rgb(doc, ["hyprland_inactive_border", "selection", "muted"]),
+        border_focus: toml_opt_rgb(doc, ["hyprland_active_border", "accent"]),
+    }))
+}
+
+pub fn omarchy_current_dir(home: str) -> str needs { HostBridge } {
+    if host_env("XDG_STATE_HOME") is .Some(xdg) && !xdg.trim().is_empty() {
+        let cand = "${xdg.trim()}/omarchy/current"
+        if host_file_mtime("${cand}/theme/colors.toml") > 0 { return cand }
+    }
+    let primary = "${home}/.local/state/omarchy/current"
+    if host_file_mtime("${primary}/theme/colors.toml") > 0 { return primary }
+    let legacy = "${home}/.config/omarchy/current"
+    if host_file_mtime("${legacy}/theme/colors.toml") > 0 { legacy } else { primary }
+}
+
+pub fn omarchy_generation(home: str) -> str needs { HostBridge } {
+    let dir = omarchy_current_dir(home)
+    let gen = if host_read_file_text("${dir}/theme.generation") is .Some(s) { s.trim() } else { "" }
+    let mtime = host_file_mtime("${dir}/theme/colors.toml")
+    if gen.is_empty() && mtime <= 0 { "" } else { "${gen}:${mtime}" }
+}
+
+pub fn load_live_palette(home: str, pref: str) -> Palette needs { HostBridge } {
+    let p = std.text.ascii_lower_str(pref.trim())
+    if p == "light" || p == "paper" { return default_light_palette() }
+    if p == "dark" || p == "slate" { return default_dark_palette() }
+    if p == "blood" { return blood_palette() }
+    let dir = omarchy_current_dir(home)
+    if host_read_file_text("${dir}/theme/colors.toml") is .Some(raw) {
+        let tname = if host_read_file_text("${dir}/theme.name") is .Some(n) { n.trim() } else { "omarchy" }
+        if parse_omarchy_colors_toml(tname, omarchy_generation(home), raw) is .Some(p) { return p }
+    }
+    default_dark_palette()
+}
+
+pub fn basecamp_color(p: Palette, bc_color: str) -> Rgb {
+    match std.text.ascii_lower_str(bc_color) {
+        "red" | "pink" => p.red, "green" => p.green, "yellow" => p.yellow,
+        "orange" | "brown" => p.orange, "blue" => p.blue, "purple" => p.magenta, "aqua" => p.cyan,
+        _ => readable_blend(p.fg, p.bg, 56u8),
+    }
+}
+
+pub fn project_dot_color(p: Palette, bc_color: str) -> ui.tokens.PackedColor { pack_rgb(basecamp_color(p, bc_color)) }
+
+test "omarchy colors.toml parses full modern Omarchy tokens including Hyprland borders and selection" {
+    let sample = """
+mode = "dark"
+accent = "#7fc9c4"
+selection = "#17333a"
+muted = "#5c7876"
+background = "#060f12"
+dark_background = "#040a0c"
+lighter_background = "#0f2129"
+foreground = "#a9c0bf"
+dark_foreground = "#587473"
+bright_foreground = "#e0efec"
+hyprland_active_border = "rgba(7fc9c4ee) rgba(68a5a2ee) 45deg"
+hyprland_inactive_border = "rgba(17333aaa)"
+red = "#d4644a"
+"""
+    let .Some(p) = parse_omarchy_colors_toml("periphery", "70955:1", sample) else { assert false; return }
+    assert p.name == "periphery" && p.is_dark && p.omarchy_live
+    assert p.selected == Rgb { r: 0x17u8, g: 0x33u8, b: 0x3au8 } && p.sunken == Rgb { r: 0x04u8, g: 0x0au8, b: 0x0cu8 }
+    assert p.border_focus == Rgb { r: 0x7fu8, g: 0xc9u8, b: 0xc4u8 } && p.red == Rgb { r: 0xd4u8, g: 0x64u8, b: 0x4au8 }
+    assert p.tui_theme.mode is ui.tokens.Theme.Dark
+}
+
+test "omarchy light theme (catppuccin-latte) switches tui.Theme to Light mode with readable contrast" {
+    let sample = "mode = \"light\"\naccent = \"#1e66f5\"\nselection = \"#ccd0da\"\nmuted = \"#acb0be\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\n"
+    let .Some(p) = parse_omarchy_colors_toml("catppuccin-latte", "2:2", sample) else { assert false; return }
+    assert !p.is_dark && p.selected == Rgb { r: 0xccu8, g: 0xd0u8, b: 0xdau8 }
+    let bg = rgb24(p.bg)
+    assert ui.tokens.meets_aa(p.tui_theme.faint.foreground.raw() & 0xFF_FFFFu32, bg)
+    assert ui.tokens.meets_aa(p.tui_theme.quiet.foreground.raw() & 0xFF_FFFFu32, bg)
+}
+
+test "legacy numbered omarchy colors.toml still parses cleanly" {
+    let sample = "accent = \"#6ec5d6\"\nbackground = \"#060f12\"\nforeground = \"#c5e2e8\"\ncolor1 = \"#e37b7b\"\n"
+    let .Some(p) = parse_omarchy_colors_toml("legacy", "42", sample) else { assert false; return }
+    assert p.accent == Rgb { r: 0x6eu8, g: 0xc5u8, b: 0xd6u8 } && p.red == Rgb { r: 0xe3u8, g: 0x7bu8, b: 0x7bu8 }
+    assert basecamp_color(p, "Red") == p.red && basecamp_color(p, "white") == basecamp_color(p, "")
+    let bp = blood_palette()
+    assert bp.name == "blood" && bp.is_dark && ui.tokens.meets_aa(rgb24(bp.accent), rgb24(bp.bg))
+}

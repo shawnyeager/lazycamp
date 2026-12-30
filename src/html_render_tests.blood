@@ -1,0 +1,240 @@
+/// Tests for the rich text renderer and the composer's HTML output.
+namespace lazycamp
+
+/// The rendered text, one row per line, without quote bars.
+priv fn rows(html: str, width: u64) -> Vec<str> {
+    [ "${std.text.repeat(" ", line.indent)}${line.plain()}" for line in render_rich_html(html, width) ]
+}
+
+priv fn text_of(html: str, width: u64) -> str { std.text.join(rows(html, width), "\n") }
+
+/// The style of the first span whose text contains `needle`.
+priv fn style_of(lines: Vec<RichLine>, needle: str) -> Option<RichStyle> {
+    for line in lines {
+        for s in line.spans { if s.text.contains(needle) { return .Some(s.style) } }
+    }
+    .None
+}
+
+/// Where the first span whose text contains `needle` leads.
+priv fn href_of(lines: Vec<RichLine>, needle: str) -> str {
+    for line in lines {
+        for s in line.spans { if s.text.contains(needle) { return s.href.clone() } }
+    }
+    "not shown"
+}
+
+priv const MENTION: str = "<bc-attachment sgid=\"BAh7\" content-type=\"application/vnd.basecamp.mention\"><figure><img srcset=\"a 1x\" src=\"b\" class=\"avatar\"><figcaption>Victor</figcaption></figure></bc-attachment>"
+
+test "html entities decode once" {
+    assert decode_entities("a &amp; b &lt;c&gt; &quot;d&quot; &#39;e&#39; &apos;f&apos;") == "a & b <c> \"d\" 'e' 'f'"
+    assert decode_entities("&mdash;&ndash;&hellip;") == "\u{2014}\u{2013}\u{2026}"
+    assert decode_entities("&nbsp;") == "\u{A0}"
+    assert decode_entities("&#8212;&#x2014;&#X1F680;") == "\u{2014}\u{2014}\u{1F680}"
+    assert decode_entities("&amp;lt;b&amp;gt;") == "&lt;b&gt;"
+}
+
+test "html entities that are malformed stay literal or become replacement characters" {
+    assert decode_entities("AT&T &bogus; &; &#; &#x; &#xZZ; & &amp") == "AT&T &bogus; &; &#; &#x; &#xZZ; & &amp"
+    assert decode_entities("&#0;&#xD800;&#x110000;&#99999999;") == "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"
+    assert decode_entities("&#146;") == "\u{2019}"
+    assert decode_entities("caf\u{E9} &amp; \u{1F600}") == "caf\u{E9} & \u{1F600}"
+}
+
+test "html inline styles" {
+    let lines = render_rich_html("<div>plain <strong>bold</strong> <em>slanted</em> <code>x = 1</code> <mark>hot</mark></div>", 80)
+    assert lines.len() == 1
+    assert lines[0].plain() == "plain bold slanted x = 1 hot"
+    assert style_of(lines, "plain") == .Some(.Normal)
+    assert style_of(lines, "bold") == .Some(.Bold)
+    assert style_of(lines, "slanted") == .Some(.Italic)
+    assert style_of(lines, "x = 1") == .Some(.Code)
+    assert style_of(lines, "hot") == .Some(.Highlight)
+}
+
+test "html blocks and breaks" {
+    assert text_of("<div>one<br>two<br><br>three</div><div>four</div>", 80) == "one\ntwo\n\nthree\nfour"
+    assert text_of("<p>one</p><p>two</p>", 80) == "one\n\ntwo"
+    assert text_of("<p>one</p><p><br></p><p>two</p>", 80) == "one\n\ntwo"
+    assert text_of("<h1>Title</h1><div>body</div>", 80) == "Title\n\nbody"
+    assert style_of(render_rich_html("<h2>Title</h2>", 80), "Title") == .Some(.Heading)
+    assert text_of("<div>\n  lots   of\n  space  </div>", 80) == "lots of space"
+}
+
+test "html rule" {
+    let lines = render_rich_html("<div>a</div><hr><div>b</div>", 80)
+    assert lines.len() == 3
+    assert lines[1].is_hr && lines[1].spans.is_empty()
+}
+
+test "html mention" {
+    let lines = render_rich_html("<div>Hey $MENTION, look</div>", 80)
+    assert lines.len() == 1
+    assert lines[0].plain() == "Hey @Victor, look"
+    assert style_of(lines, "@Victor") == .Some(.Mention)
+    let bare = "<bc-attachment content-type='application/vnd.basecamp.mention'>Annie Bryan</bc-attachment>"
+    assert html_to_plain(bare) == "@Annie Bryan"
+    assert html_to_plain("<bc-attachment content-type=\"application/vnd.basecamp.mention\"></bc-attachment>") == "@someone"
+}
+
+test "html file attachments" {
+    let file = "<bc-attachment sgid=\"B\" content-type=\"image/jpeg\" filename=\"my-photo.jpg\" caption=\"My &amp; photo\"><figure><img src=\"x\"><figcaption>My photo</figcaption></figure></bc-attachment>"
+    let lines = render_rich_html("<div>See$file<br>after</div>", 80)
+    assert style_of(lines, "my-photo.jpg") == .Some(.Attachment)
+    assert style_of(lines, "My & photo") == .Some(.Muted)
+    assert text_of("<div>See$file</div>", 80) == "See\n[Attachment: my-photo.jpg] My & photo"
+    assert html_to_plain("<bc-attachment caption=\"Only caption\"></bc-attachment>") == "[Attachment: Only caption]"
+    assert html_to_plain("<bc-attachment filename=\"a.pdf\"/> next") == "[Attachment: a.pdf] next"
+    assert html_to_plain("<bc-attachment filename=\"a.pdf\"> next") == "[Attachment: a.pdf] next"
+    assert html_to_plain("<bc-attachment filename=\"a > b.pdf\"></bc-attachment>") == "[Attachment: a > b.pdf]"
+}
+
+test "html lists" {
+    assert text_of("<ul><li>a</li><li>b</li></ul>", 80) == "\u{2022} a\n\u{2022} b"
+    assert text_of("<ol><li>a</li><li>b</li></ol>", 80) == "1. a\n2. b"
+    assert text_of("<ol start=\"9\"><li>a</li><li>b</li></ol>", 80) == "9. a\n10. b"
+}
+
+test "html nested lists indent and resume numbering" {
+    let html = "<ol><li>one<ul><li>inner<ul><li>deep</li></ul></li></ul></li><li>two</li></ol>"
+    assert text_of(html, 80) == "1. one\n   \u{2022} inner\n     \u{2022} deep\n2. two"
+    let wrapper = "<ol><li>one</li><li class=\"nested\"><ol><li>in</li></ol></li><li>two</li></ol>"
+    assert text_of(wrapper, 80) == "1. one\n   1. in\n2. two"
+}
+
+test "html list items wrap under their text" {
+    assert text_of("<ul><li>alpha beta gamma</li></ul>", 12) == "\u{2022} alpha beta\n  gamma"
+}
+
+test "html code block keeps whitespace and blank lines" {
+    let html = "<div>before</div><pre>\nfn main() {\n    a  &lt; b\n\n}\n</pre><div>after</div>"
+    assert text_of(html, 80) == "before\n\nfn main() {\n    a  < b\n\n}\n\nafter"
+    let lines = render_rich_html(html, 80)
+    assert lines[2].is_code && lines[4].is_code
+    assert !lines[0].is_code
+    assert text_of("<pre>abcdef</pre>", 4) == "abcd\nef"
+}
+
+test "html blockquote" {
+    let lines = render_rich_html("<blockquote><p>one</p><p>two</p></blockquote><div>out</div>", 80)
+    assert [ line.plain() for line in lines ] == ["one", "", "two", "", "out"]
+    assert [ line.is_quote for line in lines ] == [true, true, true, false, false]
+    assert style_of(lines, "one") == .Some(.Quote)
+    for line in render_rich_html("<blockquote>aaa bbb ccc ddd</blockquote>", 9) { assert text_width(line.plain()) <= 7 }
+}
+
+test "html links carry their target without printing it" {
+    let lines = render_rich_html("see <a href=\"https://example.com/a?b=1&amp;c=2\">the docs</a><a href=\"mailto:a@example.com\">write</a> now", 80)
+    assert lines[0].plain() == "see the docswrite now"
+    assert style_of(lines, "the docs") == .Some(.Link)
+    assert href_of(lines, "the docs") == "https://example.com/a?b=1&c=2"
+    assert href_of(lines, "write") == "mailto:a@example.com"
+    assert href_of(lines, "now") == ""
+    let wrapped = render_rich_html("<a href=\"https://example.com\">one two</a>", 4)
+    assert href_of(wrapped, "one") == "https://example.com" && href_of(wrapped, "two") == "https://example.com"
+    assert html_to_plain("<a href=\"https://example.com\">docs</a>") == "docs"
+}
+
+test "html links without text show their target" {
+    assert text_of("<a href=\"https://example.com/a\"></a>", 80) == "https://example.com/a"
+    assert text_of("<a href=\"mailto:a@example.com\"> </a>", 80) == "a@example.com"
+}
+
+test "html links to anything but web and mail are plain text" {
+    let lines = render_rich_html("<a href=\"javascript:alert(1)\">x</a>", 80)
+    assert href_of(lines, "x") == "" && style_of(lines, "x") == .Some(.Normal)
+}
+
+test "html embeds show their address once" {
+    let embed = "<figure data-embed-url=\"https://example.com/v/1\"> <iframe src=\"https://example.com/player\"></iframe></figure>"
+    let lines = render_rich_html("<p dir=\"auto\">$embed</p>", 80)
+    assert lines.len() == 1 && lines[0].plain() == "https://example.com/v/1"
+    assert href_of(lines, "example") == "https://example.com/v/1"
+    assert html_to_plain(embed) == "https://example.com/v/1"
+    assert text_of("<p><a href=\"https://example.com/v/1\">watch</a></p>$embed", 80) == "watch"
+}
+
+test "html wrapping keeps styles and never overflows" {
+    let html = "<div>one <strong>two three four</strong> five</div>"
+    let lines = render_rich_html(html, 9)
+    assert [ line.plain() for line in lines ] == ["one two", "three", "four five"]
+    assert lines[1].spans[0].style == .Bold
+    assert lines[2].spans[0] == RichSpan { text: "four", style: .Bold }
+    assert text_of("<b>foo</b>bar baz", 6) == "foobar\nbaz"
+}
+
+test "html wrapping handles long words, wide characters and no-break spaces" {
+    assert text_of("<div>ab abcdefghij</div>", 4) == "ab\nabcd\nefgh\nij"
+    assert text_of("<div>\u{65E5}\u{672C}\u{8A9E}</div>", 4) == "\u{65E5}\u{672C}\n\u{8A9E}"
+    assert text_of("<div>\u{65E5}\u{672C}</div>", 1) == "\u{65E5}\n\u{672C}"
+    assert text_of("<div>aa b&nbsp;c</div>", 5) == "aa\nb c"
+    assert text_width("\u{65E5}a") == 3
+}
+
+test "html wrapping width sweep stays within bounds" {
+    let html = "<h1>A long heading here</h1><div>Some <em>words that</em> flow on</div><ul><li>item number one<ul><li>nested item text</li></ul></li></ul><blockquote>quoted words go here</blockquote>"
+    for width in 6u64..40 {
+        for line in render_rich_html(html, width) {
+            let bar: u64 = if line.is_quote { 2 } else { 0 }
+            assert line.indent + text_width(line.plain()) + bar <= width
+        }
+    }
+    assert render_rich_html(html, 0).len() == 7
+}
+
+test "html malformed input is tolerated" {
+    assert html_to_plain("</b></div></ul>text</blockquote>") == "text"
+    assert html_to_plain("<b>unclosed <i>tags") == "unclosed tags"
+    assert html_to_plain("cut off <a href=\"http") == "cut off"
+    assert html_to_plain("1 < 2 and 3 > 2") == "1 < 2 and 3 > 2"
+    assert html_to_plain("a<!-- note > -->b<!DOCTYPE html>c") == "abc"
+    assert html_to_plain("a<script>alert('<b>')</script>b<style>p{}</style>c") == "abc"
+    assert html_to_plain("<a title=\"x>go</a> on") == "go on"
+    assert html_to_plain("<li>stray</li>") == "\u{2022} stray"
+    assert render_rich_html("", 80).is_empty()
+    assert render_rich_html("<div><br></div>", 80).is_empty()
+    assert render_rich_html("<", 80)[0].plain() == "<"
+}
+
+test "html output carries no terminal control characters" {
+    assert html_to_plain("a\u{1B}[31mred &#27;]0;x&#7; b") == "a[31mred ]0;x b"
+    assert html_to_plain("a\u{202E}b") == "ab"
+    assert html_to_plain("<bc-attachment filename=\"a&#27;[2J.pdf\"></bc-attachment>") == "[Attachment: a[2J.pdf]"
+}
+
+test "html without tags keeps its line breaks" {
+    assert text_of("Hey guys,\n\nWe won &amp; more", 80) == "Hey guys,\n\nWe won & more"
+    assert text_of(html_escape("if a <b> c\nnext"), 80) == "if a <b> c\nnext"
+}
+
+test "html_to_plain is one compact line" {
+    assert html_to_plain("<div>Hello&nbsp; <b>there</b>,<br><br>all</div><ul><li>x</li><li>y</li></ul>") == "Hello there, all \u{2022} x \u{2022} y"
+    assert html_to_plain("") == ""
+    assert html_to_plain("<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>") == "A | B 1 | 2"
+}
+
+test "html plain_to_html formats and escapes" {
+    assert plain_to_html("hello") == "<div>hello</div>"
+    assert plain_to_html("") == "<div></div>"
+    assert plain_to_html("a\nb\r\n\nc") == "<div>a<br>b<br><br>c</div>"
+    assert plain_to_html("**bold** and *it* and `x<y`") == "<div><strong>bold</strong> and <em>it</em> and <code>x&lt;y</code></div>"
+    assert plain_to_html("<script>&\"") == "<div>&lt;script&gt;&amp;&quot;</div>"
+    assert plain_to_html("**a *b* c**") == "<div><strong>a <em>b</em> c</strong></div>"
+    assert plain_to_html("***both***") == "<div><strong><em>both</em></strong></div>"
+    assert plain_to_html("``a ` b``") == "<div><code>a ` b</code></div>"
+    assert plain_to_html("`**raw**`") == "<div><code>**raw**</code></div>"
+}
+
+test "html plain_to_html leaves unmatched markers alone" {
+    assert plain_to_html("2 * 3 * 4") == "<div>2 * 3 * 4</div>"
+    assert plain_to_html("a*b*c") == "<div>a*b*c</div>"
+    assert plain_to_html("**open") == "<div>**open</div>"
+    assert plain_to_html("*a\nb*") == "<div>*a<br>b*</div>"
+    assert plain_to_html("`` ` *") == "<div>`` ` *</div>"
+    assert plain_to_html("****") == "<div>****</div>"
+    assert plain_to_html("caf\u{E9} *\u{1F680}*") == "<div>caf\u{E9} <em>\u{1F680}</em></div>"
+}
+
+test "html composer text survives a round trip" {
+    assert html_to_plain(plain_to_html("Tom & **Jo** <3 `a < b`")) == "Tom & Jo <3 a < b"
+}

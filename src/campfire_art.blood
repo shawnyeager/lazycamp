@@ -1,0 +1,299 @@
+/// Basecamp campfire atmosphere: warm Braille sync ember glyph, cozy tent + campfire
+/// empty-state still, and an interactive truecolor Braille campfire overlay (`Ctrl+K -> Campfire`).
+namespace lazycamp
+
+/// Warm 8-frame rising-ember Braille glyph used in the status bar while syncing or saving.
+pub fn campfire_sync_glyph(tick: u64) -> str {
+    match tick % 8u64 {
+        0 => "⣀"
+        1 => "⣠"
+        2 => "⣤"
+        3 => "⣴"
+        4 => "⣶"
+        5 => "⣷"
+        6 => "⣶"
+        _ => "⣤"
+    }
+}
+
+/// Cozy Basecamp tent & crackling campfire still for empty states when space allows.
+pub fn draw_empty_campfire(mut v: tui.View<UiMsg>, pal: Palette) {
+    let th = v.theme()
+    let star_st = tui.Style { foreground: th.faint.foreground }
+    let bright_star_st = tui.Style { foreground: pack_rgb(pal.yellow) }
+    let tent_st = tui.Style { foreground: th.quiet.foreground }
+    let tent_lit = tui.Style { foreground: pack_rgb(rgb_blend(pal.fg, pal.orange, 35u8)) }
+    let flame_hi = tui.Style { foreground: pack_rgb(pal.yellow), bold: true }
+    let flame_mid = tui.Style { foreground: pack_rgb(pal.orange), bold: true }
+    let flame_out = tui.Style { foreground: pack_rgb(pal.red) }
+    let log_st = tui.Style { foreground: pack_rgb(rgb_blend(pal.orange, pal.bg, 45u8)) }
+
+    v.col(align: .Center) { v =>
+        v.rich { v => v.span("      ·    ", star_st); v.span("✦", bright_star_st); v.span("        ·     ", star_st) }
+        v.rich { v => v.span("    /", tent_st); v.span("\\", tent_lit); v.span("         ", star_st); v.span(")", flame_out); v.span("        ", star_st) }
+        v.rich { v => v.span("   /  ", tent_st); v.span("\\", tent_lit); v.span("       ", star_st); v.span("(", flame_mid); v.span(" ", flame_hi); v.span("(", flame_out); v.span("       ", star_st) }
+        v.rich { v => v.span("  / /", tent_st); v.span("\\ \\", tent_lit); v.span("     ", star_st); v.span(")", flame_out); v.span(" ", flame_hi); v.span(")", flame_hi); v.span(" ", flame_mid); v.span(")", flame_out); v.span("     ", star_st) }
+        v.rich { v => v.span(" /__\\/", tent_st); v.span("__\\", tent_lit); v.span("   ", star_st); v.span("==", log_st); v.span("###", flame_mid); v.span("==", log_st); v.span("    ", star_st) }
+    }
+}
+
+/// 64-entry sine wave table scaled to `[-100, 100]` for smooth, deterministic integer motion.
+priv fn sin64(phase: i64) -> i64 {
+    let idx = ((phase % 64) + 64) % 64
+    let q = idx / 16; let k = idx % 16
+    let step = if q == 0 || q == 2 { k } else { 16 - k }
+    let mag: i64 = match step {
+        0 => 0, 1 => 10, 2 => 20, 3 => 29, 4 => 38, 5 => 47, 6 => 56, 7 => 63,
+        8 => 71, 9 => 77, 10 => 83, 11 => 88, 12 => 92, 13 => 96, 14 => 98, 15 => 100, _ => 100,
+    }
+    if q < 2 { mag } else { -mag }
+}
+
+/// Deterministic integer hash in `[0, 999]` for stars, sparks, and flame flicker.
+priv fn fire_hash(a: i64, b: i64) -> i64 {
+    let h = (a * 374761393 + b * 668265263) ^ ((a + 17) * 1274126177)
+    let m = (h ^ (h >> 13)) % 1000
+    if m < 0 { -m } else { m }
+}
+
+priv fn braille_bit(dx: u64, dy: u64) -> u8 {
+    if dx == 0 {
+        if dy < 3 { 1u8 << dy.to_u8() } else { 0x40u8 }
+    } else {
+        if dy < 3 { 8u8 << dy.to_u8() } else { 0x80u8 }
+    }
+}
+
+priv fn put_glyph(mut g: terminal.Grid, x: u64, y: u64, cp: u32, fg: Rgb, bg: Rgb, bold: bool) {
+    if std.text.Char.check(cp) is .Some(ch) {
+        let attr = if bold { terminal.Attr { bits: ui.tokens.ATTR_BOLD } } else { terminal.ATTR_NONE }
+        terminal.put_char(mut g, x, y, ch, terminal.style_full(term_rgb(fg), term_rgb(bg), attr))
+    }
+}
+
+priv fn fire_color_for_heat(heat: i64, pal: Palette, sky: Rgb) -> (Rgb, bool) {
+    let white_hot = rgb_blend(pal.yellow, Rgb { r: 255, g: 250, b: 230 }, 66u8)
+    let dim_red = rgb_blend(pal.red, sky, 44u8)
+    if heat >= 82 { (white_hot, true) }
+    else if heat >= 62 { (pal.yellow, true) }
+    else if heat >= 42 { (pal.orange, true) }
+    else if heat >= 24 { (pal.red, false) }
+    else { (dim_red, false) }
+}
+
+/// Evaluate procedural campfire flame heat (`0..100`) at Braille sub-pixel `(px, py)`.
+pub fn campfire_heat_at(px: i64, py: i64, fire_cx: i64, base_y: i64, flame_h: i64, half_w: i64, tick: i64) -> i64 {
+    let dy = base_y - py
+    if dy < 0 || dy > flame_h || flame_h <= 0 || half_w <= 0 { return 0 }
+    let h_pct = (dy * 100) / flame_h
+    // Gentle organic flicker & curl (stays upright rather than leaning diagonally)
+    let sway = (sin64(tick * 3 - dy * 2) * (6 + h_pct / 4)) / 320
+    let lick = (sin64(tick * 4 - dy * 2 + px) * 16) / 100
+    let dx = (px - (fire_cx + sway)).abs()
+    // Full teardrop cone tapering smoothly to a dancing tip
+    let cur_w = std.num.max(2, (half_w * (114 - (h_pct * 96) / 100)) / 100)
+    let main_core = 104 - (dx * 100) / cur_w - (h_pct * 82) / 100 + lick
+    // Two cozy side tongues hugging the main plume
+    let side_l = (px - (fire_cx - (half_w * 46) / 100 + sin64(tick * 3 - dy * 2) / 48)).abs()
+    let side_r = (px - (fire_cx + (half_w * 46) / 100 + sin64(tick * 3 + 22 - dy * 2) / 48)).abs()
+    let side_w = std.num.max(2, (half_w * (88 - h_pct)) / 145)
+    let tongue_l = if h_pct < 68 { 82 - (side_l * 100) / side_w - (h_pct * 104) / 100 } else { 0 }
+    let tongue_r = if h_pct < 72 { 84 - (side_r * 100) / side_w - (h_pct * 100) / 100 } else { 0 }
+    let best = std.num.max(main_core, std.num.max(tongue_l, tongue_r))
+    let jitter = (fire_hash(px / 2 + tick / 2, py / 2 - tick) % 16) - 8
+    std.num.clamp(best + jitter, 0, 100)
+}
+
+/// Paint an animated Braille truecolor Basecamp campfire + starfield + tent scene into `area`.
+pub fn paint_campfire_canvas(area: ui.tokens.Area, mut g: terminal.Grid, pal: Palette, tick_u: u64) {
+    let aw = area.w.to_u64(); let ah = area.h.to_u64(); let ax = area.x.to_u64(); let ay = area.y.to_u64()
+    if aw < 24 || ah < 10 { return }
+    let tick = tick_u.to_i64()
+    let sky = if pal.is_dark { pal.sunken } else { Rgb { r: 15, g: 14, b: 20 } }
+    let ground_row = ah - 3
+    let fire_col = (aw * 56) / 100
+    let tent_col = (aw * 24) / 100
+    let flicker = sin64(tick * 5) // [-100, 100]
+
+    // 1. Fill night sky + subtle warm radial ground glow
+    for r in 0..ah {
+        for c in 0..aw {
+            let cell_bg = if r >= ground_row {
+                let d = (c.to_i64() - fire_col.to_i64()).abs()
+                let glow = std.num.clamp(22 - d + (flicker / 40), 0, 26).to_u8()
+                rgb_blend(sky, pal.orange, glow)
+            } else {
+                sky
+            }
+            put_glyph(mut g, ax + c, ay + r, 0x20u32, pal.fg, cell_bg, false)
+        }
+    }
+
+    // 2. Twinkling stars in upper sky
+    let star_limit = (ah * 52) / 100
+    for r in 0..star_limit {
+        for c in 1..(aw - 1) {
+            let h = fire_hash(c.to_i64(), r.to_i64())
+            if h < 16 {
+                let phase = (tick / 5 + h) % 12
+                let bright = phase == 0 || phase == 1
+                let cp = if h < 4 && bright { 0x2726u32 } else if h < 9 { 0x00B7u32 } else { 0x22C5u32 }
+                let fg = if bright { pal.yellow } else { rgb_blend(pal.fg, sky, 58u8) }
+                put_glyph(mut g, ax + c, ay + r, cp, fg, sky, bright)
+            }
+        }
+    }
+
+    // 3. Soft distant mountain ridge & pine silhouettes along the horizon
+    let ridge_fg = rgb_blend(sky, pal.fg, 16u8)
+    let pine_fg = rgb_blend(sky, pal.green, 24u8)
+    for c in 0..aw {
+        let wave = (sin64((c.to_i64() * 64) / std.num.max(1, aw.to_i64()) + 8) + 100) / 55
+        let peak = if ground_row > wave.to_u64() + 1 { ground_row - wave.to_u64() - 1 } else { ground_row }
+        if peak < ground_row {
+            let cp = if c % 3 == 0 { 0x2582u32 } else { 0x2581u32 }
+            put_glyph(mut g, ax + c, ay + peak, cp, ridge_fg, sky, false)
+        }
+    }
+    if aw >= 44 && ground_row >= 5 {
+        for pc in [4u64, 8u64, aw - 9, aw - 5] {
+            if pc >= 1 && pc + 1 < aw {
+                put_glyph(mut g, ax + pc, ay + ground_row - 3, 0x25B2u32, pine_fg, sky, false)
+                put_glyph(mut g, ax + pc - 1, ay + ground_row - 2, 0x2571u32, pine_fg, sky, false)
+                put_glyph(mut g, ax + pc, ay + ground_row - 2, 0x25B2u32, pine_fg, sky, false)
+                put_glyph(mut g, ax + pc + 1, ay + ground_row - 2, 0x2572u32, pine_fg, sky, false)
+                put_glyph(mut g, ax + pc, ay + ground_row - 1, 0x2502u32, ridge_fg, sky, false)
+            }
+        }
+    }
+
+    // 4. Basecamp A-frame tent to the left of the fire, with warm firelight rim on its right slope
+    let tent_h: u64 = std.num.clamp(ah / 3, 4, 6)
+    if tent_col >= tent_h + 2 && ground_row >= tent_h {
+        let rim_pct = (44 + flicker / 16).to_u8()
+        let tent_dark = rgb_blend(pal.fg, sky, 55u8)
+        let tent_lit = rgb_blend(pal.orange, pal.yellow, rim_pct)
+        let tent_fill = rgb_blend(sky, pal.orange, 4u8)
+        let tent_door = rgb_blend(sky, pal.orange, 16u8)
+        for row_i in 0..tent_h {
+            let y = ground_row - tent_h + row_i
+            let lx = tent_col - row_i
+            let rx = tent_col + row_i + 1
+            if lx + 1 < rx {
+                for ic in (lx + 1)..rx {
+                    if ic < aw { put_glyph(mut g, ax + ic, ay + y, 0x20u32, tent_dark, tent_fill, false) }
+                }
+            }
+            if lx < aw { put_glyph(mut g, ax + lx, ay + y, 0x2571u32, tent_dark, sky, false) }
+            if rx < aw { put_glyph(mut g, ax + rx, ay + y, 0x2572u32, tent_lit, sky, true) }
+            if row_i + 2 >= tent_h && tent_col < aw {
+                put_glyph(mut g, ax + tent_col, ay + y, 0x2571u32, tent_door, tent_fill, false)
+                if tent_col + 1 < aw { put_glyph(mut g, ax + tent_col + 1, ay + y, 0x2572u32, tent_door, tent_fill, false) }
+            }
+        }
+        let base_l = if tent_col > tent_h { tent_col - tent_h } else { 0 }
+        let base_r = std.num.min(aw - 1, tent_col + tent_h + 1)
+        for c in base_l..=base_r {
+            put_glyph(mut g, ax + c, ay + ground_row, 0x2500u32, tent_dark, rgb_blend(sky, pal.orange, 8u8), false)
+        }
+    }
+
+    // 5. Procedural Braille flame plume (2x4 sub-pixels per terminal cell)
+    let pw = aw * 2; let ph = ah * 4
+    let fire_cx = (fire_col * 2 + 1).to_i64()
+    let base_py = (ground_row * 4).to_i64()
+    let flame_h = std.num.clamp((ph * 54) / 100, 14, 52).to_i64()
+    let half_w = std.num.clamp(pw / 9, 8, 22).to_i64()
+
+    let bits = Vec.filled(aw * ah, 0u8)
+    let max_heat = Vec.filled(aw * ah, 0i64)
+    let min_r = if ground_row > (flame_h / 4 + 2).to_u64() { ground_row - (flame_h / 4 + 2).to_u64() } else { 0 }
+    let min_c = if fire_col > (half_w / 2 + 4).to_u64() { fire_col - (half_w / 2 + 4).to_u64() } else { 0 }
+    let max_c = std.num.min(aw, fire_col + (half_w / 2 + 5).to_u64())
+
+    for r in min_r..ground_row {
+        for c in min_c..max_c {
+            let cell_idx = r * aw + c
+            for dy in 0..4u64 {
+                for dx in 0..2u64 {
+                    let px = (c * 2 + dx).to_i64(); let py = (r * 4 + dy).to_i64()
+                    let h = campfire_heat_at(px, py, fire_cx, base_py, flame_h, half_w, tick)
+                    if h >= 18 {
+                        bits[cell_idx] = bits[cell_idx] | braille_bit(dx, dy)
+                        if h > max_heat[cell_idx] { max_heat[cell_idx] = h }
+                    }
+                }
+            }
+        }
+    }
+
+    for r in min_r..ground_row {
+        for c in min_c..max_c {
+            let idx = r * aw + c; let b = bits[idx]
+            if b != 0 {
+                let (fg, bold) = fire_color_for_heat(max_heat[idx], pal, sky)
+                put_glyph(mut g, ax + c, ay + r, 0x2800u32 | b.to_u32(), fg, sky, bold)
+            }
+        }
+    }
+
+    // 6. Rising drifting embers floating from the flame crown into the starfield
+    let ember_span = std.num.max(6, ground_row.to_i64() - 1)
+    for ei in 0..14i64 {
+        let speed = 1 + (ei % 3)
+        let age = (tick * speed + ei * 11) % ember_span
+        let er = ground_row.to_i64() - 2 - age
+        if er < 1 || er >= ground_row.to_i64() { continue }
+        let drift = (sin64(tick * 2 + ei * 13 + age * 2) * (3 + age / 3)) / 100
+        let spread = ((ei % 7) - 3) * 2
+        let ec = fire_col.to_i64() + spread + drift
+        if ec < 1 || ec >= aw.to_i64() - 1 { continue }
+        let fade = (age * 100) / ember_span
+        let (fg, cp) = if fade < 35 { (pal.yellow, 0x2022u32) }
+            else if fade < 68 { (pal.orange, 0x00B7u32) }
+            else { (rgb_blend(pal.red, sky, 35u8), 0x22C5u32) }
+        put_glyph(mut g, ax + ec.to_u64(), ay + er.to_u64(), cp, fg, sky, fade < 35)
+    }
+
+    // 7. Crossed firewood logs & glowing coal bed at ground_row
+    let log_bg = rgb_blend(sky, pal.orange, 22u8)
+    let log_fg = rgb_blend(pal.orange, Rgb { r: 95, g: 56, b: 36 }, 65u8)
+    let coal_hi = if flicker > 0 { pal.yellow } else { pal.orange }
+    let coal_lo = pal.red
+    let log_l = if fire_col >= 5 { fire_col - 5 } else { 0 }
+    let log_r = std.num.min(aw - 1, fire_col + 5)
+    for c in log_l..=log_r {
+        let off = c.to_i64() - fire_col.to_i64()
+        let (cp, fg, bold) = if off.abs() <= 1 {
+            (0x2593u32, if (off + tick) % 2 == 0 { coal_hi } else { coal_lo }, true)
+        } else if off.abs() == 2 {
+            (0x2592u32, coal_lo, false)
+        } else if off < 0 {
+            (0x2572u32, log_fg, false)
+        } else {
+            (0x2571u32, log_fg, false)
+        }
+        put_glyph(mut g, ax + c, ay + ground_row, cp, fg, log_bg, bold)
+    }
+    if ground_row + 1 < ah {
+        let ash_l = if fire_col >= 4 { fire_col - 4 } else { 0 }
+        let ash_r = std.num.min(aw - 1, fire_col + 4)
+        for c in ash_l..=ash_r {
+            let off = (c.to_i64() - fire_col.to_i64()).abs()
+            let cp = if off <= 2 { 0x2550u32 } else { 0x2500u32 }
+            put_glyph(mut g, ax + c, ay + ground_row + 1, cp, log_fg, rgb_blend(sky, pal.orange, 14u8), false)
+        }
+    }
+}
+
+test "campfire heat field and canvas render cleanly" {
+    assert campfire_sync_glyph(0) == "⣀"
+    assert campfire_sync_glyph(5) == "⣷"
+    let center_hot = campfire_heat_at(40, 36, 40, 40, 24, 12, 3)
+    let far_cold = campfire_heat_at(2, 4, 40, 40, 24, 12, 3)
+    assert center_hot > 50
+    assert far_cold == 0
+    let g = terminal.new_grid(60, 20)
+    paint_campfire_canvas(ui.tokens.Area { x: 0, y: 0, w: 60, h: 20 }, mut g, blood_palette(), 7)
+    paint_campfire_canvas(ui.tokens.Area { x: 0, y: 0, w: 60, h: 20 }, mut g, default_light_palette(), 12)
+}

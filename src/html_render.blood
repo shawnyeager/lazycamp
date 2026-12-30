@@ -1,0 +1,547 @@
+/// Basecamp rich text: terminal-safe HTML to styled word-wrapped lines, plain text, and composer HTML.
+namespace lazycamp
+
+@derive(Copy, Eq)
+pub enum RichStyle { Normal, Bold, Italic, Code, Heading, Link, Mention, Quote, Attachment, Highlight, Muted }
+
+@derive(Eq)
+pub struct RichSpan { pub text: str = "", pub style: RichStyle = .Normal, pub href: str = "" }
+
+@derive(Eq)
+pub struct RichLine {
+    pub spans: Vec<RichSpan> = []
+    pub indent: u64 = 0
+    pub is_quote: bool = false
+    pub is_code: bool = false
+    pub is_hr: bool = false
+}
+
+pub fn RichLine.plain(line: RichLine) -> str {
+    let out = ""
+    for s in line.spans { out.push(s.text) }
+    out
+}
+
+/// Terminal display width of `s` via Blood's `ui.tokens` Unicode width engine.
+pub fn text_width(s: str) -> u64 { ui.tokens.str_width_with(s, .Unicode) }
+
+/// Lays `html` out in lines of at most `max_width` columns (0 = unwrapped). Strips control & bidi chars.
+pub fn render_rich_html(html: str, max_width: u64) -> Vec<RichLine> {
+    let b = RichBuilder { width: max_width }
+    parse_html(mut b, html)
+    std.mem.take(mut b.lines)
+}
+
+/// Collapses HTML into one compact plain-text line for previews and tables.
+pub fn html_to_plain(html: str) -> str {
+    let b = RichBuilder {}
+    parse_html(mut b, html)
+    let out = ""
+    for line in b.lines {
+        for s in line.spans {
+            for c in s.text.chars() {
+                let cp: u32 = c
+                if cp != 32 { out.push_scalar(cp) } else if !out.is_empty() && !out.ends_with(" ") { out.push(" ") }
+            }
+        }
+        if !out.is_empty() && !out.ends_with(" ") { out.push(" ") }
+    }
+    out.trim()
+}
+
+pub fn html_escape(s: str) -> str {
+    let out = std.text.with_capacity(s.len() + 16)
+    for c in s.chars() {
+        let cp: u32 = c
+        match cp {
+            '&' => out.push("&amp;"), '<' => out.push("&lt;"), '>' => out.push("&gt;"), '"' => out.push("&quot;"),
+            _ => out.push_scalar(cp),
+        }
+    }
+    out
+}
+
+/// Composer text -> Basecamp HTML (`**bold**`, `*italic*`, `` `code` ``, line breaks; rest escaped).
+pub fn plain_to_html(text: str) -> str {
+    let out = "<div>"
+    let first = true
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+        if !first { out.push("<br>") }
+        first = false
+        push_inline_html(mut out, line)
+    }
+    out.push("</div>")
+    out
+}
+
+priv fn push_inline_html(mut out: str, s: str) {
+    let n = s.len(); let i = 0u64; let plain_from = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == '`' {
+            let run = 1u64
+            while i + run < n && s.byte(i + run) == '`' { run += 1 }
+            let from = i + run
+            if (try s.find_from(std.text.repeat("`", run), from)) is .Ok(end) {
+                let body = "${s[from..end]}"
+                if !body.trim().is_empty() {
+                    out.push(html_escape("${s[plain_from..i]}"))
+                    out.push("<code>${html_escape(body)}</code>")
+                    i = end + run; plain_from = i; continue
+                }
+            }
+            i = from; continue
+        } else if b == '*' {
+            let mark = if i + 1 < n && s.byte(i + 1) == '*' { 2u64 } else { 1u64 }
+            if find_emphasis_end(s, i, mark) is .Some(end) {
+                let tag = if mark == 2 { "strong" } else { "em" }
+                out.push(html_escape("${s[plain_from..i]}"))
+                out.push("<$tag>")
+                push_inline_html(mut out, "${s[(i + mark)..end]}")
+                out.push("</$tag>")
+                i = end + mark; plain_from = i; continue
+            }
+            i += mark; continue
+        }
+        i += 1
+    }
+    out.push(html_escape("${s[plain_from..n]}"))
+}
+
+priv fn find_emphasis_end(s: str, at: u64, mark: u64) -> Option<u64> {
+    let n = s.len(); let from = at + mark
+    if from >= n || std.text.is_ascii_space(s.byte(from)) { return .None }
+    if at > 0 && std.text.is_ascii_alnum(s.byte(at - 1)) { return .None }
+    let i = from + 1
+    while i + mark <= n {
+        if s.byte(i) != '*' { i += 1; continue }
+        let run = 1u64
+        while i + run < n && s.byte(i + run) == '*' { run += 1 }
+        let after = i + run
+        if run >= mark && run != 3 - mark && !std.text.is_ascii_space(s.byte(i - 1)) && (after >= n || !std.text.is_ascii_alnum(s.byte(after))) {
+            return .Some(after - mark)
+        }
+        i = after
+    }
+    .None
+}
+
+/// Decodes HTML character references in one pass (`&amp;lt;` -> `&lt;`).
+pub fn decode_entities(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out = std.text.with_capacity(s.len())
+    let i = 0u64; let copied = 0u64
+    while i < s.len() {
+        if s.byte(i) == '&' {
+            let end = i + 1
+            while end < s.len() && end - i < 12 && (std.text.is_ascii_alnum(s.byte(end)) || s.byte(end) == '#') { end += 1 }
+            if end < s.len() && s.byte(end) == ';' && end > i + 1 {
+                if entity_scalar("${s[(i + 1)..end]}") is .Some(cp) {
+                    out.push("${s[copied..i]}"); out.push_scalar(cp); i = end + 1; copied = i; continue
+                }
+            }
+        }
+        i += 1
+    }
+    out.push("${s[copied..s.len()]}")
+    out
+}
+
+priv fn entity_scalar(name: str) -> Option<u32> {
+    if name.starts_with("#") { return numeric_entity(name) }
+    match name {
+        "amp" => .Some(0x26), "lt" => .Some(0x3C), "gt" => .Some(0x3E), "quot" => .Some(0x22), "apos" => .Some(0x27),
+        "nbsp" => .Some(0xA0), "mdash" => .Some(0x2014), "ndash" => .Some(0x2013), "hellip" => .Some(0x2026),
+        "lsquo" => .Some(0x2018), "rsquo" => .Some(0x2019), "ldquo" => .Some(0x201C), "rdquo" => .Some(0x201D),
+        "laquo" => .Some(0xAB), "raquo" => .Some(0xBB), "bull" => .Some(0x2022), "middot" => .Some(0xB7),
+        "copy" => .Some(0xA9), "reg" => .Some(0xAE), "trade" => .Some(0x2122), "deg" => .Some(0xB0),
+        "times" => .Some(0xD7), "divide" => .Some(0xF7), "frac12" => .Some(0xBD), "euro" => .Some(0x20AC),
+        "pound" => .Some(0xA3), "yen" => .Some(0xA5), "cent" => .Some(0xA2), "sect" => .Some(0xA7), "para" => .Some(0xB6),
+        "larr" => .Some(0x2190), "rarr" => .Some(0x2192), "ensp" | "emsp" | "thinsp" => .Some(0x20),
+        "shy" | "zwnj" | "zwj" => .Some(0x200B), _ => .None,
+    }
+}
+
+priv fn numeric_entity(name: str) -> Option<u32> {
+    let hex = name.len() > 1 && (name.byte(1) == 'x' || name.byte(1) == 'X')
+    let i = if hex { 2u64 } else { 1u64 }
+    if i >= name.len() { return .None }
+    let base = if hex { 16u32 } else { 10u32 }; let cp = 0u32
+    while i < name.len() {
+        let b = std.text.ascii_lower(name.byte(i))
+        let d = if std.text.is_ascii_digit(b) { (b - '0').to_u32() } else if hex && std.text.is_ascii_hexdigit(b) { (b - 'a').to_u32() + 10 } else { return .None }
+        cp = std.num.min(cp * base + d, 0x11_0000); i += 1
+    }
+    if cp == 0 || cp > 0x10_FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return .Some(0xFFFD) }
+    if cp >= 0x80 && cp <= 0x9F { let m: u32 = std.text.windows_1252_char(cp.to_u8()); return .Some(m) }
+    .Some(cp)
+}
+
+priv fn tag_attr(tag: str, name: str) -> str {
+    let n = tag.len(); let i = 0u64
+    while i < n && !std.text.is_ascii_space(tag.byte(i)) { i += 1 }
+    while i < n {
+        while i < n && (std.text.is_ascii_space(tag.byte(i)) || tag.byte(i) == '/') { i += 1 }
+        let kf = i
+        while i < n && !std.text.is_ascii_space(tag.byte(i)) && tag.byte(i) != '=' { i += 1 }
+        let kt = i
+        while i < n && std.text.is_ascii_space(tag.byte(i)) { i += 1 }
+        let vf = i; let vt = i
+        if i < n && tag.byte(i) == '=' {
+            i += 1
+            while i < n && std.text.is_ascii_space(tag.byte(i)) { i += 1 }
+            if i < n && (tag.byte(i) == '"' || tag.byte(i) == '\'') {
+                let q = tag.byte(i); i += 1; vf = i
+                while i < n && tag.byte(i) != q { i += 1 }
+                vt = i; if i < n { i += 1 }
+            } else {
+                vf = i
+                while i < n && !std.text.is_ascii_space(tag.byte(i)) { i += 1 }
+                vt = i
+            }
+        }
+        if std.text.eq_ignore_ascii_case("${tag[kf..kt]}", name) { return decode_entities("${tag[vf..vt]}") }
+    }
+    ""
+}
+
+priv fn find_tag_end(html: str, at: u64) -> Option<u64> {
+    let q = 0u8; let first: Option<u64> = .None; let i = at
+    while i < html.len() {
+        let b = html.byte(i)
+        if b == '>' { if q == 0 { return .Some(i) } else if first.is_none() { first = .Some(i) } }
+        if q != 0 { if b == q { q = 0 } } else if b == '"' || b == '\'' { q = b }
+        i += 1
+    }
+    first
+}
+
+priv fn starts_tag(html: str, at: u64) -> bool {
+    if html.byte(at) != '<' || at + 1 >= html.len() { return false }
+    let b = html.byte(at + 1)
+    if b == '/' { at + 2 < html.len() && std.text.is_ascii_alpha(html.byte(at + 2)) } else { std.text.is_ascii_alpha(b) || b == '!' }
+}
+
+@derive(Copy)
+priv struct ListLevel { priv ordered: bool, priv next: i64, priv base: u64, priv hang: u64 }
+
+priv struct RichBuilder {
+    priv lines: Vec<RichLine> = [], priv cur: Vec<RichSpan> = [], priv width: u64 = 0, priv keep_newlines: bool = false
+    priv bold: u64 = 0, priv italic: u64 = 0, priv code: u64 = 0, priv heading: u64 = 0, priv mark: u64 = 0, priv struck: u64 = 0
+    priv quote: u64 = 0, priv pre: u64 = 0, priv pre_fresh: bool = false
+    priv link_href: str = "", priv link_has_text: bool = false
+    priv lists: Vec<ListLevel> = [], priv marker: str = "", priv cells: u64 = 0, priv gap: bool = false, priv gap_in_quote: bool = false
+}
+
+priv fn parse_html(mut b: RichBuilder, html: str) {
+    b.keep_newlines = true
+    for k in 0..html.len() { if starts_tag(html, k) { b.keep_newlines = false; break } }
+    let lower = std.text.ascii_lower_str(html); let n = html.len(); let i = 0u64; let tf = 0u64; let may_close = true
+    while i < n {
+        if !starts_tag(html, i) { i += 1; continue }
+        b.text("${html[tf..i]}")
+        if html.byte(i + 1) == '!' {
+            i = if std.text.matches_at(html, i, "<!--") {
+                if (try html.find_from("-->", i + 4)) is .Ok(e) { e + 3 } else { n }
+            } else { skip_past_gt(html, i) }
+            tf = i; continue
+        }
+        let .Some(end) = find_tag_end(html, i) else { tf = n; break }
+        let tag = "${html[(i + 1)..end]}"; i = end + 1
+        let from = if tag.starts_with("/") { 1u64 } else { 0u64 }; let to = from
+        while to < tag.len() && (std.text.is_ascii_alnum(tag.byte(to)) || tag.byte(to) == '-') { to += 1 }
+        let name = std.text.ascii_lower_str("${tag[from..to]}")
+        if from == 1 {
+            b.close(name)
+        } else if name == "bc-attachment" {
+            let inner = ""
+            if may_close && !tag.ends_with("/") {
+                if (try lower.find_from("</bc-attachment", i)) is .Ok(stop) { inner = "${html[i..stop]}"; i = skip_past_gt(html, stop) }
+                else { may_close = false }
+            }
+            b.attachment(tag, inner)
+        } else if name == "script" || name == "style" {
+            i = if (try lower.find_from("</$name", i)) is .Ok(stop) { skip_past_gt(html, stop) } else { n }
+        } else {
+            b.open(name, tag)
+        }
+        tf = i
+    }
+    b.text("${html[tf..n]}")
+    b.close_link(); b.end_line()
+    while !b.lines.is_empty() && is_blank(b.lines[b.lines.len() - 1]) { b.lines.truncate(b.lines.len() - 1) }
+    let lead = 0u64
+    while lead < b.lines.len() && is_blank(b.lines[lead]) { lead += 1 }
+    if lead > 0 { b.lines = b.lines.slice(lead, b.lines.len()) }
+}
+
+priv fn skip_past_gt(html: str, at: u64) -> u64 { if (try html.find_from(">", at)) is .Ok(gt) { gt + 1 } else { html.len() } }
+priv fn dec(n: u64) -> u64 { if n > 0 { n - 1 } else { 0 } }
+priv fn is_blank(line: RichLine) -> bool { line.spans.is_empty() && !line.is_hr }
+
+priv fn RichBuilder.style(b: RichBuilder) -> RichStyle {
+    if b.code > 0 || b.pre > 0 { .Code }
+    else if !b.link_href.is_empty() { .Link }
+    else if b.mark > 0 { .Highlight }
+    else if b.heading > 0 { .Heading }
+    else if b.bold > 0 { .Bold }
+    else if b.italic > 0 { .Italic }
+    else if b.struck > 0 { .Muted }
+    else if b.quote > 0 { .Quote }
+    else { .Normal }
+}
+
+priv fn is_block_tag(name: str) -> bool {
+    match name {
+        "div" | "section" | "article" | "header" | "footer" | "figure" | "figcaption" | "table" | "thead" | "tbody"
+        | "tfoot" | "tr" | "dl" | "dt" | "dd" | "details" | "summary" | "body" | "html" => true,
+        _ => false,
+    }
+}
+
+priv fn RichBuilder.open(mut b: RichBuilder, name: str, tag: str) {
+    match name {
+        "br" => b.line_break(),
+        "hr" => { b.end_line(); b.apply_gap(); b.lines.push(RichLine { is_hr: true, is_quote: b.quote > 0 }) },
+        "strong" | "b" => b.bold += 1,
+        "th" => { if b.cells > 0 { b.put(" | ", .Muted) }; b.cells += 1; b.bold += 1 },
+        "td" => { if b.cells > 0 { b.put(" | ", .Muted) }; b.cells += 1 },
+        "em" | "i" => b.italic += 1, "mark" => b.mark += 1, "s" | "strike" | "del" => b.struck += 1,
+        "code" | "kbd" | "samp" | "tt" | "var" => b.code += 1,
+        "q" => b.put("\u{201C}", b.style()),
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h7" | "h8" => { b.end_line(); b.want_gap(); b.heading += 1 },
+        "p" => { b.end_line(); b.want_gap() },
+        "blockquote" => { b.end_line(); b.want_gap(); b.quote += 1 },
+        "pre" => { b.end_line(); b.want_gap(); b.pre += 1; b.pre_fresh = true },
+        "ul" | "ol" => b.open_list(name == "ol", tag),
+        "li" => b.open_item(),
+        "a" => { b.link_href = link_target(tag_attr(tag, "href")); b.link_has_text = false },
+        "figure" => {
+            b.end_line()
+            let url = link_target(tag_attr(tag, "data-embed-url"))
+            if !url.is_empty() && !b.lines.any({ line => line.spans.any({ s => s.href == url }) }) {
+                push_span(mut b.cur, url, .Link, url); b.end_line()
+            }
+        },
+        "img" => {
+            let lbl = clean_label(tag_attr(tag, "alt"))
+            if lbl.is_empty() { lbl = clean_label(tag_attr(tag, "src")) }
+            if !lbl.is_empty() { b.put("[Image: $lbl]", .Attachment) }
+        },
+        "tr" => { b.end_line(); b.cells = 0 },
+        _ => if is_block_tag(name) { b.end_line() },
+    }
+}
+
+priv fn RichBuilder.close(mut b: RichBuilder, name: str) {
+    match name {
+        "strong" | "b" | "th" => b.bold = dec(b.bold),
+        "em" | "i" => b.italic = dec(b.italic), "mark" => b.mark = dec(b.mark),
+        "s" | "strike" | "del" => b.struck = dec(b.struck), "code" | "kbd" | "samp" | "tt" | "var" => b.code = dec(b.code),
+        "q" => b.put("\u{201D}", b.style()),
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h7" | "h8" => { b.end_line(); b.heading = dec(b.heading); b.want_gap() },
+        "p" => { b.end_line(); b.want_gap() },
+        "blockquote" => { b.end_line(); b.quote = dec(b.quote); b.want_gap() },
+        "pre" => { b.end_line(); b.pre = dec(b.pre); b.want_gap() },
+        "ul" | "ol" => { b.end_line(); if !b.lists.is_empty() { b.lists.truncate(b.lists.len() - 1) } },
+        "li" => b.end_line(),
+        "a" => b.close_link(),
+        _ => if is_block_tag(name) { b.end_line() },
+    }
+}
+
+priv fn is_printable(cp: u32) -> bool {
+    !(cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0x200B || cp == 0xFEFF)
+}
+
+priv fn RichBuilder.text(mut b: RichBuilder, raw: str) {
+    if raw.is_empty() { return }
+    let st = b.style()
+    for c in decode_entities(raw).chars() {
+        let cp: u32 = c
+        if b.pre > 0 {
+            let lead = b.pre_fresh; b.pre_fresh = false
+            if cp == '\n' { if !lead { b.line_break() } }
+            else if cp == '\t' { b.put("    ", st) }
+            else if is_printable(cp) { b.put(std.text.from_scalar(cp), st) }
+        } else if cp == '\n' && b.keep_newlines {
+            b.line_break()
+        } else if cp == ' ' || cp == '\n' || cp == '\t' || cp == '\r' || cp == 0x0C {
+            if !b.cur.is_empty() && !b.cur[b.cur.len() - 1].text.ends_with(" ") { b.put(" ", st) }
+        } else if is_printable(cp) {
+            b.put(std.text.from_scalar(cp), st)
+        }
+    }
+}
+
+priv fn RichBuilder.put(mut b: RichBuilder, text: str, style: RichStyle) {
+    if text != " " { b.link_has_text = true }
+    push_span(mut b.cur, text, style, b.link_href)
+}
+
+priv fn push_span(mut spans: Vec<RichSpan>, text: str, style: RichStyle, href: str) {
+    let n = spans.len()
+    if n > 0 && spans[n - 1].style == style && spans[n - 1].href == href { spans[n - 1].text.push(text) }
+    else { spans.push(RichSpan { text: text.clone(), style, href: href.clone() }) }
+}
+
+priv fn link_target(href: str) -> str {
+    let t = clean_label(href); let l = std.text.ascii_lower_str(t)
+    if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:") { t } else { "" }
+}
+
+priv fn RichBuilder.close_link(mut b: RichBuilder) {
+    if !b.link_href.is_empty() && !b.link_has_text {
+        let h = b.link_href.clone()
+        b.put(if h.starts_with("mailto:") { "${h[7..h.len()]}" } else { h }, .Link)
+    }
+    b.link_href = ""
+}
+
+priv fn clean_label(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let cp: u32 = c
+        if cp == ' ' || cp == '\n' || cp == '\t' || cp == '\r' { if !out.ends_with(" ") { out.push(" ") } }
+        else if is_printable(cp) { out.push_scalar(cp) }
+    }
+    out.trim()
+}
+
+priv fn RichBuilder.attachment(mut b: RichBuilder, tag: str, inner: str) {
+    let caption = clean_label(tag_attr(tag, "caption"))
+    let fig = {
+        let lo = std.text.ascii_lower_str(inner)
+        if (try lo.find("<figcaption")) is .Ok(o) {
+            let f = skip_past_gt(inner, o)
+            html_to_plain("${inner[f..((try lo.find_from("</figcaption", f)).ok() ?? inner.len())]}")
+        } else { "" }
+    }
+    if tag_attr(tag, "content-type").contains("mention") {
+        let name = if !fig.is_empty() { fig } else { html_to_plain(inner) }
+        if name.is_empty() { name = move caption }
+        if name.is_empty() { name = "someone" }
+        b.put(if name.starts_with("@") { name } else { "@$name" }, .Mention)
+        return
+    }
+    let lbl = clean_label(tag_attr(tag, "filename"))
+    if lbl.is_empty() { lbl = caption.clone() }
+    if lbl.is_empty() { lbl = fig }
+    if lbl.is_empty() { lbl = html_to_plain(inner) }
+    if lbl.is_empty() { lbl = clean_label(tag_attr(tag, "href")) }
+    if lbl.is_empty() { lbl = "file" }
+    b.end_line()
+    b.put("[Attachment: $lbl]", .Attachment)
+    if !caption.is_empty() && caption != lbl { b.put(" $caption", .Muted) }
+    b.end_line()
+}
+
+priv fn RichBuilder.open_list(mut b: RichBuilder, ordered: bool, tag: str) {
+    if b.cur.is_empty() && !b.marker.is_empty() {
+        b.marker = ""
+        if !b.lists.is_empty() { b.lists[b.lists.len() - 1].next -= 1 }
+    }
+    b.end_line()
+    let base = if b.lists.is_empty() { 0u64 } else { b.lists[b.lists.len() - 1].hang }
+    let next = if ordered { parse_i64_or(tag_attr(tag, "start"), 1) } else { 1i64 }
+    b.lists.push(ListLevel { ordered, next, base, hang: base })
+}
+
+priv fn RichBuilder.open_item(mut b: RichBuilder) {
+    b.end_line()
+    if b.lists.is_empty() { b.lists.push(ListLevel { ordered: false, next: 1, base: 0, hang: 0 }) }
+    let top = b.lists.len() - 1; let lv = b.lists[top]
+    b.marker = if lv.ordered { "${lv.next}. " } else { "\u{2022} " }
+    b.lists[top].next = std.num.min(lv.next, 999_999_999) + 1
+    b.lists[top].hang = lv.base + text_width(b.marker)
+}
+
+priv fn RichBuilder.want_gap(mut b: RichBuilder) {
+    if b.lists.is_empty() { b.gap_in_quote = b.quote > 0 && (!b.gap || b.gap_in_quote); b.gap = true }
+}
+
+priv fn RichBuilder.apply_gap(mut b: RichBuilder) {
+    if !b.gap { return }
+    b.gap = false
+    if !b.lines.is_empty() && !is_blank(b.lines[b.lines.len() - 1]) { b.lines.push(RichLine { is_quote: b.gap_in_quote }) }
+}
+
+priv fn RichBuilder.line_break(mut b: RichBuilder) {
+    if !b.cur.is_empty() || !b.marker.is_empty() { b.end_line(); return }
+    if b.pre > 0 { b.apply_gap() }
+    b.gap = false
+    b.lines.push(RichLine { is_quote: b.quote > 0, is_code: b.pre > 0 })
+}
+
+priv fn RichBuilder.end_line(mut b: RichBuilder) {
+    let spans = std.mem.take(mut b.cur); let marker = std.mem.take(mut b.marker); let is_code = b.pre > 0
+    if marker.is_empty() && !is_code && only_spaces(spans) { return }
+    if spans.is_empty() && marker.is_empty() { return }
+    b.apply_gap()
+    let is_quote = b.quote > 0
+    let limit = if b.width == 0 { std.u64.MAX } else { b.width }
+    if is_quote { limit = if limit > 3 { limit - 2 } else { 1 } }
+    let list_ind = if b.lists.is_empty() { 0u64 } else { b.lists[b.lists.len() - 1].hang }
+    let hang = std.num.min(list_ind + 2 * dec(b.quote), limit / 2)
+    let mw = text_width(marker)
+    let w = LineWrapper { limit, indent: if hang >= mw { hang - mw } else { 0u64 }, hang, is_quote, is_code }
+    if !marker.is_empty() { w.used = mw; w.row.push(RichSpan { text: move marker, style: .Muted }) }
+    w.wrap(spans)
+    std.Vec.append_move(mut b.lines, std.mem.take(mut w.lines))
+}
+
+priv fn only_spaces(spans: Vec<RichSpan>) -> bool {
+    for s in spans { for c in s.text.chars() { let cp: u32 = c; if cp != ' ' && cp != 0xA0 { return false } } }
+    true
+}
+
+priv struct LineWrapper {
+    priv limit: u64, priv indent: u64, priv hang: u64, priv is_quote: bool, priv is_code: bool
+    priv lines: Vec<RichLine> = [], priv row: Vec<RichSpan> = [], priv used: u64 = 0, priv has_text: bool = false
+    priv word: Vec<RichSpan> = [], priv word_width: u64 = 0, priv space: Option<(RichStyle, str)> = .None
+}
+
+priv fn LineWrapper.room(w: LineWrapper) -> u64 { let t = w.indent + w.used; if w.limit > t { w.limit - t } else { 0 } }
+
+priv fn LineWrapper.wrap(mut w: LineWrapper, spans: Vec<RichSpan>) {
+    for s in spans {
+        let i = 0u64
+        while i < s.text.len() {
+            let end = std.text.next_grapheme(s.text, i); let cl = "${s.text[i..end]}"; i = end
+            if w.is_code { w.put_cluster(cl, s) }
+            else if cl == " " { w.end_word(); if w.has_text { w.space = .Some((s.style, s.href.clone())) } }
+            else { let sh = if cl == "\u{A0}" { " " } else { cl }; w.word_width += text_width(sh); push_span(mut w.word, sh, s.style, s.href) }
+        }
+    }
+    w.end_word(); w.end_row()
+}
+
+priv fn LineWrapper.end_word(mut w: LineWrapper) {
+    if w.word.is_empty() { return }
+    let word = std.mem.take(mut w.word); let width = std.mem.take(mut w.word_width); let gap = std.mem.take(mut w.space)
+    let lead = if gap.is_some() { 1u64 } else { 0u64 }
+    if w.has_text && w.room() < width + lead { w.end_row() }
+    else if gap is .Some((st, href)) { push_span(mut w.row, " ", st, href); w.used += 1 }
+    w.has_text = true
+    if width <= w.room() {
+        for s in word { push_span(mut w.row, s.text, s.style, s.href) }
+        w.used += width; return
+    }
+    for s in word {
+        let i = 0u64
+        while i < s.text.len() { let end = std.text.next_grapheme(s.text, i); w.put_cluster("${s.text[i..end]}", s); i = end }
+    }
+}
+
+priv fn LineWrapper.put_cluster(mut w: LineWrapper, cl: str, from: RichSpan) {
+    let width = text_width(cl)
+    if w.used > 0 && w.room() < width { w.end_row() }
+    push_span(mut w.row, cl, from.style, from.href)
+    w.used += width; w.has_text = true
+}
+
+priv fn LineWrapper.end_row(mut w: LineWrapper) {
+    if w.row.is_empty() { return }
+    w.lines.push(RichLine { spans: std.mem.take(mut w.row), indent: w.indent, is_quote: w.is_quote, is_code: w.is_code })
+    w.indent = w.hang; w.used = 0; w.has_text = false
+}

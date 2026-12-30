@@ -1,0 +1,103 @@
+# Alpha & Beta Testing Guide
+
+Thanks for testing **lazycamp**! This 5-minute guide gets you installed, connected safely, and reporting high-signal feedback.
+
+---
+
+## 1. Install (30 seconds)
+
+### Omarchy Linux / Linux `x86_64` (includes theme-adaptable icons & launcher)
+```sh
+curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts/install.sh | sh
+```
+
+### macOS (Apple Silicon & Intel), Linux `aarch64`, or BSD (Cosmopolitan Fat APE)
+```sh
+curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts/install.sh | sh -s -- --ape
+```
+
+### Windows (`x86_64` / `aarch64`)
+Download `lazycamp.com` from the latest GitHub Release and run it directly in Windows Terminal (`.\lazycamp.com doctor`, `.\lazycamp.com`).
+
+---
+
+## 2. Connect Your Basecamp Account
+
+**Easiest path (auto-detected):** if you already use the official [`basecamp` CLI](https://github.com/basecamp/basecamp-cli):
+```sh
+basecamp auth login
+lazycamp doctor --check-api
+```
+
+**Or use a Bearer access token directly:**
+```sh
+lazycamp auth token <your_access_token>
+lazycamp doctor --check-api
+```
+
+**Have multiple Basecamp accounts?**
+```sh
+lazycamp auth accounts
+lazycamp auth account <account_id>
+# Or override for a single run:
+lazycamp --account <account_id>
+```
+
+---
+
+## 3. Start in Safe Read-Only Mode First
+
+If you're testing against a live company Basecamp account, launch in read-only mode first so accidental keypresses (`Space`, `H`/`L`, `e`, `a`) cannot mutate anything:
+
+```sh
+lazycamp --read-only
+```
+
+You'll see `RO · lazycamp` in the bottom-right status bar. Once you're comfortable with the shortcuts (`?`), relaunch with `lazycamp` to test writes.
+
+---
+
+## 4. Five-Minute Test Checklist
+
+Please try these flows and let us know what felt great, slow, confusing, or broken:
+
+1. **Cold start & cached restart**: Launch `lazycamp`, time how quickly Assignments + Projects appear, quit (`q`), and relaunch — the second start should be instant from local cache.
+2. **4-panel navigation & zoom**: Jump between `[1]─Workspace`, `[2]─Projects`, `[3]─Main`, and `[4]─Details` (`1`–`4`, `h`/`l`, `j`/`k`), toggle zoom (`+` / `_`), and open `Ctrl+K` fuzzy jump.
+3. **Universal `/` search**:
+   - Press `/` in `[2]─Projects` to filter projects.
+   - Open a long Document or Message, focus `[4]─Details` (`4` or `Enter`), press `/`, type a word, and cycle matches with `n` / `N`.
+4. **Calendar & Schedule**: Open **`Calendar`** in `[1]─Workspace`, navigate days/weeks (`h/j/k/l`), step months (`<` / `>`), jump back to Today (`t`), switch between Month Grid and Agenda (`]` or `v`), inspect event participants & `Join meeting` links in `[4]─Details`, and try `a` / `e` / `D` on a test event.
+5. **Project tools**: Press `[` / `]` inside a project to step through To-dos, Hill Chart, Card Table, Messages, Campfire, Schedule, Check-ins, and Docs & Files (open a nested folder with `Enter`, go up with `Esc`).
+6. **External links**: Press `o` (open in Basecamp), `O` (extract external links from the item), or click a rendered link in your terminal.
+7. **Omarchy live themes & icons** (Omarchy users) or `--theme blood`:
+   - Switch Omarchy themes (`omarchy theme set ...`) while `lazycamp` is open — the TUI palette should hot-reload within ~500 ms.
+   - Switch Omarchy icon sets (`omarchy icons set Papercraft` / `Arcade` / `Original`) and check the launcher (`Super + Space`) and window titlebar icon.
+8. **Writes (optional, without `--read-only`)**: Complete & undo (`Space`, `u`) a test to-do, add a boost (`b`), add/edit/trash a test calendar event (`a`/`e`/`D`), or post a comment (`c`) on a scratch item.
+
+---
+
+## 5. Known Alpha Limitations
+
+These are already tracked in [ROADMAP.md](ROADMAP.md)—no need to re-report unless you hit a crash:
+
+- **Single-line inline composer** for quick comments, to-dos, cards, events, and chat (full multi-line `$EDITOR` authoring is planned).
+- **Read-only attachments**: Files and uploads open via browser (`o`); direct TUI file downloads and uploads are not wired yet.
+- **No in-TUI global server search yet**: `/` filters the active pane/document; full cross-account server search is planned (or use `basecamp search <query>` via official `basecamp-cli`).
+
+---
+
+## 6. How to Report Bugs or Feedback
+
+When filing a bug, attach the redacted diagnostic output (safe for public issues—masks your account ID and home directory):
+
+```sh
+lazycamp doctor --check-api --redact
+```
+
+If something fails inside the TUI (unexpected HTTP status, slow endpoint, or failed mutation), reproduce it with redacted diagnostic logging enabled:
+
+```sh
+LAZYCAMP_LOG=/tmp/lazycamp.log lazycamp
+```
+
+Then open a [Bug Report](https://github.com/shawnyeager/lazycamp/issues/new?template=bug_report.yml) or share impressions via [Alpha Feedback](https://github.com/shawnyeager/lazycamp/issues/new?template=alpha_feedback.yml).

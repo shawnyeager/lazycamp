@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a crash, layout glitch, auth issue, or Basecamp API mismatch
+labels: ["bug", "alpha"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing **lazycamp**! Please run `lazycamp doctor --check-api --redact` and paste the output below so we can reproduce quickly.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+      placeholder: Opening a Docs & Files folder with 50+ items showed...
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch `lazycamp`
+        2. Press `2`, select project, press `Enter`
+        3. Press `]` to switch to...
+    validations:
+      required: true
+  - type: dropdown
+    id: build
+    attributes:
+      label: Build type
+      options:
+        - Omarchy Linux native (x86_64)
+        - Cosmopolitan Fat APE (lazycamp.com)
+        - Built from source
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `lazycamp doctor --check-api --redact`
+      description: Redacts your Basecamp account ID and home directory automatically.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Optional `LAZYCAMP_LOG` excerpt (redacted)
+      description: If reproducible, run `LAZYCAMP_LOG=/tmp/lazycamp.log lazycamp` and paste relevant lines.
+      render: shell
+    validations:
+      required: false

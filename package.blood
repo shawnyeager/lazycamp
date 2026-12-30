@@ -1,0 +1,32 @@
+Package {
+    name: "lazycamp"
+    version: "0.1.0"
+    entry: "lazycamp.main"
+    toolchain: "0.0.28"
+    deps: [
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "toml", source: .Blood }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "bc_host_*",
+            "bc_term_*",
+            "bc_fs_*",
+            "bc_http_*",
+            "bc_os_*"
+        ]
+        linux: Link {
+            c_sources: [
+                "host/host_os.c",
+                "host/host_term.c",
+                "host/host_net.c"
+            ]
+            include_dirs: ["host", ".toolchain/mbedtls/include"]
+            c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter"]
+            lib_dirs: [".toolchain/mbedtls/lib-linux-x86_64"]
+            libs: ["mbedtls", "pthread"]
+        }
+    } }
+}

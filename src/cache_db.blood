@@ -1,0 +1,66 @@
+/// Local-first offline snapshot cache persisted atomically via `HostBridge` (`~/.cache/lazycamp/cache-<account>.json`, mode 0600).
+namespace lazycamp
+
+@derive(std.Json)
+priv struct CacheEntry {
+    pub scope: str = ""
+    pub payload: str = ""
+    pub updated_ms: i64 = 0
+}
+
+@derive(std.Json)
+priv struct CacheFile {
+    pub version: i64 = 1
+    pub entries: Vec<CacheEntry> = []
+}
+
+priv fn read_cache_file(path: str) -> CacheFile needs { HostBridge } {
+    if path.is_empty() { return CacheFile {} }
+    let .Some(raw) = host_read_file_text(path) else { return CacheFile {} }
+    std.json.decode<CacheFile>(raw) catch { std.json.Bad { .. } => CacheFile {} }
+}
+
+/// Write one named JSON snapshot atomically.
+pub fn cache_put_snapshot(path: str, scope: str, payload: str, now_ms: i64) -> bool needs { HostBridge } {
+    cache_put_batch(path, [(scope.clone(), payload.clone())], now_ms)
+}
+
+/// Batch-upsert `(scope, payload)` snapshots and persist in one atomic write (`tmp` + `fsync` + `rename`, mode 0600).
+pub fn cache_put_batch(path: str, items: Vec<(str, str)>, now_ms: i64) -> bool needs { HostBridge } {
+    if items.is_empty() || path.is_empty() { return true }
+    let cf = read_cache_file(path)
+    for item in items {
+        let updated = for e in mut cf.entries {
+            if e.scope == item.0 {
+                e.payload = item.1.clone()
+                e.updated_ms = now_ms
+                break true
+            }
+        } else { false }
+        if !updated { cf.entries.push(CacheEntry { scope: item.0.clone(), payload: item.1.clone(), updated_ms: now_ms }) }
+    }
+    host_write_file_text(path, std.json.encode(cf), 0o600)
+}
+
+/// Load all cached `(scope, payload, updated_ms)` entries in one read.
+pub fn cache_load_all(path: str) -> Vec<(str, str, i64)> needs { HostBridge } {
+    [ (e.scope.clone(), e.payload.clone(), e.updated_ms) for e in read_cache_file(path).entries if !e.scope.is_empty() ]
+}
+
+pub fn cache_db_path(platform: PlatformInfo, account_id: i64) -> str {
+    "${platform.cache_dir}/cache-${if account_id > 0 { "${account_id}" } else { "default" }}.json"
+}
+
+test "offline snapshot cache round-trips and updates atomically" {
+    provide { HostBridge, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("lazycamp-cache-") catch { std.sys.IoError { .. } => { assert false; return } }
+        let tmp = dir.join("cache.json") catch { std.sys.IoError { .. } => { dir.close_quiet(); assert false; return } }
+        assert cache_put_batch(tmp, [("projects", "[{\"id\":42,\"name\":\"Northstar\"}]"), ("me", "{\"id\":7,\"name\":\"Maya\"}")], 1_798_588_800_000)
+        assert cache_put_snapshot(tmp, "me", "{\"id\":7,\"name\":\"Maya L\"}", 1_798_588_900_000)
+        let all = cache_load_all(tmp)
+        assert all.len() == 2
+        assert all.any { r => r.0 == "projects" && r.1.contains("Northstar") && r.2 == 1_798_588_800_000 }
+        assert all.any { r => r.0 == "me" && r.1.contains("Maya L") && r.2 == 1_798_588_900_000 }
+        dir.close_quiet()
+    }
+}

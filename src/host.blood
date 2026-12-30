@@ -1,0 +1,199 @@
+/// Cross-platform Host FFI bridge and lean Blood wrappers (native Omarchy & Cosmopolitan APE).
+namespace lazycamp
+
+priv const HOST_MAX_BUF: u64 = 33_554_432
+
+pub shareable extern service HostBridge {
+    fn platform_info(mut out: [u8]) -> i64 = "bc_host_platform_info"
+    fn get_env(name: [u8], mut out: [u8]) -> i64 = "bc_host_get_env"
+    fn get_args(mut out: [u8]) -> i64 = "bc_host_get_args"
+    fn wall_ms() -> i64 = "bc_host_wall_ms"
+    fn mono_ms() -> i64 = "bc_host_mono_ms"
+    fn utc_offset_s(epoch_s: i64) -> i64 = "bc_host_utc_offset_s"
+    fn sleep_ms(ms: i64) = "bc_host_sleep_ms"
+    fn log_line(msg: [u8]) = "bc_host_log"
+
+    fn term_is_tty() -> i32 = "bc_term_is_tty"
+    fn term_enter_raw() -> i32 = "bc_term_enter_raw"
+    fn term_leave_raw() = "bc_term_leave_raw"
+    fn term_size() -> i64 = "bc_term_size"
+    fn term_was_resized() -> i32 = "bc_term_was_resized"
+    fn term_read_input(mut out: [u8], timeout_ms: i32) -> i64 = "bc_term_read_input"
+    fn term_write_out(data: [u8]) -> i64 = "bc_term_write_out"
+    fn term_write_err(data: [u8]) -> i64 = "bc_term_write_err"
+
+    fn fs_read_file(path: [u8], mut out: [u8]) -> i64 = "bc_fs_read_file"
+    fn fs_write_file(path: [u8], data: [u8], mode: i32) -> i32 = "bc_fs_write_file"
+    fn fs_delete_file(path: [u8]) -> i32 = "bc_fs_delete_file"
+    fn fs_file_mtime(path: [u8]) -> i64 = "bc_fs_file_mtime"
+
+    fn http_request(req_bin: [u8], mut resp_out: [u8]) -> i64 = "bc_http_request"
+
+    fn os_open_url(url: [u8]) -> i32 = "bc_os_open_url"
+    fn os_basecamp_cli_token(mut out: [u8]) -> i64 = "bc_os_basecamp_cli_token"
+}
+
+pub struct PlatformInfo {
+    pub os: str = "linux"
+    pub arch: str = "x86_64"
+    pub cosmopolitan: bool = false
+    pub omarchy: bool = false
+    pub distro: str = ""
+    pub home: str = "/tmp"
+    pub config_dir: str = "/tmp/.config/lazycamp"
+    pub cache_dir: str = "/tmp/.cache/lazycamp"
+    pub zip_assets: bool = false
+}
+
+pub struct HttpResponse {
+    pub status: i32 = 0
+    pub headers_json: str = "{}"
+    pub body: str = ""
+    pub error: str = ""
+}
+
+pub fn host_write_out(s: str) needs { HostBridge } { let _ = HostBridge.term_write_out(s) }
+pub fn host_write_err(s: str) needs { HostBridge } { let _ = HostBridge.term_write_err(s) }
+pub fn host_println(s: str) needs { HostBridge } { host_write_out("${s}\n") }
+pub fn host_eprintln(s: str) needs { HostBridge } { host_write_err("${s}\n") }
+pub fn host_wall_ms() -> i64 needs { HostBridge } { HostBridge.wall_ms() }
+pub fn host_mono_ms() -> i64 needs { HostBridge } { HostBridge.mono_ms() }
+pub fn host_sleep_ms(ms: i64) needs { HostBridge } { HostBridge.sleep_ms(ms) }
+pub fn host_log(msg: str) needs { HostBridge } { HostBridge.log_line(msg) }
+pub fn host_write_file_text(path: str, content: str, mode: i32) -> bool needs { HostBridge } { HostBridge.fs_write_file(path, content, mode) == 0 }
+pub fn host_delete_file(path: str) -> bool needs { HostBridge } { HostBridge.fs_delete_file(path) == 0 }
+pub fn host_file_mtime(path: str) -> i64 needs { HostBridge } { HostBridge.fs_file_mtime(path) }
+pub fn host_term_is_tty() -> bool needs { HostBridge } { HostBridge.term_is_tty() != 0 }
+
+/// Retry a growing C buffer call until it fits (handles `-needed` protocol cleanly).
+priv fn host_buf_call(init_cap: u64, call: |mut [u8]| -> i64) -> Option<Vec<u8>> {
+    let cap = init_cap
+    for _ in 0..4 {
+        let buf = Vec.filled(cap, 0u8)
+        let rc = call(mut buf.view_of_mut())
+        if rc >= 0 {
+            buf.truncate(rc.to_u64())
+            return .Some(move buf)
+        }
+        if rc == -1 { return .None }
+        let needed = (-rc).to_u64()
+        if needed > HOST_MAX_BUF { return .None }
+        cap = needed + 64
+    }
+    .None
+}
+
+/// The system zone, read from before Basecamp's first records to two years ahead.
+pub fn host_zone(now_ms: i64) -> Zone needs { HostBridge } {
+    let step: i64 = 1_814_400 // 21 days (shorter than any real-world DST window, 3x fewer FFI calls)
+    let at: i64 = 1_041_379_200 // 2003-01-01
+    let offset = HostBridge.utc_offset_s(at)
+    let changes: Vec<(i64, i64)> = [(std.i64.MIN, offset)]
+    while at < now_ms / 1000 + 36 * step {
+        let next = HostBridge.utc_offset_s(at + step)
+        if next != offset {
+            let before = at
+            let after = at + step
+            while after - before > 1 {
+                let mid = before + (after - before) / 2
+                if HostBridge.utc_offset_s(mid) == offset { before = mid } else { after = mid }
+            }
+            changes.push((after, next))
+            offset = next
+        }
+        at += step
+    }
+    Zone { changes: move changes }
+}
+
+pub fn host_env(name: str) -> Option<str> needs { HostBridge } {
+    let .Some(b) = host_buf_call(1024u64) { mut out => HostBridge.get_env(name, mut out) } else { return .None }
+    .Some(std.text.from_utf8_lossy(b.view_of()))
+}
+
+pub fn host_args() -> Vec<str> needs { HostBridge } {
+    let out: Vec<str> = []
+    let .Some(buf) = host_buf_call(8192u64) { mut dst => HostBridge.get_args(mut dst) } else { return out }
+    let s = buf.view_of()
+    let start = 0u64
+    for i in 0..s.len() {
+        if s[i] == 0u8 {
+            out.push(std.text.from_utf8_lossy(s[start..i]))
+            start = i + 1
+        }
+    }
+    if start < s.len() { out.push(std.text.from_utf8_lossy(s[start..s.len()])) }
+    out
+}
+
+pub fn host_platform_json() -> str needs { HostBridge } {
+    let .Some(b) = host_buf_call(4096u64) { mut out => HostBridge.platform_info(mut out) } else { return "{}" }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn host_read_file_bytes(path: str) -> Option<Vec<u8>> needs { HostBridge } {
+    host_buf_call(65_536u64) { mut out => HostBridge.fs_read_file(path, mut out) }
+}
+
+pub fn host_read_file_text(path: str) -> Option<str> needs { HostBridge } {
+    let .Some(b) = host_read_file_bytes(path) else { return .None }
+    .Some(std.text.from_utf8_lossy(b.view_of()))
+}
+
+pub fn host_term_size() -> (u64, u64) needs { HostBridge } {
+    let packed = HostBridge.term_size().to_u64()
+    let cols = (packed >> 32) & 0xFFFF_FFFFu64
+    let rows = packed & 0xFFFF_FFFFu64
+    (if cols == 0 { 120u64 } else { cols }, if rows == 0 { 36u64 } else { rows })
+}
+
+priv fn push_len_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_u32_le(s.len().to_u32())
+    out.push_str(s)
+}
+
+pub fn encode_http_req(
+    method: str,
+    url: str,
+    headers: Vec<(str, str)>,
+    body: str,
+    timeout_ms: i64,
+    follow_redirects: bool,
+) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128 + url.len() + body.len())
+    out.push_u32_le(if timeout_ms > 0 { timeout_ms.to_u32() } else { 15000 })
+    out.push_byte(if follow_redirects { 1 } else { 0 })
+    push_len_str(mut out, method)
+    push_len_str(mut out, url)
+    out.push_u32_le(headers.len().to_u32())
+    for h in headers {
+        push_len_str(mut out, h.0)
+        push_len_str(mut out, h.1)
+    }
+    push_len_str(mut out, body)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn host_http_call(req_bin: [u8]) -> HttpResponse needs { HostBridge } {
+    let .Some(buf) = host_buf_call(262_144u64) { mut out => HostBridge.http_request(req_bin, mut out) } else {
+        return HttpResponse { error: "transport error" }
+    }
+    if buf.len() < 16 { return HttpResponse { error: "transport error" } }
+    let r = std.bytes.Reader.new(buf.view_of())
+    let status = (r.u32_le() ?? 0u32).to_i32()
+    let hlen = (r.u32_le() ?? 0u32).to_u64()
+    let blen = (r.u32_le() ?? 0u32).to_u64()
+    let elen = (r.u32_le() ?? 0u32).to_u64()
+    HttpResponse {
+        status,
+        headers_json: std.text.from_utf8_lossy(r.take(hlen) ?? b""),
+        body: std.text.from_utf8_lossy(r.take(blen) ?? b""),
+        error: std.text.from_utf8_lossy(r.take(elen) ?? b""),
+    }
+}
+
+pub fn host_basecamp_cli_token() -> Option<str> needs { HostBridge } {
+    let .Some(b) = host_buf_call(4096u64) { mut out => HostBridge.os_basecamp_cli_token(mut out) } else { return .None }
+    let s = std.text.from_utf8_lossy(b.view_of()).trim()
+    if s.is_empty() { .None } else { .Some(move s) }
+}

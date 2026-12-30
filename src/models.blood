@@ -1,0 +1,209 @@
+/// Basecamp 4/5 domain models and compact display helpers.
+/// Every field has a default; `comments_count`/`cards_count` of -1 means unknown (0 means none).
+namespace lazycamp
+
+@derive(std.Eq, std.Json) pub struct BcAccount {
+    pub id: i64 = 0, pub name: str = "", pub product: str = "", pub href: str = "", pub app_href: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcIdentity {
+    pub id: i64 = 0, pub first_name: str = "", pub last_name: str = "", pub email: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcAuthInfo {
+    pub identity: BcIdentity = BcIdentity {}, pub accounts: Vec<BcAccount> = [], pub expires_at: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcPerson {
+    pub id: i64 = 0, pub name: str = "", pub email: str = "", pub title: str = "", pub company: str = "", pub avatar_url: str = ""
+    pub admin: bool = false, pub owner: bool = false, pub client: bool = false
+    pub time_zone: str = "", pub bio: str = "", pub location: str = "", pub ooo_back_on: str = "", pub attachable_sgid: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcDockTool {
+    pub id: i64 = 0, pub title: str = "", pub name: str = "", pub enabled: bool = false, pub position: i64 = 0, pub url: str = "", pub app_url: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcProject {
+    pub id: i64 = 0, pub name: str = "", pub description: str = "", pub status: str = "", pub purpose: str = ""
+    pub starred: bool = false, pub bookmarked: bool = false, pub color: str = "", pub updated_at: str = "", pub created_at: str = "", pub app_url: str = ""
+    pub dock: Vec<BcDockTool> = [], pub people_count: i64 = 0, pub people_sample: Vec<BcPerson> = [], pub clients_enabled: bool = false
+}
+
+@derive(std.Eq, std.Json) pub struct BcTodoSet {
+    pub id: i64 = 0, pub title: str = "", pub completed_ratio: str = "", pub todolists_count: i64 = 0, pub todos_count: i64 = 0
+    pub todolists_url: str = "", pub hill_chart_url: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcTodoList {
+    pub id: i64 = 0, pub title: str = "", pub name: str = "", pub description: str = "", pub completed: bool = false, pub completed_ratio: str = ""
+    pub color: str = "", pub position: i64 = 0, pub todos_url: str = "", pub groups_url: str = "", pub comments_count: i64 = 0, pub boosts_count: i64 = 0
+    pub tracked: bool = false, pub parent_title: str = "", pub is_todoset: bool = false
+}
+
+@derive(std.Eq, std.Json) pub struct BcSubtask {
+    pub id: i64 = 0, pub parent_id: i64 = 0, pub title: str = "", pub completed: bool = false, pub due_on: str = ""
+    pub assignees: Vec<BcPerson> = [], pub position: i64 = 0
+}
+
+@derive(std.Eq, std.Json) pub struct BcTodo {
+    pub id: i64 = 0, pub todolist_id: i64 = 0, pub project_id: i64 = 0, pub content: str = "", pub description: str = ""
+    pub completed: bool = false, pub status: str = "", pub starts_on: str = "", pub due_on: str = ""
+    pub assignees: Vec<BcPerson> = [], pub creator: BcPerson = BcPerson {}, pub comments_count: i64 = -1, pub boosts_count: i64 = 0
+    pub subtasks_count: i64 = 0, pub subtasks_completed: i64 = 0, pub steps: Vec<BcSubtask> = [], pub position: i64 = 0
+    pub app_url: str = "", pub created_at: str = "", pub updated_at: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcHillDot {
+    pub id: i64 = 0, pub label: str = "", pub color: str = "", pub position: i64 = 0, pub app_url: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcHillChart {
+    pub todoset_id: i64 = 0, pub enabled: bool = false, pub stale: bool = false, pub updated_at: str = "", pub dots: Vec<BcHillDot> = []
+}
+
+@derive(std.Eq, std.Json) pub struct BcCard {
+    pub id: i64 = 0, pub column_id: i64 = 0, pub project_id: i64 = 0, pub title: str = "", pub content: str = ""
+    pub completed: bool = false, pub due_on: str = "", pub position: i64 = 0, pub assignees: Vec<BcPerson> = [], pub creator: BcPerson = BcPerson {}
+    pub comments_count: i64 = -1, pub boosts_count: i64 = 0, pub subtasks_count: i64 = 0, pub subtasks_completed: i64 = 0
+    pub steps: Vec<BcSubtask> = [], pub app_url: str = "", pub updated_at: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcCardColumn {
+    pub id: i64 = 0, pub title: str = "", pub kind: str = "", pub color: str = "", pub description: str = ""
+    pub position: i64 = 0, pub cards_count: i64 = -1, pub cards_url: str = "", pub on_hold_count: i64 = 0, pub cards: Vec<BcCard> = []
+}
+
+@derive(std.Eq, std.Json) pub struct BcCardTable {
+    pub id: i64 = 0, pub title: str = "", pub columns: Vec<BcCardColumn> = []
+}
+
+@derive(std.Eq, std.Json) pub struct BcChatLine {
+    pub id: i64 = 0, pub chat_id: i64 = 0, pub content: str = "", pub line_type: str = "", pub created_at: str = ""
+    pub creator: BcPerson = BcPerson {}, pub boosts_count: i64 = 0, pub boosts: Vec<BcBoost> = []
+    pub attachment_name: str = "", pub attachment_size: i64 = 0
+}
+
+@derive(std.Eq, std.Json) pub struct BcPing {
+    pub id: i64 = 0, pub title: str = "", pub named: bool = false, pub lines_url: str = "", pub updated_at: str = ""
+    pub people: Vec<BcPerson> = [], pub last_preview: str = "", pub unread_count: i64 = 0
+}
+
+@derive(std.Eq, std.Json) pub struct BcMessage {
+    pub id: i64 = 0, pub board_id: i64 = 0, pub project_id: i64 = 0, pub subject: str = "", pub content: str = "", pub status: str = ""
+    pub pinned: bool = false, pub category_name: str = "", pub category_icon: str = "", pub creator: BcPerson = BcPerson {}
+    pub comments_count: i64 = -1, pub boosts_count: i64 = 0, pub created_at: str = "", pub updated_at: str = "", pub app_url: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcScheduleEntry {
+    pub id: i64 = 0, pub schedule_id: i64 = 0, pub project_id: i64 = 0, pub project_name: str = "", pub kind: str = ""
+    pub summary: str = "", pub description: str = ""
+    pub starts_at: str = "", pub ends_at: str = "", pub all_day: bool = false, pub highlighted: bool = false, pub join_url: str = ""
+    pub participants: Vec<BcPerson> = [], pub creator: BcPerson = BcPerson {}, pub comments_count: i64 = -1, pub boosts_count: i64 = 0, pub app_url: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcQuestion {
+    pub id: i64 = 0, pub questionnaire_id: i64 = 0, pub title: str = "", pub schedule_summary: str = "", pub paused: bool = false
+    pub answers_count: i64 = 0, pub answers_url: str = "", pub creator: BcPerson = BcPerson {}
+}
+
+@derive(std.Eq, std.Json) pub struct BcQuestionAnswer {
+    pub id: i64 = 0, pub question_id: i64 = 0, pub group_on: str = "", pub content: str = "", pub creator: BcPerson = BcPerson {}
+    pub comments_count: i64 = 0, pub boosts_count: i64 = 0, pub created_at: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcVault {
+    pub id: i64 = 0, pub parent_id: i64 = 0, pub title: str = "", pub documents_count: i64 = 0, pub uploads_count: i64 = 0
+    pub vaults_count: i64 = 0, pub documents_url: str = "", pub uploads_url: str = "", pub vaults_url: str = "", pub app_url: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcDocument {
+    pub id: i64 = 0, pub vault_id: i64 = 0, pub project_id: i64 = 0, pub title: str = "", pub content: str = "", pub status: str = ""
+    pub creator: BcPerson = BcPerson {}, pub comments_count: i64 = -1, pub boosts_count: i64 = 0, pub updated_at: str = "", pub app_url: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcUpload {
+    pub id: i64 = 0, pub vault_id: i64 = 0, pub title: str = "", pub filename: str = "", pub content_type: str = "", pub byte_size: i64 = 0
+    pub description: str = "", pub download_url: str = "", pub creator: BcPerson = BcPerson {}, pub comments_count: i64 = -1, pub created_at: str = "", pub app_url: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcComment {
+    pub id: i64 = 0, pub recording_id: i64 = 0, pub content: str = "", pub creator: BcPerson = BcPerson {}
+    pub created_at: str = "", pub updated_at: str = "", pub boosts_count: i64 = 0, pub boosts: Vec<BcBoost> = []
+}
+
+@derive(std.Eq, std.Json) pub struct BcBoost {
+    pub id: i64 = 0, pub content: str = "", pub booster_name: str = "", pub booster_id: i64 = 0, pub created_at: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcNotification {
+    pub id: i64 = 0, pub section: str = "", pub title: str = "", pub kind: str = "", pub bucket_name: str = "", pub creator_name: str = ""
+    pub excerpt: str = "", pub unread: bool = false, pub unread_count: i64 = 0, pub readable_sgid: str = ""
+    pub app_url: str = "", pub updated_at: str = "", pub recording_id: i64 = 0, pub project_id: i64 = 0
+}
+
+@derive(std.Eq, std.Json) pub struct BcAssignment {
+    pub id: i64 = 0, pub title: str = "", pub kind: str = "", pub project_id: i64 = 0, pub project_name: str = "", pub list_name: str = ""
+    pub due_on: str = "", pub priority: bool = false, pub completed: bool = false, pub comments_count: i64 = -1, pub app_url: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcActivityEvent {
+    pub id: i64 = 0, pub kind: str = "", pub action: str = "", pub target: str = "", pub title: str = "", pub excerpt: str = ""
+    pub creator_name: str = "", pub project_id: i64 = 0, pub project_name: str = "", pub created_at: str = "", pub app_url: str = ""
+}
+
+pub fn BcPerson.initials(p: BcPerson) -> str {
+    let first = ""; let last = ""
+    for word in p.name.split(" ") {
+        for c in word.chars() {
+            let cp: u32 = c
+            if first.is_empty() { first = std.text.from_scalar(cp) } else { last = std.text.from_scalar(cp) }
+            break
+        }
+    }
+    if first.is_empty() { "?" } else { first.push(last); std.text.upper(first) }
+}
+
+pub fn BcProject.find_tool(p: BcProject, name: str) -> Option<BcDockTool> {
+    for tool in p.enabled_tools() { if tool.name == name { return .Some(tool.clone()) } }
+    .None
+}
+
+pub fn BcProject.enabled_tools(p: BcProject) -> Vec<BcDockTool> {
+    let tools = [tool.clone() for tool in p.dock if tool.enabled]
+    tools.sort_by { (a: BcDockTool, b: BcDockTool) -> Ordering => a.position.cmp(b.position) }
+    tools
+}
+
+pub fn parse_ratio(ratio: str) -> (i64, i64) {
+    let parts = ratio.split("/")
+    if parts.len() != 2 { return (0, 0) }
+    let done = parse_i64_or(parts[0].trim(), -1); let total = parse_i64_or(parts[1].trim(), -1)
+    if done < 0 || total < 0 { (0, 0) } else { (done, total) }
+}
+
+pub fn open_in_ratio(ratio: str) -> Option<i64> {
+    if ratio.is_empty() { return .None }
+    let (done, total) = parse_ratio(ratio)
+    .Some(if total > done { total - done } else { 0 })
+}
+
+pub fn parse_i64_or(s: str, fallback: i64) -> i64 { std.num.parse_i64(s) ?? fallback }
+
+pub fn format_bytes(n: i64) -> str {
+    if n <= 0 { return "0 B" }
+    if n < 1024 { return "$n B" }
+    let units = ["KB", "MB", "GB", "TB", "PB", "EB"]; let size = n.to_f64() / 1024.0; let u = 0u64
+    while size >= 1023.5 && u < 5 { size = size / 1024.0; u += 1 }
+    let tenths = (size * 10.0 + 0.5).to_i64()
+    if tenths < 100 && tenths % 10 != 0 { "${tenths / 10}.${tenths % 10} ${units[u]}" } else { "${(size + 0.5).to_i64()} ${units[u]}" }
+}
+
+pub fn parse_iso_ms(iso: str) -> Option<i64> {
+    if iso.len() == 10 {
+        let d = std.time.parse_date(iso) catch { std.Malformed { .. } => return .None }
+        return .Some(std.time.days_from_civil(d) * 86_400_000)
+    }
+    let t = std.time.parse_rfc3339(iso) catch { std.Malformed { .. } => return .None }
+    .Some(t.ns / 1_000_000)
+}

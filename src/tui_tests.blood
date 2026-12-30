@@ -1,0 +1,667 @@
+/// Mechanical craft-floor and interaction test suite using Blood 0.0.28's first-party
+/// `tui.TestApp`, `tui.lint_layout`, `tui.audit_frame`, and `tui.audit_focus` across all
+/// LazyGit 4-panel views, focus states, zoom modes, and breakpoints.
+namespace lazycamp
+
+priv fn make_fixture_store() -> WorkspaceStore {
+    let maya = BcPerson { id: 1, name: "Maya Lin", title: "Lead", company: "Northstar", email: "maya@example.com" }
+    let elena = BcPerson { id: 2, name: "Elena Rostova", title: "Design", company: "Northstar", email: "elena@example.com" }
+    let p1 = BcProject {
+        id: 49254752,
+        name: "Northstar",
+        description: "Core delivery workspace",
+        color: "aqua",
+        dock: [
+            BcDockTool { id: 101, name: "todoset", title: "To-dos", enabled: true },
+            BcDockTool { id: 102, name: "kanban_board", title: "Card Table", enabled: true },
+            BcDockTool { id: 103, name: "message_board", title: "Message Board", enabled: true },
+            BcDockTool { id: 104, name: "chat", title: "Campfire", enabled: true },
+            BcDockTool { id: 105, name: "schedule", title: "Schedule", enabled: true },
+            BcDockTool { id: 107, name: "questionnaire", title: "Automatic Check-ins", enabled: true },
+            BcDockTool { id: 106, name: "vault", title: "Docs & Files", enabled: true },
+        ],
+    }
+    let p2 = BcProject {
+        id: 49269022,
+        name: "Atlas",
+        description: "Partner pipeline",
+        color: "blue",
+        dock: [
+            BcDockTool { id: 201, name: "todoset", title: "To-dos", enabled: true },
+            BcDockTool { id: 202, name: "kanban_board", title: "Card Table", enabled: true },
+        ],
+    }
+    let store = WorkspaceStore {
+        authenticated: true,
+        account_name: "Northstar",
+        me: maya.clone(),
+        projects: [p1, p2],
+        people: [maya.clone(), elena.clone()],
+        pings: [
+            BcPing { id: 8801, title: "Elena Rostova", people: [maya.clone(), elena.clone()], lines_url: "/chats/8801/lines.json", updated_at: "2026-12-30T08:00:00Z" },
+        ],
+        activity: [
+            BcActivityEvent { id: 7701, action: "completed", target: "Launch deck", creator_name: "Elena Rostova", project_name: "Northstar", created_at: "2026-12-30T08:00:00Z" },
+        ],
+        assignments: [
+            BcAssignment {
+                id: 501, title: "Finalize Q1 partner rollout", project_id: 49254752,
+                project_name: "Northstar", list_name: "Launch Checklist", due_on: "2026-12-28",
+                app_url: "https://3.basecamp.com/1234567/buckets/49254752/todos/501",
+            },
+            BcAssignment {
+                id: 502, title: "Review pricing deck", project_id: 49269022,
+                project_name: "Atlas", list_name: "Sales", due_on: "2026-12-30",
+            },
+            BcAssignment {
+                id: 503, title: "Audit billing webhooks", project_id: 49254752,
+                project_name: "Northstar", list_name: "Infra", due_on: "2027-01-04",
+            },
+        ],
+        notifications: [
+            BcNotification {
+                id: 601, section: "inbox", title: "Q1 Partner Notes", kind: "Message",
+                bucket_name: "Northstar", creator_name: "Elena Rostova",
+                excerpt: "Updated the rollout dates and attached the revised schedule.",
+                unread: true, updated_at: "2026-12-30T08:15:00Z", recording_id: 701,
+            },
+            BcNotification {
+                id: 602, section: "bubbles", title: "Contract redlines", kind: "Document",
+                bucket_name: "Atlas", creator_name: "Maya Lin",
+                unread: false, updated_at: "2026-12-29T18:00:00Z", recording_id: 702,
+            },
+        ],
+        unread_count: 1,
+        loaded_project_id: 49254752,
+        cur_todolists: [
+            BcTodoList { id: 301, title: "Launch Checklist", completed_ratio: "1/3" },
+        ],
+        cur_todos: [
+            BcTodo {
+                id: 501, todolist_id: 301,
+                content: "Finalize Q1 partner rollout", due_on: "2026-12-28",
+                assignees: [maya.clone()],
+                description: "<p>Confirm onboarding checklist before Friday.</p>",
+            },
+            BcTodo {
+                id: 504, todolist_id: 301,
+                content: "Send release notes", completed: true, due_on: "2026-12-26",
+                assignees: [elena.clone()],
+            },
+        ],
+        cur_hill_chart: BcHillChart {
+            todoset_id: 101, enabled: true,
+            dots: [
+                BcHillDot { id: 301, label: "Launch Checklist", color: "green", position: 72 },
+                BcHillDot { id: 302, label: "Billing Migration", color: "orange", position: 34 },
+            ],
+        },
+        cur_card_table: BcCardTable {
+            id: 102, title: "Delivery",
+            columns: [
+                BcCardColumn {
+                    id: 401, title: "Triage", color: "blue", cards_count: 1,
+                    cards: [BcCard { id: 801, column_id: 401, title: "Partner API onboarding", due_on: "2026-12-30", assignees: [maya.clone()], subtasks_completed: 1, subtasks_count: 2 }],
+                },
+                BcCardColumn {
+                    id: 402, title: "In Progress", color: "green", cards_count: 1,
+                    cards: [BcCard { id: 802, column_id: 402, title: "Enterprise SSO", assignees: [elena.clone()], comments_count: 2 }],
+                },
+            ],
+        },
+        cur_messages: [
+            BcMessage {
+                id: 701, subject: "Q1 Partner Notes",
+                content: "<h2>Summary</h2><p>Everything is on track for <strong>January 5</strong>.</p><blockquote><p>Keep the launch scope crisp.</p></blockquote>",
+                creator: elena.clone(), created_at: "2026-12-30T08:15:00Z", comments_count: 1,
+            },
+        ],
+        cur_chat_lines: [
+            BcChatLine { id: 901, content: "Ready to review the final rollout checklist.", creator: elena.clone(), created_at: "2026-12-30T08:10:00Z" },
+            BcChatLine { id: 902, content: "Looking at it now.", creator: maya.clone(), created_at: "2026-12-30T08:12:00Z" },
+        ],
+        cur_schedule: [
+            BcScheduleEntry { id: 951, schedule_id: 105, project_id: 49254752, project_name: "Northstar", kind: "event", summary: "Partner sync", starts_at: "2026-12-30T15:00:00Z", ends_at: "2026-12-30T16:00:00Z", join_url: "https://meet.example.com/sync", participants: [maya.clone(), elena.clone()], description: "<p>Weekly check-in.</p>" },
+        ],
+        global_schedule: [
+            BcScheduleEntry { id: 951, schedule_id: 105, project_id: 49254752, project_name: "Northstar", kind: "event", summary: "Partner sync", starts_at: "2026-12-30T15:00:00Z", ends_at: "2026-12-30T16:00:00Z", join_url: "https://meet.example.com/sync", participants: [maya.clone(), elena.clone()], description: "<p>Weekly check-in.</p>" },
+        ],
+        cur_questions: [
+            BcQuestion { id: 971, title: "What did you work on today?", schedule_summary: "Every weekday at 4pm", answers_count: 1 },
+        ],
+        cur_documents: [
+            BcDocument { id: 961, title: "Onboarding Runbook", content: "<p>Step-by-step partner setup.</p>", creator: elena.clone(), updated_at: "2026-12-29T16:00:00Z" },
+        ],
+        last_sync_ms: 1_798_618_800_000i64,
+    }
+    store.details.insert(701, ItemDetail {
+        comments: .Some([BcComment { id: 991, recording_id: 701, content: "<p>Looks solid.</p>", creator: maya.clone(), created_at: "2026-12-30T08:20:00Z" }]),
+        boosts: .Some([BcBoost { id: 1, content: "🔥", booster_name: "Elena Rostova" }]),
+    })
+    store.ping_lines.insert(8801, [BcChatLine { id: 8810, content: "Quick check-in on launch", line_type: "Chat::Lines::Text", creator: elena.clone(), created_at: "2026-12-30T08:05:00Z" }])
+    store.question_answers.insert(971, [BcQuestionAnswer { id: 972, question_id: 971, group_on: "2026-12-30", content: "<p>Shipped lazycamp.</p>", creator: maya.clone(), created_at: "2026-12-30T16:00:00Z" }])
+    store
+}
+
+priv fn assert_clean_frame(mut app: tui.TestApp<UiMsg>, mut ui: UiState, store: WorkspaceStore, now_ms: i64) {
+    paint_frame(mut app.rt, mut ui, store, now_ms)
+    let l_issues = tui.lint_layout(app.rt.view.decl, app.rt.laid)
+    let a_issues = tui.audit_frame(app.rt.view.decl, app.rt.laid, app.rt.grid)
+    let f_issues = tui.audit_focus(app.rt)
+    assert l_issues.is_empty()
+    assert a_issues.is_empty()
+    assert f_issues.is_empty()
+    let txt = app.text()
+    assert !txt.contains("APE · OMARCHY")
+    assert !txt.contains("Hey!")
+}
+
+test "pkg/tui craft floor: zero layout, frame, or focus issues across all LazyGit panels, views, zoom modes and breakpoints" {
+    let store = make_fixture_store()
+    let now_ms = 1_798_618_800_000i64
+    let sizes: Vec<(u16, u16)> = [(140u16, 40u16), (116u16, 34u16), (80u16, 24u16)]
+
+    for sz in sizes {
+        let app = tui.TestApp.new<UiMsg>(sz.0, sz.1)
+        let ui = UiState { active_project_id: 49254752, term_cols: sz.0, term_rows: sz.1 }
+        app.rt.set_theme(ui.palette.tui_theme.clone())
+
+        // 1. All 5 Workspace scopes + panel chrome
+        for sc in [Scope.Assignments, Scope.Notifications, Scope.Pings, Scope.Activity, Scope.People] {
+            ui.scope = sc
+            assert_clean_frame(mut app, mut ui, store, now_ms)
+        }
+        ui.scope = .Assignments
+        assert_clean_frame(mut app, mut ui, store, now_ms)
+        assert app.contains("[3]─Assignments")
+        assert app.contains("Finalize Q1 partner rollout")
+
+        // 2. Every enabled project tool including Check-ins and Hill Chart
+        ui.scope = .Project
+        for idx in 0..8u64 {
+            ui.active_tool_idx = idx
+            ui.detail_open = false
+            assert_clean_frame(mut app, mut ui, store, now_ms)
+            ui.detail_open = true
+            assert_clean_frame(mut app, mut ui, store, now_ms)
+        }
+        ui.detail_open = false
+
+        // 3. All 4 focus panes & all 3 LazyGit zoom modes
+        for fp in [FocusPane.Workspace, FocusPane.Projects, FocusPane.Main, FocusPane.Detail] {
+            ui.focus = fp
+            for zm in [ScreenMode.Normal, ScreenMode.Half, ScreenMode.Full] {
+                ui.screen_mode = zm
+                assert_clean_frame(mut app, mut ui, store, now_ms)
+            }
+        }
+        ui.focus = .Main
+        ui.screen_mode = .Normal
+
+        // 4. Command palette & searchable help overlays
+        ui.overlay = .Palette
+        assert_clean_frame(mut app, mut ui, store, now_ms)
+        assert app.contains("Jump to")
+
+        ui.overlay = .Help
+        assert_clean_frame(mut app, mut ui, store, now_ms)
+        assert app.contains("Keyboard Reference")
+        ui.overlay = .None
+    }
+}
+
+test "LazyGit 4-panel keyboard workflow: 1-4 focus, zoom, inline tabs, async mutations and palette" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        let ui = UiState { active_project_id: 49254752 }
+        let now_ms = 1_798_618_800_000i64
+
+        // Move down in Assignments
+        let _ = handle_key_event(mut ui, mut store, 'j', 0, now_ms)
+        assert ui.sel(.Assignments) == 1
+
+        // Inline tab switching with ']' and '['
+        let _ = handle_key_event(mut ui, mut store, ']', 0, now_ms)
+        assert ui.assign_tab == 1
+        let _ = handle_key_event(mut ui, mut store, '[', 0, now_ms)
+        assert ui.assign_tab == 0
+
+        // Panel '1' focuses [1]-Workspace; 'j' switches live to Notifications
+        let _ = handle_key_event(mut ui, mut store, '1', 0, now_ms)
+        assert ui.focus == .Workspace
+        let _ = handle_key_event(mut ui, mut store, 'j', 0, now_ms)
+        assert ui.scope == .Notifications
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, now_ms)
+        assert ui.focus == .Main
+
+        // Panel '2' focuses [2]-Projects; Enter opens Northstar in [3]-Main
+        let _ = handle_key_event(mut ui, mut store, '2', 0, now_ms)
+        assert ui.focus == .Projects
+        let eff_proj = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, now_ms)
+        assert ui.scope == .Project && ui.focus == .Main && ui.active_project_id == 49254752
+        assert eff_proj.sync.is_some()
+
+        // Space triggers optimistic completion + async MutationReq without blocking
+        let eff_done = handle_key_event(mut ui, mut store, ' ', 0, now_ms)
+        assert eff_done.mutation.is_some()
+        assert ui.last_completed == 501
+
+        // Zoom cycle '+' -> Half -> Full, '_' -> Half -> Normal
+        let _ = handle_key_event(mut ui, mut store, '+', 0, now_ms)
+        assert ui.screen_mode == .Half
+        let _ = handle_key_event(mut ui, mut store, '+', 0, now_ms)
+        assert ui.screen_mode == .Full
+        let _ = handle_key_event(mut ui, mut store, '_', 0, now_ms)
+        assert ui.screen_mode == .Half
+        let _ = handle_key_event(mut ui, mut store, '_', 0, now_ms)
+        assert ui.screen_mode == .Normal
+
+        // Panel '4' focuses Details; Esc returns to Main
+        let _ = handle_key_event(mut ui, mut store, '4', 0, now_ms)
+        assert ui.focus == .Detail
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, now_ms)
+        assert ui.focus == .Main
+
+        // Ctrl+K palette picks Atlas
+        let _ = handle_key_event(mut ui, mut store, 'k', terminal.MOD_CTRL, now_ms)
+        assert ui.overlay == .Palette
+        let _ = handle_key_event(mut ui, mut store, 'a', 0, now_ms)
+        let _ = handle_key_event(mut ui, mut store, 't', 0, now_ms)
+        let _ = handle_key_event(mut ui, mut store, 'l', 0, now_ms)
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, now_ms)
+        assert ui.overlay == .None && ui.scope == .Project && ui.active_project_id == 49269022
+
+        // Quit cleanly via 'q'
+        let _ = handle_key_event(mut ui, mut store, 'q', 0, now_ms)
+        assert !ui.running
+    }
+}
+
+test "pkg/tui detail pane wraps long editorial prose without truncation at 120x34" {
+    let store = make_fixture_store()
+    store.details.insert(501, ItemDetail {
+        body: .Some(("<p>Work through this together over the weekend and confirm every onboarding milestone before Friday afternoon.</p>", [])),
+    })
+    let app = tui.TestApp.new<UiMsg>(120u16, 34u16)
+    let ui = UiState { scope: .Assignments, active_project_id: 49254752, term_cols: 120u16, term_rows: 34u16 }
+    app.rt.set_theme(ui.palette.tui_theme.clone())
+    assert_clean_frame(mut app, mut ui, store, 1_798_618_800_000i64)
+    let rendered = app.text()
+    assert rendered.contains("Work through this together")
+    assert rendered.contains("weekend")
+    assert rendered.contains("onboarding")
+    assert rendered.contains("milestone")
+    assert rendered.contains("afternoon.")
+}
+
+priv const NOW_MS: i64 = 1_798_618_800_000 // 2026-12-30 08:20 UTC
+
+test "tui filter matches every typed word anywhere, and nothing fuzzy" {
+    assert matches_filter("ROLL partner", "Finalize Q1 partner rollout")
+    assert !matches_filter("partner deck", "Finalize Q1 partner rollout")
+    assert !matches_filter("fnlz", "Finalize Q1 partner rollout")
+    assert matches_filter("", "anything")
+}
+
+test "tui schedule lists what is next first, then the past from the latest back" {
+    let starts: Vec<(i64, str)> = [(1, "2026-12-01T10:00:00Z"), (2, "2027-02-01T10:00:00Z"), (3, "2026-12-20T10:00:00Z"), (4, "2026-12-30"), (5, "2027-01-02T10:00:00Z")]
+    let store = WorkspaceStore { cur_schedule: [ BcScheduleEntry { id: s.0, starts_at: s.1.clone(), ends_at: s.1.clone() } for s in starts ] }
+    assert [ e.id for e in visible_schedule(UiState {}, store, today_in(Zone {}, NOW_MS)) ] == [4, 5, 2, 3, 1]
+}
+
+test "tui Enter opens a folder and Esc goes back to its row" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.cur_vaults = [BcVault { id: 71, title: "Contracts" }, BcVault { id: 72, title: "Brand" }]
+        store.folders.insert(72, FolderContents { documents: [BcDocument { id: 73, title: "Logo rules" }] })
+        // Docs is index 7 when HillChart + Checkins are present
+        let ui = UiState { scope: .Project, active_project_id: 49254752, active_tool_idx: 7 }
+        let app = tui.TestApp.new<UiMsg>(130, 36)
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("Contracts/") && !app.contains("Logo rules")
+
+        let _ = handle_key_event(mut ui, mut store, 'j', 0, NOW_MS)
+        let eff = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff.sync is .Some(.Folder { folder_id: 72 })
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("Docs › Brand") && app.contains("Logo rules")
+
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+        assert ui.folder_path.is_empty()
+        assert selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 72
+    }
+}
+
+test "tui palette scrolls with the selection on a short terminal" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.projects = [ BcProject { id: 1000 + n, name: "Client ${n + 10}" } for n in 0i64..40 ]
+        let ui = UiState { term_cols: 80, term_rows: 24 }
+        let app = tui.TestApp.new<UiMsg>(80, 24)
+        let _ = handle_key_event(mut ui, mut store, 'k', terminal.MOD_CTRL, NOW_MS)
+        for _ in 0..48u64 {
+            let _ = handle_key_event(mut ui, mut store, terminal.KEY_DOWN, 0, NOW_MS)
+            paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        }
+        assert app.contains("▸ Client 49")
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+    }
+}
+
+test "tui searchable help overlay filters cleanly and fits 80x24" {
+    provide { HostBridge, std.sys.Host } {
+        let app = tui.TestApp.new<UiMsg>(80, 24)
+        let store = make_fixture_store()
+        let ui = UiState { term_cols: 80, term_rows: 24, overlay: .Help }
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("Keyboard Reference")
+        assert app.contains("Move selection down / up")
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+
+        // Typing filters straight down to Quit
+        let keys: Vec<u32> = ['q', 'u', 'i', 't']
+        for ch in keys {
+            let _ = handle_key_event(mut ui, mut store, ch, 0, NOW_MS)
+        }
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("Quit")
+    }
+}
+
+test "tui detail scroll stops at the end of the text" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        let body = ""
+        for n in 0..60u64 { body.push("<p>Paragraph $n</p>") }
+        store.details.insert(501, ItemDetail { body: .Some((body, [])) })
+        let ui = UiState { term_cols: 130, term_rows: 36 }
+        let app = tui.TestApp.new<UiMsg>(130, 36)
+        for _ in 0..200u64 {
+            let _ = handle_key_event(mut ui, mut store, 'J', 0, NOW_MS)
+            paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        }
+        assert app.contains("Paragraph 59")
+        let end = ui.detail_scroll
+        let _ = handle_key_event(mut ui, mut store, 'K', 0, NOW_MS)
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert ui.detail_scroll == end - 6
+    }
+}
+
+test "tui detail keeps its place when the list moves and starts at the top for another item" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        let words = ""
+        for _ in 0..2000u64 { words.push(" word") }
+        store.notifications = [ BcNotification { id: n, title: "Note $n", excerpt: "Start of $n$words", unread: true } for n in 1i64..3 ]
+        let ui = UiState { scope: .Notifications, notif_tab: 1, term_cols: 130, term_rows: 36 }
+        let app = tui.TestApp.new<UiMsg>(130, 36)
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("Start of 1")
+        let _ = handle_key_event(mut ui, mut store, 'J', 0, NOW_MS)
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert !app.contains("Start of 1")
+
+        store.notifications.reverse()
+        ui.select_id(store, today_in(ui.zone, NOW_MS), 1)
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert ui.sel(.Notifications) == 1 && !app.contains("Start of 1")
+
+        let _ = handle_key_event(mut ui, mut store, 'e', 0, NOW_MS)
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("Start of 2")
+    }
+}
+
+test "tui asks for the parts of an item it lacks, and once when that fails" {
+    let store = WorkspaceStore { authenticated: true, assignments: [BcAssignment { id: 7, kind: "card", title: "Lead", comments_count: 0 }] }
+    let ui = UiState { term_cols: 80 }
+    let today = today_in(Zone {}, NOW_MS)
+    assert wanted_detail(ui, store, today).is_none()
+    ui.detail_open = true
+    let .Some(req) = wanted_detail(ui, store, today) else {
+        assert false
+        return
+    }
+    assert req.recording_id == 7 && req.body_at == .Card && !req.has_comments
+    store.apply_detail(DetailRep { req, error: "Could not load description (HTTP 500)" })
+    assert wanted_detail(ui, store, today).is_none()
+    store.expire_details()
+    assert wanted_detail(ui, store, today).is_some()
+}
+
+test "store keeps every section a sync could not load" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.apply_global_sync(GlobalSyncPayload { error: "Could not load assignments (HTTP 500)", notifications: .Some([]), synced_ms: NOW_MS + 1 })
+        assert [ a.id for a in store.assignments ] == [501i64, 502, 503]
+        assert store.notifications.is_empty() && store.last_sync_ms == NOW_MS
+
+        let pid: i64 = 49254752
+        store.apply_project_sync(ProjectSyncPayload { project_id: pid, todos: .Some(([BcTodoList { id: 5 }], [BcTodo { id: 6, todolist_id: 5 }])), synced_ms: 1 })
+        store.apply_project_sync(ProjectSyncPayload { project_id: pid, error: "Could not load to-dos (HTTP 500)", documents: .Some([BcDocument { id: 8 }]), synced_ms: 2 })
+        assert [ td.id for td in store.cur_todos ] == [6i64] && [ d.id for d in store.cur_documents ] == [8i64]
+        assert store.project_synced_ms(pid) == 1
+        assert store.sync_errors.get_cloned(pid) == .Some("Could not load to-dos (HTTP 500)")
+    }
+}
+
+test "pkg/tui overlays stay front-most on z-axis over scrollable panel chrome" {
+    let store = make_fixture_store()
+    // Populate 60 assignments so panel [3] renders its right-border scrollbar across the centered Help modal column.
+    let i: i64 = 0
+    while i < 60 {
+        store.assignments.push(BcAssignment {
+            id: 9000 + i, title: "Scrollable task ${i}", project_id: 49254752, project_name: "Northstar",
+            due_on: "2027-01-10",
+        })
+        i += 1
+    }
+    let app = tui.TestApp.new<UiMsg>(132u16, 36u16)
+    let ui = UiState { active_project_id: 49254752, term_cols: 132u16, term_rows: 36u16, overlay: .Help }
+    app.rt.set_theme(ui.palette.tui_theme.clone())
+    paint_frame(mut app.rt, mut ui, store, NOW_MS)
+    assert app.contains("Keyboard Reference")
+    assert app.contains("Complete or reopen to-do / card assignment")
+    assert app.contains("Move list, Card cols, or Calendar days")
+    assert app.contains("Back / close / clear filter / up folder")
+}
+
+test "rendered hyperlinks in details expose exact URLs at their cells and via item_external_links" {
+    let store = make_fixture_store()
+    store.details.insert(501, ItemDetail {
+        body: .Some(("<p>Check <a href=\"https://x.com/alex/status/1\">Zone of genius on X</a> now.</p>", [])),
+        comments: .Some([BcComment { id: 992, recording_id: 501, content: "<p>Also <a href=\"https://docs.example.com/guide\">the guide</a></p>", creator: store.me.clone() }]),
+    })
+    let app = tui.TestApp.new<UiMsg>(132u16, 36u16)
+    let ui = UiState { active_project_id: 49254752, term_cols: 132u16, term_rows: 36u16 }
+    app.rt.set_theme(ui.palette.tui_theme.clone())
+    paint_frame(mut app.rt, mut ui, store, NOW_MS)
+    let _ = app.rt.commit()
+
+    let found_ext = false
+    let found_bc = false
+    for r in 0..app.rt.grid.rows {
+        for c in 0..app.rt.grid.cols {
+            let u = link_at_cell(app.rt.grid, c.to_u32(), r.to_u32())
+            if u == "https://x.com/alex/status/1" { found_ext = true }
+            if u == "https://3.basecamp.com/1234567/buckets/49254752/todos/501" { found_bc = true }
+        }
+    }
+    assert found_ext
+    assert found_bc
+
+    let links = item_external_links(ui, store, today_in(ui.zone, NOW_MS))
+    assert links.len() == 2
+    assert links[0].1 == "https://x.com/alex/status/1"
+    assert links[1].1 == "https://docs.example.com/guide"
+}
+
+test "universal slash search works across documents in Details, Projects panel, and every Main tool" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        // Build a long document with 3 spaced occurrences of "milestone" to verify match counting + n/N scrolling
+        let doc_html = "<h2>Launch Plan</h2><p>First milestone is architecture freeze.</p>"
+        for k in 0..35u64 { doc_html.push("<p>Filler paragraph ${k} covering routine operational checklist details.</p>") }
+        doc_html.push("<p>Second milestone is beta customer rollout.</p>")
+        for k in 35..65u64 { doc_html.push("<p>More operational paragraph ${k} for realistic document scroll depth.</p>") }
+        doc_html.push("<p>Third milestone is general availability launch.</p>")
+        store.cur_documents = [
+            BcDocument { id: 961, title: "Onboarding Runbook", content: move doc_html, creator: store.me.clone(), updated_at: "2026-12-29T16:00:00Z" },
+            BcDocument { id: 962, title: "Vendor List", content: "<p>Approved suppliers.</p>", creator: store.me.clone(), updated_at: "2026-12-29T16:00:00Z" },
+        ]
+        store.cur_messages.push(BcMessage { id: 702, subject: "Weekly Ops", content: "<p>Quiet week.</p>", creator: store.me.clone(), created_at: "2026-12-29T08:00:00Z" })
+        store.cur_schedule.push(BcScheduleEntry { id: 952, summary: "Board Review", starts_at: "2027-01-05T15:00:00Z", description: "<p>Quarterly metrics.</p>" })
+        store.cur_questions.push(BcQuestion { id: 975, title: "Any blockers?", schedule_summary: "Fridays", answers_count: 0 })
+
+        let app = tui.TestApp.new<UiMsg>(132u16, 36u16)
+        let ui = UiState { scope: .Project, active_project_id: 49254752, active_tool_idx: 7, term_cols: 132u16, term_rows: 36u16 }
+        app.rt.set_theme(ui.palette.tui_theme.clone())
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+
+        // 1. Focus [4] Details on Onboarding Runbook and press '/' to search inside the document
+        let _ = handle_key_event(mut ui, mut store, '4', 0, NOW_MS)
+        assert ui.focus == .Detail
+        let _ = handle_key_event(mut ui, mut store, '/', 0, NOW_MS)
+        assert ui.inline_mode == .DetailSearch
+        let qkeys: Vec<u32> = ['m', 'i', 'l', 'e', 's', 't', 'o', 'n', 'e']
+        for ch in qkeys { let _ = handle_key_event(mut ui, mut store, ch, 0, NOW_MS) }
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert ui.detail_match_count == 3
+        assert app.contains("1/3")
+        assert app.contains("First milestone")
+
+        // Commit with Enter, then press 'n' to jump to 2nd and 3rd matches deep in the document
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert ui.inline_mode == .None
+        let _ = handle_key_event(mut ui, mut store, 'n', 0, NOW_MS)
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert ui.detail_match_idx == 1 && ui.detail_scroll > 0
+        assert app.contains("Second milestone") && app.contains("2/3")
+
+        let _ = handle_key_event(mut ui, mut store, 'n', 0, NOW_MS)
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert ui.detail_match_idx == 2
+        assert app.contains("Third milestone") && app.contains("3/3")
+
+        // 'N' jumps backward to match 2/3
+        let _ = handle_key_event(mut ui, mut store, 'N', 0, NOW_MS)
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert ui.detail_match_idx == 1 && app.contains("Second milestone")
+
+        // First Esc clears detail search; second Esc returns focus to [3] Main
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+        assert ui.detail_search_query.is_empty() && ui.focus == .Detail
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+        assert ui.focus == .Main
+
+        // 2. [2] Projects panel '/' filter narrows Northstar vs Atlas cleanly
+        let _ = handle_key_event(mut ui, mut store, '2', 0, NOW_MS)
+        let _ = handle_key_event(mut ui, mut store, '/', 0, NOW_MS)
+        assert ui.inline_mode == .ProjectFilter
+        let pkeys: Vec<u32> = ['a', 't', 'l', 'a', 's']
+        for ch in pkeys { let _ = handle_key_event(mut ui, mut store, ch, 0, NOW_MS) }
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert visible_projects(ui, store).len() == 1 && visible_projects(ui, store)[0].name == "Atlas"
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+        assert ui.proj_filter_query.is_empty()
+
+        // 3. [3] Main '/' filter works on Card Table (auto-switches column!), Messages, Campfire, Schedule, Check-ins, Hill Chart
+        ui.focus = .Main
+        // Card Table (index 2 when HillChart is enabled: Todos=0, Hill=1, Cards=2, Messages=3, Campfire=4, Schedule=5, Checkins=6, Docs=7)
+        ui.active_tool_idx = 2; ui.card_col = 0
+        let _ = handle_key_event(mut ui, mut store, '/', 0, NOW_MS)
+        let ckeys: Vec<u32> = ['s', 's', 'o']
+        for ch in ckeys { let _ = handle_key_event(mut ui, mut store, ch, 0, NOW_MS) }
+        assert ui.card_col == 1 // Auto-jumped from Triage (col 0) to In Progress (col 1) where "Enterprise SSO" lives!
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+
+        // Messages (index 3), Campfire (index 4), Schedule (index 5), Check-ins (index 6), Hill Chart (index 1)
+        for pair in [(3u64, "Partner"), (4u64, "rollout"), (5u64, "Board"), (6u64, "blockers"), (1u64, "Billing")] {
+            ui.active_tool_idx = pair.0; ui.filter_query = pair.1.clone()
+            assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        }
+        assert visible_messages(UiState { filter_query: "Partner" }, store).len() == 1
+        assert visible_chat_lines(UiState { filter_query: "rollout" }, store).len() == 1
+        assert visible_schedule(UiState { filter_query: "Board" }, store, today_in(ui.zone, NOW_MS)).len() == 1
+        assert visible_questions(UiState { filter_query: "blockers" }, store).len() == 1
+        assert visible_hill_dots(UiState { filter_query: "Billing" }, store).len() == 1
+    }
+}
+
+test "pkg/tui read-only mode blocks mutations and shows lowercase lazycamp badge" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        let app = tui.TestApp.new<UiMsg>(120, 34)
+        let ui = UiState { active_project_id: 49254752, read_only: true, term_cols: 120u16, term_rows: 34u16 }
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert app.contains("RO · lazycamp")
+        // Space (complete), c (comment), b (boost) all blocked with toast and zero mutation
+        let eff1 = handle_key_event(mut ui, mut store, ' ', 0, NOW_MS)
+        assert eff1.mutation.is_none() && !store.is_completed(501) && ui.toast_msg.contains("Read-only")
+        let eff2 = handle_key_event(mut ui, mut store, 'c', 0, NOW_MS)
+        assert eff2.mutation.is_none() && ui.inline_mode == .None
+        let eff3 = handle_key_event(mut ui, mut store, 'b', 0, NOW_MS)
+        assert eff3.mutation.is_none() && ui.inline_mode == .None
+    }
+}
+
+test "pkg/tui global and project Calendar month grid, agenda, details, and CRUD pass craft gates" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        for sz in [(140u16, 40u16), (116u16, 34u16), (80u16, 24u16)] {
+            let app = tui.TestApp.new<UiMsg>(sz.0, sz.1)
+            let ui = UiState { scope: .Calendar, active_project_id: 49254752, term_cols: sz.0, term_rows: sz.1 }
+            // Month grid renders December 2026, day events, participants & join URL in Details
+            assert_clean_frame(mut app, mut ui, store, NOW_MS)
+            assert app.contains("December 2026") && app.contains("Partner sync")
+            if sz.0 >= WIDE_COLS {
+                assert app.contains("Participants:") && app.contains("Join meeting")
+                let links = item_external_links(ui, store, today_in(ui.zone, NOW_MS))
+                assert links.any { l => l.1 == "https://meet.example.com/sync" }
+            }
+            // Switch to Agenda tab via ']'
+            let _ = handle_key_event(mut ui, mut store, ']', 0, NOW_MS)
+            assert ui.cal_tab == 1
+            assert_clean_frame(mut app, mut ui, store, NOW_MS)
+            assert app.contains("Upcoming")
+            // Back to Month Grid via '[' and step day/month/today
+            let _ = handle_key_event(mut ui, mut store, '[', 0, NOW_MS)
+            let _ = handle_key_event(mut ui, mut store, 'l', 0, NOW_MS)
+            assert ui.cal_date == SimpleDate { year: 2026, month: 12, day: 31 }
+            let _ = handle_key_event(mut ui, mut store, '>', 0, NOW_MS)
+            assert ui.cal_date.year == 2027 && ui.cal_date.month == 1
+            let _ = handle_key_event(mut ui, mut store, 't', 0, NOW_MS)
+            assert ui.cal_date == SimpleDate { year: 2026, month: 12, day: 30 }
+            // Inline create event via 'a'
+            let _ = handle_key_event(mut ui, mut store, 'a', 0, NOW_MS)
+            assert ui.inline_mode == .AddSchedule
+            assert_clean_frame(mut app, mut ui, store, NOW_MS)
+            let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+            assert ui.inline_mode == .None
+        }
+    }
+}
+
+test "pkg/tui Campfire overlay and empty-state art pass craft gates across breakpoints" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.assignments.clear()
+        for sz in [(140u16, 40u16), (116u16, 34u16), (80u16, 24u16)] {
+            let app = tui.TestApp.new<UiMsg>(sz.0, sz.1)
+            let ui = UiState { active_project_id: 49254752, palette: blood_palette(), term_cols: sz.0, term_rows: sz.1 }
+            // Empty assignments shows cozy campfire still cleanly
+            assert_clean_frame(mut app, mut ui, store, NOW_MS)
+            // Open Campfire via Command Palette pick
+            let _ = dispatch_ui_msg(mut ui, mut store, .PalettePick { cmd_id: 9 }, NOW_MS)
+            assert ui.overlay == .Campfire
+            assert_clean_frame(mut app, mut ui, store, NOW_MS)
+            assert app.contains("forged in Blood") && app.contains("Press any key")
+            // Any key dismisses Campfire cleanly
+            let _ = handle_key_event(mut ui, mut store, ' ', 0, NOW_MS)
+            assert ui.overlay == .None
+        }
+    }
+}

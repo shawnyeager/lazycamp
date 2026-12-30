@@ -1,0 +1,808 @@
+#!/usr/bin/env python3
+"""Drive the real TUI in tmux against a synthetic Basecamp API and check user-visible behavior.
+
+Usage: scripts/test-tui-flows.py [binary] [check-name-filter]
+"""
+import datetime as dt
+import http.server
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else f"{ROOT}/dist/lazycamp-omarchy-linux-x86_64")
+ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
+
+ME = {"id": 1, "name": "Ada Tester", "email_address": "ada@harbor.test", "title": "Engineer"}
+BOB = {"id": 2, "name": "Bob Builder", "email_address": "bob@harbor.test", "title": "Designer"}
+BUCKET = {"id": 100, "name": "Harbor"}
+APP = "https://app.basecamp.com/1/buckets/100"
+TODAY = dt.datetime.now(dt.timezone(dt.timedelta(hours=-6))).date()
+
+
+def day(n):
+    return (TODAY + dt.timedelta(days=n)).isoformat()
+
+
+def todo(i, title, parent=20, due=None, body=None):
+    return {"id": i, "content": title, "title": title, "type": "todo", "completed": False, "due_on": due,
+            "description": f"<p>{body or f'Body of {title}'} <a href='https://example.com/ext/{i}'>Zone of genius</a></p>",
+            "has_description": True, "comments_count": 1,
+            "bucket": BUCKET, "parent": {"id": parent, "title": "Launch"}, "app_url": f"{APP}/todos/{i}"}
+
+
+ASSIGN = [todo(1000 + i, f"Task {i:02d}", due=day(i // 8 - 1 if i < 24 else 3 + i)) for i in range(40)]
+ASSIGN.append(todo(1050, "Sha un a", due=day(60)))
+CARD = {"id": 2000, "content": "Shauna lead", "title": "Shauna lead", "type": "card", "completed": False,
+        "due_on": day(70), "has_description": True, "comments_count": 0, "bucket": BUCKET,
+        "parent": {"id": 61, "title": "Triage"}, "app_url": f"{APP}/card_tables/cards/2000"}
+ASSIGN.append(CARD)
+BY_ID = {t["id"]: t for t in ASSIGN}
+
+
+def note(i, title, section="inbox", unread=False):
+    return {"id": i, "title": title, "type": "Comment", "section": section, "bucket_name": "Harbor", "creator": BOB,
+            "unread_count": 1 if unread else 0, "readable_sgid": f"sgid{i}", "content_excerpt": f"Excerpt {i}",
+            "created_at": "2026-01-10T03:00:00Z", "updated_at": "2026-01-10T03:00:00Z",
+            "app_url": f"{APP}/todos/{1000 + i % 40}"}
+
+
+def card(i, title, col):
+    return {"id": i, "title": title, "content": f"<p>Card body {i}</p>", "due_on": day(5), "bucket": BUCKET,
+            "parent": {"id": col, "title": "Col"}, "app_url": f"{APP}/card_tables/cards/{i}"}
+
+
+def doc(i, title, vault=40):
+    body = f"<p>Doc body {i}</p>"
+    if i == 400:
+        paras = "".join(f"<p>Paragraph {k} of long handbook text.</p>" for k in range(45))
+        body = f"<h2>Overview</h2><p>First needle appears here.</p>{paras}<p>Second needle sits at the bottom.</p>"
+    return {"id": i, "title": title, "content": body, "creator": BOB, "parent": {"id": vault},
+            "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/documents/{i}"}
+
+
+def routes(base):
+    dock = [{"id": 10, "name": "todoset", "title": "To-dos", "enabled": True, "position": 1},
+            {"id": 40, "name": "vault", "title": "Docs & Files", "enabled": True, "position": 2},
+            {"id": 50, "name": "schedule", "title": "Schedule", "enabled": True, "position": 3},
+            {"id": 70, "name": "chat", "title": "Campfire", "enabled": True, "position": 4},
+            {"id": 60, "name": "kanban_board", "title": "Card Table", "enabled": True, "position": 5},
+            {"id": 90, "name": "questionnaire", "title": "Automatic Check-ins", "enabled": True, "position": 6},
+            {"id": 11, "name": "todoset", "title": "Learning", "enabled": True, "position": 7},
+            {"id": 80, "name": "message_board", "title": "Message Board", "enabled": False, "position": 8}]
+
+    def tl(i, title, ratio):
+        return {"id": i, "title": title, "name": title, "completed_ratio": ratio, "bucket": BUCKET,
+                "todos_url": f"{base}/todolists/{i}/todos.json", "groups_url": f"{base}/todolists/{i}/groups.json"}
+
+    future = f"{day(10)}T13:30:00.000Z"
+    return {
+        "/my/profile.json": ME,
+        "/people.json": [ME, BOB],
+        "/circles.json": [{"id": 800, "title": "Bob Builder", "lines_url": f"{base}/chats/800/lines.json",
+                           "people": [ME, BOB], "updated_at": "2026-01-10T03:00:00Z"}],
+        "/chats/800/lines.json": [{"id": 801, "content": "Hey Ada ping hello", "type": "Chat::Lines::Text",
+                                   "creator": BOB, "created_at": "2026-01-10T03:00:00Z"}],
+        "/reports/progress.json": [{"id": 850, "action": "completed", "target": "Launch checklist",
+                                    "creator": BOB, "bucket": BUCKET, "created_at": "2026-01-10T03:00:00Z"}],
+        "/projects.json": [{"id": 100, "name": "Harbor", "status": "active", "dock": dock}],
+        "/my/assignments.json": {"priorities": [], "non_priorities": list(ASSIGN)},
+        "/my/readings.json": {"unreads": [note(1, "Unread note", unread=True)],
+                              "reads": [note(i, f"Read note {i:02d}") for i in range(2, 30)],
+                              "memories": [], "bubble_ups": [note(99, "Bubbled call sheet", "bubbles")],
+                              "bubble_ups_count": 1, "scheduled_bubble_ups": []},
+        "/todosets/10.json": {"id": 10, "todos_count": 1, "todos_url": f"{base}/buckets/100/todosets/10/todos.json"},
+        "/buckets/100/todosets/10/todos.json": [todo(3001, "Loose todo", parent=10)],
+        "/todosets/11.json": {"id": 11, "todos_count": 0, "todos_url": f"{base}/buckets/100/todosets/11/todos.json"},
+        "/todosets/10/todolists.json": [tl(20, "Launch", "0/3")],
+        "/todolists/20/todos.json": [todo(3002, "Direct todo")],
+        "/todolists/20/groups.json": [dict(tl(21, "Phase two", "0/2"), parent={"id": 20})],
+        "/todolists/21/todos.json": [todo(3003, "Grouped todo A", parent=21), todo(3004, "Grouped todo B", parent=21)],
+        "/todosets/11/todolists.json": [tl(22, "Reading", "0/1")],
+        "/todolists/22/todos.json": [todo(3005, "Second tool todo", parent=22)],
+        "/vaults/40/vaults.json": [{"id": 41, "title": "Strategy", "documents_count": 1, "parent": {"id": 40},
+                                    "app_url": f"{APP}/vaults/41"}],
+        "/vaults/40/documents.json": [doc(400 + i, f"Root doc {i:02d}") for i in range(40)],
+        "/vaults/41/documents.json": [doc(499, "Nested doc", 41)],
+        "/schedules/50/entries.json": [{"id": 500, "summary": "Breakfast", "starts_at": future, "ends_at": future,
+                                        "all_day": False, "join_url": "https://meet.example.com/breakfast",
+                                        "participants": [ME, BOB], "app_url": f"{APP}/schedule_entries/500"}],
+        "/reports/schedules/upcoming.json": {
+            "schedule_entries": [
+                {"id": 501, "summary": "Today Standup", "starts_at": f"{day(0)}T15:00:00.000Z", "ends_at": f"{day(0)}T15:30:00.000Z",
+                 "all_day": False, "join_url": "https://meet.example.com/standup",
+                 "bucket": BUCKET, "participants": [ME, BOB], "app_url": f"{APP}/schedule_entries/501"},
+                {"id": 500, "summary": "Breakfast", "starts_at": future, "ends_at": future,
+                 "all_day": False, "join_url": "https://meet.example.com/breakfast",
+                 "bucket": BUCKET, "participants": [ME, BOB], "app_url": f"{APP}/schedule_entries/500"},
+            ],
+            "recurring_schedule_entry_occurrences": [],
+            "assignables": [],
+        },
+        "/chats/70/lines.json": [{"id": 700 + i, "content": f"chat line {i:02d}", "type": "Chat::Lines::Text",
+                                  "creator": ME if i % 2 else BOB, "created_at": f"2026-01-10T{i // 4 + 1:02d}:{i % 4}0:00Z"}
+                                 for i in reversed(range(30))],
+        "/card_tables/60.json": {"id": 60, "title": "Board", "lists": [
+            {"id": c, "title": n, "type": k, "cards_url": f"{base}/card_tables/lists/{c}/cards.json"}
+            for c, n, k in [(61, "Triage", "Kanban::Triage"), (62, "Doing", "Kanban::Column"), (63, "Done", "Kanban::DoneColumn")]]},
+        "/card_tables/lists/61/cards.json": [card(600 + i, f"Card {i:02d}", 61) for i in range(20)],
+        "/card_tables/lists/62/cards.json": [card(650, "Existing card", 62)],
+        "/card_tables/cards/2000.json": card(2000, "Shauna lead", 61),
+        "/card_tables/columns/61.json": {"id": 61, "parent": {"id": 60, "type": "Kanban::Board"}},
+        "/questionnaires/90/questions.json": [{"id": 901, "title": "What did you ship today?", "paused": False,
+                                               "answers_count": 1, "schedule": {"summary": "Every weekday"}}],
+        "/questions/901/answers.json": [{"id": 910, "content": "<p>Shipped Lazycamp</p>", "group_on": day(0),
+                                         "creator": BOB, "created_at": "2026-01-10T03:00:00Z"}],
+    }
+
+
+class Api:
+    def __init__(self):
+        self.routes = {}
+        self.reset()
+        api = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def handle(self):
+                try:
+                    super().handle()
+                except ConnectionError:
+                    pass  # The client quits without waiting for a pending fetch.
+
+            def send(self, code, payload, extra_headers=None):
+                raw = b"" if payload is None else json.dumps(payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                if extra_headers:
+                    for k, v in extra_headers.items():
+                        self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                p = parsed.path
+                q = urllib.parse.parse_qs(parsed.query)
+                api.gets.append(p)
+                time.sleep(api.delay)
+                if api.fail and re.search(api.fail, p):
+                    return self.send(500, {})
+                # Optional 12-page Link pagination test mode on todolist 20
+                if api.paginate_pages > 1 and p == "/todolists/20/todos.json":
+                    pg = int(q.get("page", ["1"])[0])
+                    hdrs = {}
+                    if pg < api.paginate_pages:
+                        hdrs["Link"] = f'<{api.base}/todolists/20/todos.json?page={pg + 1}>; rel="next"'
+                    return self.send(200, [todo(4000 + pg, f"Page {pg:02d} todo")], hdrs)
+                if p in api.routes:
+                    return self.send(200, api.routes[p])
+                if m := re.fullmatch(r"/todos/(\d+)\.json", p):
+                    t = BY_ID.get(int(m[1]))
+                    return self.send(200, t) if t and t["type"] == "todo" else self.send(404, {})
+                if m := re.fullmatch(r"/recordings/(\d+)/comments\.json", p):
+                    return self.send(200, [{"id": 9, "content": f"<p>Comment on {m[1]}</p>", "creator": BOB,
+                                            "created_at": "2026-01-10T03:00:00Z"}])
+                if m := re.fullmatch(r"/recordings/(\d+)/boosts\.json", p):
+                    return self.send(200, [])
+                if p.endswith("/hill.json"):
+                    return self.send(404, {})
+                self.send(200, [])
+
+            def write(self):
+                p = urllib.parse.urlparse(self.path).path
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                if api.wdelay > 0:
+                    time.sleep(api.wdelay)
+                api.writes.append((self.command, p, body))
+                if api.wfail:
+                    return self.send(500, {})
+                if re.search(r"completion|moves|unreads|status/trashed", p):
+                    return self.send(204, None)
+                self.send(201, dict(body, id=9999, creator=ME, created_at="2026-02-01T00:00:00Z"))
+
+            do_POST = do_PUT = do_DELETE = write
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.srv.daemon_threads = True
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        self.reset()
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def reset(self):
+        self.gets, self.writes, self.delay, self.wdelay, self.fail, self.wfail = [], [], 0, 0, "", False
+        self.paginate_pages = 1
+        if hasattr(self, "base"):
+            self.routes = routes(self.base)
+
+
+class Tui:
+    def __init__(self, api, home, cols=132, rows=36, extra_env=None):
+        self.sock = f"bcflow{os.getpid()}"
+        env = {"HOME": home, "XDG_CACHE_HOME": f"{home}/cache", "XDG_CONFIG_HOME": f"{home}/config",
+               "XDG_STATE_HOME": f"{home}/state",
+               "BASECAMP_TOKEN": "fake", "BASECAMP_ACCOUNT_ID": "1", "BASECAMP_API_URL": api.base,
+               "LAZYCAMP_POLL_SECONDS": "0",
+               "TZ": "Etc/GMT+6", "TERM": "tmux-256color", "COLORTERM": "truecolor", "PATH": f"{home}/bin:/usr/bin:/bin"}
+        if extra_env:
+            env.update(extra_env)
+        cmd = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
+        run = f"/bin/sh {shlex.quote(BIN)}" if BIN.endswith(".com") else shlex.quote(BIN)
+        self.tm("kill-server")
+        self.tm("-f", "/dev/null", "new-session", "-d", "-s", "s", "-x", str(cols), "-y", str(rows),
+                f"env -i {cmd} {run}; echo EXITED; sleep 30")
+
+    def tm(self, *a):
+        return subprocess.run(["tmux", "-L", self.sock, *a], capture_output=True, text=True).stdout
+
+    def screen(self):
+        return self.tm("capture-pane", "-p", "-t", "s")
+
+    def ansi(self):
+        return self.tm("capture-pane", "-e", "-p", "-t", "s")
+
+    def key(self, *keys, pause=0.08):
+        for k in keys:
+            self.tm("send-keys", "-t", "s", k)
+            time.sleep(pause)
+
+    def type(self, text):
+        self.tm("send-keys", "-t", "s", "-l", text)
+        time.sleep(0.1)
+
+    def wait(self, text, timeout=4.0, gone=False):
+        end = time.time() + timeout
+        while time.time() < end:
+            if (text in self.screen()) != gone:
+                return True
+            time.sleep(0.05)
+        return False
+
+    def see(self, text, timeout=4.0):
+        assert self.wait(text, timeout), f"expected {text!r} on screen"
+
+    def selected(self):
+        return "\n".join(l[22:] for l in self.screen().splitlines() if "▸" in l[22:])
+
+    def workspace_row(self, idx):
+        """Focus [1]-Workspace, move to row idx (0..4), and enter [3]-Main."""
+        self.key("1")
+        self.key("g")
+        if idx > 0:
+            self.key(*["j"] * idx, pause=0.05)
+        self.key("Enter")
+
+    def project(self, tabs=0):
+        self.see("Task 00")
+        self.key("C-k")
+        self.type("Harbor")
+        self.key("Enter")
+        self.see("Direct todo")
+        self.wait("Syncing", gone=True)
+        if tabs > 0:
+            self.key(*["Tab"] * tabs)
+
+
+CHECKS = []
+
+
+def check(f):
+    CHECKS.append(f)
+    return f
+
+
+@check
+def cold_start_loads_detail(t, api):
+    t.see("Body of Task 00")
+
+
+@check
+def filter_is_literal_and_loads_card_detail(t, api):
+    t.see("Task 00")
+    t.key("/")
+    t.type("Shauna")
+    t.key("Enter")
+    time.sleep(0.2)
+    assert "Sha un a" not in t.screen(), "fuzzy noise in filter results"
+    t.see("Card body 2000")
+
+
+@check
+def comments_seen_elsewhere_do_not_block_detail(t, api):
+    t.see("Body of Task 00")
+    t.workspace_row(1)  # Notifications
+    t.see("Comment on 1001")
+    t.workspace_row(0)  # Assignments
+    t.key("j")
+    t.see("Body of Task 01")
+
+
+@check
+def selection_stays_visible(t, api):
+    t.see("Task 00")
+    t.key(*["j"] * 26, pause=0.03)
+    time.sleep(0.3)
+    assert "Task 26" in t.selected(), "assignment selection scrolled off screen"
+    t.workspace_row(1)
+    t.key(*["j"] * 20, pause=0.03)
+    time.sleep(0.3)
+    assert "Read note" in t.selected(), "notification selection scrolled off screen"
+
+
+@check
+def project_lists_scroll(t, api):
+    t.project(1)
+    t.see("Root doc 00")
+    t.key(*["j"] * 35, pause=0.03)
+    time.sleep(0.3)
+    assert "Root doc 34" in t.selected(), "doc selection scrolled off screen"
+    t.key("Tab", "Tab", "Tab")
+    t.see("Card 00")
+    t.key(*["j"] * 15, pause=0.03)
+    time.sleep(0.3)
+    assert "Card 15" in t.selected(), "card selection scrolled off screen"
+
+
+@check
+def fast_scroll_coalesces_and_quit_is_prompt(t, api):
+    t.see("Task 00")
+    t.key("j")
+    t.see("Body of Task 01")
+    api.delay = 0.25
+    api.gets.clear()
+    t.key(*["j"] * 15, pause=0.01)
+    t.see("Body of Task 16", 3.5)
+    assert len(api.gets) <= 10, f"{len(api.gets)} requests for one burst of scrolling"
+    t.key(*["j"] * 10, pause=0.01)
+    t.key("q")
+    t.see("EXITED", 1.5)
+
+
+@check
+def failed_fetch_keeps_cache(t, api):
+    t.see("Task 00")
+    t.wait("Syncing", gone=True)
+    api.fail = "assignments|readings"
+    t.key("R")
+    time.sleep(0.3)
+    t.wait("Syncing", gone=True)
+    scr = t.screen()
+    assert "Task 00" in scr, "a failed fetch wiped cached assignments"
+    assert "error" in scr.splitlines()[-1].lower() or "fail" in scr.lower(), "failure not reported"
+    api.fail = ""
+    t.project()
+    api.fail = "/todos.json"
+    t.key("R")
+    time.sleep(0.3)
+    t.wait("Syncing", gone=True)
+    assert "Direct todo" in t.screen(), "a failed fetch wiped cached to-dos"
+
+
+@check
+def ctrl_chords_do_not_mutate(t, api):
+    t.see("Task 00")
+    t.key("C-x", "C-a")
+    time.sleep(0.3)
+    assert not api.writes, f"unexpected write {api.writes}"
+    t.key("Space")
+    time.sleep(0.4)
+    assert api.writes and api.writes[0][1] == "/todos/1000/completion.json", "Space no longer completes"
+
+
+@check
+def toast_expires(t, api):
+    t.see("Task 00")
+    t.key("Space")
+    assert t.wait("j/k", 1, gone=True), "no feedback after completing"
+    t.see("j/k", 6)
+
+
+@check
+def paste_and_failed_draft(t, api):
+    t.see("Task 00")
+    t.key("c")
+    t.tm("set-buffer", "pasted words")
+    t.tm("paste-buffer", "-p", "-t", "s")
+    t.see("pasted words")
+    api.wfail = True
+    t.key("Enter")
+    time.sleep(0.5)
+    assert api.writes, "comment was not sent"
+    t.see("pasted words")
+    api.wfail = False
+    t.key("Enter")
+    time.sleep(0.5)
+    assert len(api.writes) == 2, "draft could not be retried"
+
+
+@check
+def bubble_ups_and_rollback(t, api):
+    t.see("Task 00")
+    t.workspace_row(1)
+    t.see("Unread note")
+    api.wfail = True
+    t.key("e")
+    time.sleep(0.5)
+    assert api.writes and api.writes[0][1] == "/my/unreads.json"
+    t.key("Tab")
+    t.see("Unread note")
+    t.key("Tab")
+    t.see("Bubbled call sheet")
+
+
+@check
+def local_time(t, api):
+    t.see("Task 00")
+    t.workspace_row(1)
+    t.see("Jan 9")
+    t.workspace_row(0)
+    t.project(2)
+    t.key("v")
+    t.see("07:30")
+
+
+@check
+def all_todos_present(t, api):
+    t.project()
+    for s in ["Loose todo", "Grouped todo A", "Phase two", "Second tool todo"]:
+        t.see(s, 1)
+    assert not any("message_boards" in g for g in api.gets), "fetched a disabled tool"
+
+
+@check
+def folders_open(t, api):
+    t.project(1)
+    t.see("Strategy")
+    t.key("Enter")
+    t.see("Nested doc")
+    t.key("Escape")
+    t.see("Root doc 00")
+
+
+@check
+def chat_is_chronological(t, api):
+    t.project(3)
+    t.see("chat line 29")
+    s = t.screen()
+    assert "chat line 00" not in s and s.index("chat line 28") < s.index("chat line 29"), "chat order wrong"
+    t.key(*["k"] * 60, pause=0.02)
+    t.see("chat line 00")
+
+
+@check
+def moved_card_keeps_selection(t, api):
+    t.project(4)
+    t.see("Card 00")
+    t.key("L")
+    time.sleep(0.5)
+    assert api.writes and api.writes[0][1] == "/card_tables/cards/600/moves.json"
+    assert "Card 00" in t.selected(), f"selection left the moved card: {t.selected()}"
+
+
+@check
+def card_assignment_completes_by_moving(t, api):
+    t.see("Task 00")
+    t.key("/")
+    t.type("Shauna")
+    t.key("Enter")
+    t.see("Card body 2000")
+    t.key("Space")
+    t.see("Completed")
+    t.key("u")
+    t.see("Reopened")
+    time.sleep(0.4)
+    moves = [(w[1], w[2].get("column_id")) for w in api.writes]
+    assert moves == [("/card_tables/cards/2000/moves.json", 63), ("/card_tables/cards/2000/moves.json", 61)], moves
+
+
+@check
+def help_fits(t, api):
+    t.see("Task 00")
+    t.key("?")
+    t.see("Keyboard Reference")
+    scr = t.screen()
+    assert "Quit" in scr, "help overlay clips its last row"
+    # Verify modal stays front-most on z-axis: panel [3]'s right-border scrollbar must not slice through Help text!
+    assert "Complete or reopen to-do / card assignment" in scr, "panel chrome bled over Help modal"
+    assert "Move list, Card cols, or Calendar days" in scr, "panel scrollbar sliced through Help modal"
+
+
+@check
+def lazygit_panels_focus_and_zoom(t, api):
+    t.see("Task 00")
+    scr = t.screen()
+    for lbl in ["[1]─Workspace", "[2]─Projects", "[3]─Assignments", "[4]─Details"]:
+        assert lbl in scr, f"missing LazyGit panel frame {lbl!r}"
+    t.key("+")
+    t.see("Half ·")
+    assert "[1]─Workspace" not in t.screen(), "Half zoom should hide left column"
+    t.key("+")
+    t.see("Full ·")
+    assert "[4]─Details" not in t.screen(), "Full zoom should expand focused panel"
+    t.key("_", "_")
+    t.see("[1]─Workspace")
+    t.see("[4]─Details")
+
+
+@check
+def nonblocking_async_writes_and_rollback(t, api):
+    t.see("Task 00")
+    api.wdelay = 0.8
+    t0 = time.time()
+    t.key("Space", pause=0.04)
+    # Must respond to keyboard navigation immediately while the 0.8s write is in flight
+    t.key("j", "j", "j", pause=0.04)
+    elapsed = time.time() - t0
+    assert elapsed < 0.6, f"UI blocked during async write ({elapsed:.2f}s)"
+    # Task 00 optimistically moved to Done immediately, so j/j/j lands on Task 04 without waiting!
+    assert "Task 04" in t.selected(), f"keyboard frozen or optimistic move missed during write: {t.selected()}"
+    # Wait for first write to land
+    end = time.time() + 3.0
+    while len(api.writes) < 1 and time.time() < end:
+        time.sleep(0.05)
+    assert len(api.writes) == 1, "async write never reached server"
+    # Now trigger HTTP 500 write and verify rollback + error toast
+    api.wdelay = 0
+    api.wfail = True
+    t.key("Space")
+    t.see("Could not", 2.5)
+
+
+@check
+def checkins_pings_activity_people_and_boosts(t, api):
+    t.see("Task 00")
+    # Boost Task 00 via 'b' -> '1'
+    t.key("b", "1")
+    time.sleep(0.4)
+    assert any("/boosts.json" in w[1] for w in api.writes), f"boost not sent: {api.writes}"
+    # Calendar (row 2): Month grid (Today Standup + Details), Agenda tab (Breakfast), and inline create
+    t.workspace_row(2)
+    t.see("Su")
+    t.see("Today Standup")
+    t.see("Participants:")
+    t.see("Join meeting")
+    t.key("]")
+    t.see("Breakfast")
+    t.key("a")
+    t.type("Sprint Retro | 14:00-15:00")
+    t.key("Enter")
+    t.see("Added event")
+    assert any("/schedules/50/entries.json" in w[1] for w in api.writes), f"schedule create not sent: {api.writes}"
+    # Pings
+    t.workspace_row(3)
+    t.see("Bob Builder")
+    t.see("Hey Ada ping hello")
+    # Activity
+    t.workspace_row(4)
+    t.see("Launch checklist")
+    # People
+    t.workspace_row(5)
+    t.see("Ada Tester")
+    # Check-ins (tab 5 in Harbor)
+    t.workspace_row(0)
+    t.project(5)
+    t.see("What did you ship today?")
+    t.see("Shipped Lazycamp")
+
+
+@check
+def universal_slash_search_in_documents_and_panes(t, api):
+    # Open Harbor -> Docs (tab 1), select Root doc 00 (index 1, after Strategy/ folder)
+    t.project(1)
+    t.see("Root doc 00")
+    t.key("j")
+    t.see("First needle appears here.")
+    # Focus [4] Details and '/' search inside the document
+    t.key("4", "/")
+    t.type("needle")
+    t.see("1/2")
+    t.key("Enter", "n")
+    t.see("Second needle sits at the bottom.")
+    t.see("2/2")
+    t.key("N")
+    t.see("First needle appears here.")
+    # Esc clears detail search, second Esc returns to [3] Main
+    t.key("Escape", "Escape")
+    # '/' search in Card Table (tab 4 -> 3 tabs from Docs)
+    t.key("Tab", "Tab", "Tab")
+    t.see("Card 00")
+    t.key("/")
+    t.type("Existing")
+    t.key("Enter")
+    t.see("Existing card")
+    t.key("Escape")
+    # '/' search in Campfire (tab 3 -> '[' from Card Table)
+    t.key("[")
+    t.see("chat line 29")
+    t.key("/")
+    t.type("line 05")
+    t.key("Enter")
+    t.see("chat line 05")
+    t.key("Escape")
+    # '/' search in [2] Projects sidebar
+    t.key("2", "/")
+    t.type("Harb")
+    t.see("Harbor")
+    t.key("Escape")
+
+
+def run_custom_env_checks(api):
+    """Checks that need custom startup env (poll timer, Omarchy theme hot-reload, >10 page pagination)."""
+    failed = 0
+
+    def run_one(name, fn):
+        nonlocal failed
+        if ONLY not in name:
+            return
+        api.reset()
+        home = tempfile.mkdtemp(prefix="bcflow_")
+        os.mkdir(f"{home}/bin")
+        t = None
+        try:
+            t = fn(home)
+            print(f"PASS {name}", flush=True)
+        except (AssertionError, ValueError) as e:
+            failed += 1
+            print(f"FAIL {name}: {e}", flush=True)
+            if ONLY and t is not None:
+                print(t.screen())
+        finally:
+            if t is not None:
+                t.tm("kill-server")
+            shutil.rmtree(home, ignore_errors=True)
+
+    def auto_background_poll_timer(home):
+        t = Tui(api, home, extra_env={"LAZYCAMP_POLL_SECONDS": "1"})
+        t.see("Task 00")
+        t.wait("Syncing", gone=True)
+        api.routes["/my/assignments.json"]["non_priorities"] = [
+            todo(1999, "Auto-polled task 99", due=day(-1))
+        ] + list(ASSIGN)
+        t.see("Auto-polled task 99", timeout=4.5)
+        return t
+
+    def omarchy_live_theme_hot_reload(home):
+        tdir = f"{home}/state/omarchy/current/theme"
+        os.makedirs(tdir, exist_ok=True)
+        with open(f"{tdir}/colors.toml", "w") as fh:
+            fh.write('mode = "dark"\nbackground = "#060f12"\nforeground = "#a9c0bf"\naccent = "#7fc9c4"\nselection = "#17333a"\n')
+        with open(f"{home}/state/omarchy/current/theme.generation", "w") as fh:
+            fh.write("gen-dark-1\n")
+        t = Tui(api, home)
+        t.see("Task 00")
+        assert "48;2;6;15;18" in t.ansi(), "did not pick up Omarchy Periphery dark background #060f12"
+        with open(f"{tdir}/colors.toml", "w") as fh:
+            fh.write('mode = "light"\nbackground = "#eff1f5"\nforeground = "#4c4f69"\naccent = "#1e66f5"\nselection = "#ccd0da"\n')
+        with open(f"{home}/state/omarchy/current/theme.generation", "w") as fh:
+            fh.write("gen-light-2\n")
+        end = time.time() + 3.0
+        ok = False
+        while time.time() < end:
+            if "48;2;239;241;245" in t.ansi():
+                ok = True
+                break
+            time.sleep(0.1)
+        assert ok, "did not hot-reload Omarchy light theme background #eff1f5"
+        return t
+
+    def pagination_past_ten_pages(home):
+        api.paginate_pages = 12
+        t = Tui(api, home)
+        t.see("Task 00")
+        t.key("C-k")
+        t.type("Harbor")
+        t.key("Enter")
+        t.see("Page 01 todo", timeout=4.0)
+        t.wait("Syncing", gone=True)
+        t.key("G")
+        t.see("Page 12 todo", timeout=3.0)
+        return t
+
+    def external_links_open_in_browser(home):
+        opened_log = f"{home}/opened.txt"
+        xdg = f"{home}/bin/xdg-open"
+        with open(xdg, "w") as fh:
+            fh.write(f"#!/bin/sh\necho \"$1\" >> {shlex.quote(opened_log)}\nexit 0\n")
+        os.chmod(xdg, 0o755)
+        t = Tui(api, home)
+        t.see("Zone of genius")
+        t.see("Open in Basecamp")
+
+        def read_urls():
+            return open(opened_log).read().splitlines() if os.path.exists(opened_log) else []
+
+        def wait_count(n, timeout=2.5):
+            end = time.time() + timeout
+            while time.time() < end:
+                if len(read_urls()) >= n:
+                    return True
+                time.sleep(0.05)
+            return False
+
+        def click_text(needle):
+            lines = t.screen().splitlines()
+            for r, line in enumerate(lines):
+                c = line.find(needle)
+                if c >= 0:
+                    seq = f"\x1b[<0;{c + 2};{r + 1}M\x1b[<0;{c + 2};{r + 1}m"
+                    hex_bytes = [f"{b:02x}" for b in seq.encode()]
+                    t.tm("send-keys", "-t", "s", "-H", *hex_bytes)
+                    return
+            raise AssertionError(f"could not locate {needle!r} on screen")
+
+        # 1. 'o' opens Basecamp app_url
+        t.key("o")
+        assert wait_count(1), f"'o' did not launch browser: {read_urls()}"
+        assert read_urls()[0] == f"{APP}/todos/1000", read_urls()
+
+        # 2. 'O' opens external link from Details body
+        t.key("O")
+        assert wait_count(2), f"'O' did not launch external link: {read_urls()}"
+        assert read_urls()[1] == "https://example.com/ext/1000", read_urls()
+
+        # 3. Mouse click on rendered external link opens external URL
+        click_text("Zone of genius")
+        assert wait_count(3), f"click on external link did not open browser: {read_urls()}"
+        assert read_urls()[2] == "https://example.com/ext/1000", read_urls()
+
+        # 4. Mouse click on 'Open in Basecamp' opens Basecamp URL
+        click_text("Open in Basecamp")
+        assert wait_count(4), f"click on Open in Basecamp did not open browser: {read_urls()}"
+        assert read_urls()[3] == f"{APP}/todos/1000", read_urls()
+
+        # 5. Help uses '[ ]' instead of ambiguous '[ / ]'
+        t.key("?")
+        t.see("Keyboard Reference")
+        assert "[ / ]" not in t.screen(), "ambiguous '[ / ]' still present in Help"
+        return t
+
+    run_one("auto_background_poll_timer", auto_background_poll_timer)
+    run_one("omarchy_live_theme_hot_reload", omarchy_live_theme_hot_reload)
+    run_one("pagination_past_ten_pages", pagination_past_ten_pages)
+    run_one("external_links_open_in_browser", external_links_open_in_browser)
+    return failed
+
+
+def main():
+    if not shutil.which("tmux"):
+        print("tmux not found, skipping TUI flow checks")
+        return 0
+    api = Api()
+    failed = 0
+    for f in CHECKS:
+        if ONLY not in f.__name__:
+            continue
+        api.reset()
+        home = tempfile.mkdtemp(prefix="bcflow_")
+        os.mkdir(f"{home}/bin")
+        t = Tui(api, home)
+        try:
+            f(t, api)
+            print(f"PASS {f.__name__}", flush=True)
+        except (AssertionError, ValueError) as e:
+            failed += 1
+            print(f"FAIL {f.__name__}: {e}", flush=True)
+            if ONLY:
+                print(t.screen())
+        finally:
+            t.tm("kill-server")
+            shutil.rmtree(home, ignore_errors=True)
+    failed += run_custom_env_checks(api)
+    print(f"{failed} failed" if failed else "all TUI flow checks passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

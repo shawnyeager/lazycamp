@@ -1,0 +1,1032 @@
+/// Event loop, LazyGit 4-panel keyboard/mouse dispatch, non-blocking FIFO mutation worker,
+/// persistent-ETag background sync worker, external link launching, and live Omarchy theme watcher.
+namespace lazycamp
+
+pub enum SyncReq {
+    Global, Project { proj: BcProject }, Folder { folder_id: i64 }
+    Ping { ping_id: i64, lines_url: str }, Question { question_id: i64 }, MergeFresh { tokens: Vec<str> }
+}
+
+pub enum SyncRep {
+    Global { payload: GlobalSyncPayload, final_phase: bool }, Project { payload: ProjectSyncPayload }, Folder { payload: FolderSyncPayload }
+    Ping { payload: PingSyncPayload }, Question { payload: QuestionSyncPayload }, Detail { rep: DetailRep }, Mutation { rep: MutationRep }
+}
+
+pub struct UiEffect { pub sync: Option<SyncReq> = .None, pub mutation: Option<MutationReq> = .None }
+
+priv fn SyncReq.key(req: SyncReq) -> i64 {
+    match req {
+        .Global => 0, .Project { proj } => proj.id, .Folder { folder_id } => -folder_id,
+        .Ping { ping_id, .. } => -10_000_000_000 - ping_id, .Question { question_id } => -20_000_000_000 - question_id,
+        .MergeFresh { .. } => -99_999_999_999,
+    }
+}
+
+priv fn is_composing(ui: UiState) -> bool {
+    ui.inline_mode != .None && ui.inline_mode != .Filter && ui.inline_mode != .ProjectFilter && ui.inline_mode != .DetailSearch
+}
+priv fn shift_rows(offset: u32, by: i64) -> u32 { std.num.max(offset.to_i64() + by, 0).to_u32() }
+
+priv fn UiState.leave_list(mut ui: UiState) {
+    ui.detail_open = false; ui.list_scroll = 0; ui.chat_scroll = 0; ui.inline_mode = .None; ui.clear_filter()
+}
+priv fn UiState.clear_filter(mut ui: UiState) { ui.filter_query = ""; ui.filter_input.clear() }
+priv fn UiState.clear_proj_filter(mut ui: UiState) { ui.proj_filter_query = ""; ui.proj_filter_input.clear(); ui.project_sel = 0; ui.proj_scroll = 0 }
+priv fn UiState.clear_detail_search(mut ui: UiState) {
+    ui.detail_search_query = ""; ui.detail_search_input.clear()
+    ui.detail_match_idx = 0; ui.detail_match_count = 0; ui.detail_jump = false
+}
+priv fn block_read_only(mut ui: UiState, now_ms: i64) -> bool {
+    if !ui.read_only { return false }
+    ui.set_toast(.Warn, "Read-only mode (--read-only): write blocked", now_ms)
+    true
+}
+priv fn start_compose(mut ui: UiState, mode: InlineMode, target_id: i64, now_ms: i64) {
+    if block_read_only(mut ui, now_ms) { return }
+    ui.compose_target_id = target_id; ui.compose_input.clear(); ui.inline_mode = mode
+}
+priv fn restore_draft(mut ui: UiState, mode: InlineMode, target_id: i64, draft: str, err: str, now_ms: i64) {
+    ui.inline_mode = mode; ui.compose_target_id = target_id; ui.compose_input.set_text(draft.clone()); ui.set_toast(.Danger, err, now_ms)
+}
+
+/// Open `url` in the system browser (detached) and report accurate toast feedback.
+pub fn open_external_url(mut ui: UiState, url: str, now_ms: i64) needs { HostBridge } {
+    if url.is_empty() { return }
+    if HostBridge.os_open_url(url) == 0 { ui.set_toast(.Ok, "Opened ${fit_str(url, 48)}", now_ms) }
+    else { ui.set_toast(.Danger, "Could not open browser for ${fit_str(url, 36)}", now_ms) }
+}
+
+/// Extract the OSC-8 hyperlink URL attached to the painted screen cell at `(col, row)`, or `""`.
+pub fn link_at_cell(grid: terminal.Grid, col: u32, row: u32) -> str {
+    let c = col.to_u64(); let r = row.to_u64()
+    if c >= grid.cols || r >= grid.rows { return "" }
+    let slot = terminal.cell_link(terminal.front_cell(grid, c, r).a)
+    if slot > 0 && slot <= grid.links.len() { grid.links[slot - 1].clone() } else { "" }
+}
+
+priv fn follow_selection_sync(ui: UiState, store: WorkspaceStore) -> Option<SyncReq> {
+    if !store.authenticated { return .None }
+    if ui.scope == .Pings {
+        let pings = visible_pings(ui, store)
+        if !pings.is_empty() {
+            let p = pings[clamp_sel(ui.sel(.Pings), pings.len())]
+            if !store.ping_lines.contains(p.id) && !p.lines_url.is_empty() { return .Some(.Ping { ping_id: p.id, lines_url: p.lines_url.clone() }) }
+        }
+    } else if ui.scope == .Project && active_project_tool(ui, store) == .Checkins {
+        let qs = visible_questions(ui, store)
+        if !qs.is_empty() {
+            let q = qs[clamp_sel(ui.sel(.Checkins), qs.len())]
+            if !store.question_answers.contains(q.id) { return .Some(.Question { question_id: q.id }) }
+        }
+    }
+    .None
+}
+
+pub fn dispatch_ui_msg(mut ui: UiState, mut store: WorkspaceStore, msg: UiMsg, now_ms: i64) -> UiEffect needs { HostBridge } {
+    if is_composing(ui) { return UiEffect {} }
+    match msg {
+        .Noop => UiEffect {}
+        .Quit => { ui.running = false; UiEffect {} }
+        .CloseOverlay => { ui.overlay = .None; UiEffect {} }
+        .Focus { pane } => { ui.focus = pane; if pane == .Detail { ui.detail_open = true }; UiEffect {} }
+        .SelectScope { scope } => {
+            ui.leave_list(); ui.scope = scope; ui.focus = .Main
+            if workspace_row_from_scope(scope) is .Some(r) { ui.workspace_sel = r }
+            UiEffect { sync: follow_selection_sync(ui, store) }
+        }
+        .SelectProject { project_id } => {
+            ui.leave_list(); ui.scope = .Project; ui.active_project_id = project_id
+            if (store.projects.find_index { p => p.id == project_id }) is .Some(pi) { ui.project_sel = pi }
+            ui.active_tool_idx = 0; ui.folder_path.clear(); ui.reset_project_sels(); ui.focus = .Main
+            let _ = store.activate_cached_project(project_id)
+            UiEffect { sync: if store.find_project(project_id) is .Some(p) { .Some(.Project { proj: move p }) } else { .None } }
+        }
+        .SelectTab { idx } => {
+            ui.leave_list()
+            match ui.scope {
+                .Assignments => { ui.assign_tab = idx % 5; ui.set_sel(.Assignments, 0) }
+                .Notifications => { ui.notif_tab = idx % 3; ui.set_sel(.Notifications, 0) }
+                .Calendar => { ui.cal_tab = idx % 2; ui.cal_day_sel = 0; ui.set_sel(.Calendar, 0) }
+                .Project => { let n = main_tab_count(ui, store); if n > 0 { ui.active_tool_idx = idx % n } }
+                _ => ()
+            }
+            UiEffect { sync: follow_selection_sync(ui, store) }
+        }
+        .SelectRow { idx } => { ui.focus = .Main; ui.set_cursor(store, idx); UiEffect { sync: follow_selection_sync(ui, store) } }
+        .SelectCard { col, row } => { ui.focus = .Main; if ui.card_col != col { ui.list_scroll = 0 }; ui.card_col = col; ui.set_cursor(store, row); UiEffect {} }
+        .SelectDay { year, month, day } => {
+            ui.focus = .Main; ui.cal_date = SimpleDate { year, month, day }; ui.cal_day_sel = 0; ui.list_scroll = 0; UiEffect {}
+        }
+        .SelectCalRow { idx } => { ui.focus = .Main; ui.cal_day_sel = idx; UiEffect {} }
+        .PalettePick { cmd_id } => {
+            ui.overlay = .None; ui.palette_input.clear(); ui.palette_sel = 0
+            match cmd_id {
+                1 => dispatch_ui_msg(mut ui, mut store, .SelectScope { scope: .Assignments }, now_ms)
+                2 => dispatch_ui_msg(mut ui, mut store, .SelectScope { scope: .Notifications }, now_ms)
+                8 => dispatch_ui_msg(mut ui, mut store, .SelectScope { scope: .Calendar }, now_ms)
+                4 => dispatch_ui_msg(mut ui, mut store, .SelectScope { scope: .Pings }, now_ms)
+                5 => dispatch_ui_msg(mut ui, mut store, .SelectScope { scope: .Activity }, now_ms)
+                6 => dispatch_ui_msg(mut ui, mut store, .SelectScope { scope: .People }, now_ms)
+                3 => dispatch_ui_msg(mut ui, mut store, .Refresh, now_ms)
+                7 => { ui.screen_mode = match ui.screen_mode { .Normal => .Half, .Half => .Full, .Full => .Normal }; UiEffect {} }
+                9 => { ui.overlay = .Campfire; UiEffect {} }
+                id if id >= 100 && (id - 100).to_u64() < store.projects.len() =>
+                    dispatch_ui_msg(mut ui, mut store, .SelectProject { project_id: store.projects[(id - 100).to_u64()].id }, now_ms)
+                _ => UiEffect {}
+            }
+        }
+        .OpenLink { idx } => {
+            ui.overlay = .None
+            let links = item_external_links(ui, store, today_in(ui.zone, now_ms))
+            if idx < links.len() { open_external_url(mut ui, links[idx].1, now_ms) }
+            UiEffect {}
+        }
+        .Refresh => {
+            store.expire_details()
+            let key = sync_key(ui, store)
+            if key < 0 { UiEffect { sync: .Some(.Folder { folder_id: -key }) } }
+            else if key > 0 && store.find_project(key) is .Some(p) { UiEffect { sync: .Some(.Project { proj: move p }) } }
+            else { UiEffect { sync: .Some(.Global) } }
+        }
+    }
+}
+
+priv fn queue_set_todo_done(mut ui: UiState, mut store: WorkspaceStore, todo_id: i64, done: bool, now_ms: i64) -> UiEffect needs { HostBridge } {
+    if block_read_only(mut ui, now_ms) { return UiEffect {} }
+    let is_card = store.is_card_assignment(todo_id); let known_origin_col = store.card_origins.get_cloned(todo_id) ?? 0
+    let title = store.todo_title(todo_id); let what = if title.is_empty() { "to-do" } else { fit_str(title, 44) }
+    store.mark_completed(todo_id, done)
+    if done {
+        ui.last_completed = todo_id; ui.set_toast(.Ok, "Completed $what  ·  u to undo", now_ms)
+    } else {
+        if ui.last_completed == todo_id { ui.last_completed = 0 }
+        ui.set_toast(.Ok, "Reopened $what", now_ms)
+        ui.select_id(store, today_in(ui.zone, now_ms), todo_id)
+    }
+    UiEffect { mutation: .Some(.SetCompleted { todo_id, done, is_card, known_origin_col, title }) }
+}
+
+priv fn apply_filter_input(mut ui: UiState, store: WorkspaceStore) {
+    ui.filter_query = ui.filter_input.text(); ui.list_scroll = 0; ui.chat_scroll = 0; ui.set_cursor(store, 0)
+    if ui.scope == .Project && active_project_tool(ui, store) == .CardTable && !store.cur_card_table.columns.is_empty() {
+        let cols = store.cur_card_table.columns
+        let cur = clamp_sel(ui.card_col, cols.len())
+        if visible_column_cards(ui, cols[cur]).is_empty() {
+            for ci in 0..cols.len() {
+                if !visible_column_cards(ui, cols[ci]).is_empty() { ui.card_col = ci; break }
+            }
+        }
+    }
+}
+
+priv fn apply_proj_filter_input(mut ui: UiState) {
+    ui.proj_filter_query = ui.proj_filter_input.text(); ui.project_sel = 0; ui.proj_scroll = 0
+}
+
+priv fn apply_detail_search_input(mut ui: UiState) {
+    ui.detail_search_query = ui.detail_search_input.text(); ui.detail_match_idx = 0; ui.detail_jump = true
+}
+
+pub fn handle_paste(mut ui: UiState, store: WorkspaceStore, text: str) {
+    if ui.overlay == .Palette { let _ = ui.palette_input.paste(text); ui.palette_sel = 0 }
+    else if ui.overlay == .Help { let _ = ui.help_input.paste(text); ui.help_sel = 0 }
+    else if ui.overlay != .None { return }
+    else if ui.inline_mode == .Filter { let _ = ui.filter_input.paste(text); apply_filter_input(mut ui, store) }
+    else if ui.inline_mode == .ProjectFilter { let _ = ui.proj_filter_input.paste(text); apply_proj_filter_input(mut ui) }
+    else if ui.inline_mode == .DetailSearch { let _ = ui.detail_search_input.paste(text); apply_detail_search_input(mut ui) }
+    else if ui.inline_mode != .None && ui.inline_mode != .BoostPick { let _ = ui.compose_input.paste(text) }
+}
+
+priv const CHORD_MODS: u8 = terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER | terminal.MOD_HYPER | terminal.MOD_META
+
+priv fn handle_overlay_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, mods: u8, ctrl: bool, today: Today, now_ms: i64) -> UiEffect needs { HostBridge } {
+    match ui.overlay {
+        .Help => {
+            if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER || (code == '?' && ui.help_input.text().is_empty()) {
+                ui.overlay = .None; ui.help_input.clear(); ui.help_sel = 0; ui.help_scroll = 0; return UiEffect {}
+            }
+            let q = ui.help_input.text(); let cnt = 0u64
+            for e in help_entries(ui) { if matches_filter(q, "${e.key} ${e.label} ${e.section}") { cnt += 1 } }
+            if (code == terminal.KEY_DOWN || (ctrl && code == 'n')) && ui.help_sel + 1 < cnt { ui.help_sel += 1 }
+            else if (code == terminal.KEY_UP || (ctrl && code == 'p')) && ui.help_sel > 0 { ui.help_sel -= 1 }
+            else if ui.help_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { ui.help_sel = 0; ui.help_scroll = 0 }
+        }
+        .Palette => {
+            let cmds = build_palette_commands(store); let matches: Vec<u64> = []
+            tui.filter_commands(cmds, ui.palette_input.text(), mut matches)
+            if code == terminal.KEY_ESCAPE { ui.overlay = .None }
+            else if (code == terminal.KEY_DOWN || (ctrl && code == 'n')) && ui.palette_sel + 1 < matches.len() { ui.palette_sel += 1 }
+            else if (code == terminal.KEY_UP || (ctrl && code == 'p')) && ui.palette_sel > 0 { ui.palette_sel -= 1 }
+            else if code == terminal.KEY_ENTER {
+                if !matches.is_empty() { return dispatch_ui_msg(mut ui, mut store, .PalettePick { cmd_id: cmds[matches[clamp_sel(ui.palette_sel, matches.len())]].id }, now_ms) }
+                ui.overlay = .None
+            } else if ui.palette_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { ui.palette_sel = 0 }
+        }
+        .Links => {
+            let links = item_external_links(ui, store, today)
+            if code == terminal.KEY_ESCAPE || code == 'q' { ui.overlay = .None }
+            else if (code == 'j' || code == terminal.KEY_DOWN) && ui.links_sel + 1 < links.len() { ui.links_sel += 1 }
+            else if (code == 'k' || code == terminal.KEY_UP) && ui.links_sel > 0 { ui.links_sel -= 1 }
+            else if code == terminal.KEY_ENTER && !links.is_empty() { ui.overlay = .None; open_external_url(mut ui, links[clamp_sel(ui.links_sel, links.len())].1, now_ms) }
+        }
+        .Campfire => { ui.overlay = .None }
+        .None => ()
+    }
+    UiEffect {}
+}
+
+priv fn handle_inline_key(mut ui: UiState, store: WorkspaceStore, code: u32, mods: u8, today: Today, now_ms: i64) -> UiEffect {
+    if ui.inline_mode == .BoostPick {
+        if code == terminal.KEY_ESCAPE { ui.inline_mode = .None }
+        else if code >= '1' && code <= '8' {
+            let emoji = boost_choices()[(code - '1').to_u64()].1.clone(); let rid = ui.compose_target_id; ui.inline_mode = .None
+            if rid > 0 { ui.set_toast(.Info, "Boosting ${emoji}…", now_ms); return UiEffect { mutation: .Some(.AddBoost { recording_id: rid, emoji }) } }
+        }
+        return UiEffect {}
+    }
+    if ui.inline_mode == .Filter {
+        if code == terminal.KEY_ESCAPE { let kept = selected_id(ui, store, today); ui.inline_mode = .None; ui.clear_filter(); ui.select_id(store, today, kept) }
+        else if code == terminal.KEY_ENTER { ui.inline_mode = .None }
+        else if ui.filter_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { apply_filter_input(mut ui, store) }
+        return UiEffect {}
+    }
+    if ui.inline_mode == .ProjectFilter {
+        if code == terminal.KEY_ESCAPE { ui.inline_mode = .None; ui.clear_proj_filter() }
+        else if code == terminal.KEY_ENTER { ui.inline_mode = .None }
+        else if ui.proj_filter_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { apply_proj_filter_input(mut ui) }
+        return UiEffect {}
+    }
+    if ui.inline_mode == .DetailSearch {
+        if code == terminal.KEY_ESCAPE { ui.inline_mode = .None; ui.clear_detail_search() }
+        else if code == terminal.KEY_ENTER { ui.inline_mode = .None; ui.detail_jump = true }
+        else if ui.detail_search_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { apply_detail_search_input(mut ui) }
+        return UiEffect {}
+    }
+    if code == terminal.KEY_ESCAPE { ui.inline_mode = .None }
+    else if code == terminal.KEY_ENTER {
+        let text = ui.compose_input.text().trim(); let mode = ui.inline_mode; let tid = ui.compose_target_id; ui.inline_mode = .None
+        if !text.is_empty() { return build_compose_mutation(mut ui, store, mode, tid, text, today, now_ms) }
+    } else { let _ = ui.compose_input.handle_key(tui.KeyEvent { code, mods }) }
+    UiEffect {}
+}
+
+priv fn handle_side_panel_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, shift: bool, step: i64, page: i64, today: Today, now_ms: i64) -> UiEffect needs { HostBridge } {
+    if ui.focus == .Workspace {
+        if code == '/' { ui.focus = .Main; ui.inline_mode = .Filter; ui.filter_input.set_text(ui.filter_query.clone()); return UiEffect {} }
+        if code == 'g' || code == terminal.KEY_HOME || code == 'G' || code == terminal.KEY_END || step != 0 {
+            ui.workspace_sel = if code == 'g' || code == terminal.KEY_HOME { 0 } else if code == 'G' || code == terminal.KEY_END { 5 } else { std.num.clamp(ui.workspace_sel.to_i64() + step, 0, 5).to_u64() }
+            ui.leave_list(); ui.scope = scope_from_workspace_row(ui.workspace_sel)
+            return UiEffect { sync: follow_selection_sync(ui, store) }
+        }
+        if code == terminal.KEY_ENTER || code == 'l' || code == terminal.KEY_RIGHT { ui.scope = scope_from_workspace_row(ui.workspace_sel); ui.focus = .Main; return UiEffect { sync: follow_selection_sync(ui, store) } }
+        if code == terminal.KEY_TAB { ui.focus = .Projects } else if code == terminal.KEY_ESCAPE { ui.focus = .Main }
+        return UiEffect {}
+    }
+    if ui.focus == .Projects {
+        if code == '/' { ui.inline_mode = .ProjectFilter; ui.proj_filter_input.set_text(ui.proj_filter_query.clone()); return UiEffect {} }
+        let projs = visible_projects(ui, store); let n = projs.len()
+        if n > 0 && (code == 'g' || code == terminal.KEY_HOME || code == 'G' || code == terminal.KEY_END || step != 0) {
+            ui.project_sel = if code == 'g' || code == terminal.KEY_HOME { 0 } else if code == 'G' || code == terminal.KEY_END { n - 1 } else { std.num.clamp(ui.project_sel.to_i64() + step, 0, n.to_i64() - 1).to_u64() }
+        } else if n > 0 && (code == terminal.KEY_ENTER || code == 'l' || code == terminal.KEY_RIGHT) {
+            return dispatch_ui_msg(mut ui, mut store, .SelectProject { project_id: projs[clamp_sel(ui.project_sel, n)].id }, now_ms)
+        } else if code == terminal.KEY_TAB { ui.focus = if shift { .Workspace } else { .Main } }
+        else if code == terminal.KEY_ESCAPE {
+            if !ui.proj_filter_query.is_empty() { ui.clear_proj_filter() } else { ui.focus = .Main }
+        }
+        return UiEffect {}
+    }
+    let is_ping = ui.scope == .Pings
+    if code == '/' {
+        ui.inline_mode = .DetailSearch; ui.detail_search_input.set_text(ui.detail_search_query.clone()); return UiEffect {}
+    }
+    if (code == 'n' || code == 'N') && !ui.detail_search_query.is_empty() && ui.detail_match_count > 0 {
+        let m = ui.detail_match_count
+        ui.detail_match_idx = if code == 'n' { (ui.detail_match_idx + 1) % m } else { (ui.detail_match_idx + m - 1) % m }
+        ui.detail_jump = true
+        return UiEffect {}
+    }
+    if code == 'g' || code == terminal.KEY_HOME { if is_ping { ui.chat_scroll = ui.chat_max } else { ui.detail_scroll = 0 } }
+    else if code == 'G' || code == terminal.KEY_END { if is_ping { ui.chat_scroll = 0 } else { ui.detail_scroll = ui.detail_max } }
+    else if step != 0 || page != 0 {
+        if is_ping { ui.chat_scroll = shift_rows(ui.chat_scroll, -(step * 2 + page)) } else { ui.detail_scroll = shift_rows(ui.detail_scroll, step + page) }
+    } else if code == terminal.KEY_ESCAPE {
+        if !ui.detail_search_query.is_empty() { ui.clear_detail_search() }
+        else {
+            ui.focus = .Main
+            if ui.term_cols < WIDE_COLS || (ui.scope == .Project && active_project_tool(ui, store) == .CardTable) { ui.detail_open = false }
+        }
+    } else if code == 'h' || code == terminal.KEY_LEFT {
+        ui.focus = .Main
+        if ui.term_cols < WIDE_COLS || (ui.scope == .Project && active_project_tool(ui, store) == .CardTable) { ui.detail_open = false }
+    } else if code == 'c' {
+        if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person { start_compose(mut ui, .Comment, it.recording_id, now_ms) }
+    } else if code == 'b' {
+        if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_person {
+            if !block_read_only(mut ui, now_ms) { ui.compose_target_id = it.recording_id; ui.inline_mode = .BoostPick }
+        }
+    } else if code == 'i' && is_ping {
+        if selected_item(ui, store, today) is .Some(it) { start_compose(mut ui, .PingChat, it.recording_id, now_ms) }
+    } else if code == 'r' && ui.scope == .Project && active_project_tool(ui, store) == .Checkins {
+        if selected_item(ui, store, today) is .Some(it) { start_compose(mut ui, .CheckinReply, it.recording_id, now_ms) }
+    }
+    UiEffect {}
+}
+
+priv fn handle_project_tool_key(mut ui: UiState, mut store: WorkspaceStore, open_tool: ProjectTool, code: u32, is_done: bool, today: Today, now_ms: i64) -> UiEffect needs { HostBridge } {
+    let .Some(proj) = active_project(ui, store) else { return UiEffect {} }
+    match open_tool {
+        .Todos => {
+            if is_done { let id = selected_id(ui, store, today); if id > 0 { return queue_set_todo_done(mut ui, mut store, id, !store.is_completed(id), now_ms) } }
+            if code == 'a' {
+                let items = visible_project_todos(ui, store)
+                let lid = if !items.is_empty() { items[clamp_sel(ui.sel(.Todos), items.len())].todolist_id }
+                          else if !store.cur_todolists.is_empty() { store.cur_todolists[0].id }
+                          else { (proj.find_tool("todoset") ?? BcDockTool {}).id }
+                if !block_read_only(mut ui, now_ms) { ui.detail_open = false; start_compose(mut ui, .AddTodo, lid, now_ms) }
+            }
+        }
+        .CardTable => {
+            let ncols = store.cur_card_table.columns.len()
+            if ncols == 0 { return UiEffect {} }
+            let ci = clamp_sel(ui.card_col, ncols); let carry = code == 'H' || code == 'L'
+            let side: i64 = if code == 'h' || code == 'H' || code == terminal.KEY_LEFT { -1 } else if code == 'l' || code == 'L' || code == terminal.KEY_RIGHT { 1 } else { 0 }
+            if side != 0 {
+                let target = std.num.clamp(ci.to_i64() + side, 0, ncols.to_i64() - 1).to_u64()
+                if target == ci { return UiEffect {} }
+                if carry {
+                    if block_read_only(mut ui, now_ms) { return UiEffect {} }
+                    let cid = selected_id(ui, store, today)
+                    if cid == 0 { return UiEffect {} }
+                    let from_col_id = store.cur_card_table.columns[ci].id; let target_col_id = store.cur_card_table.columns[target].id
+                    let target_title = store.cur_card_table.columns[target].title.clone()
+                    store.move_card_local(cid, target_col_id)
+                    ui.card_col = target; ui.set_sel(.Cards, 0); ui.list_scroll = 0
+                    ui.set_toast(.Ok, "Moved card to ${target_title}", now_ms)
+                    return UiEffect { mutation: .Some(.MoveCard { card_id: cid, from_col_id, target_col_id, target_title }) }
+                }
+                return dispatch_ui_msg(mut ui, mut store, .SelectCard { col: target, row: 0 }, now_ms)
+            }
+            if code == 'a' { if !block_read_only(mut ui, now_ms) { ui.detail_open = false; start_compose(mut ui, .AddCard, store.cur_card_table.columns[ci].id, now_ms) } }
+        }
+        .Messages => if code == 'a' { let id = (proj.find_tool("message_board") ?? BcDockTool {}).id; if id > 0 { start_compose(mut ui, .AddMessage, id, now_ms) } }
+        .Campfire => if code == 'i' { start_compose(mut ui, .Chat, 0, now_ms) }
+        .Checkins => if code == 'r' && selected_item(ui, store, today) is .Some(it) { if !block_read_only(mut ui, now_ms) { start_compose(mut ui, .CheckinReply, it.recording_id, now_ms); ui.detail_open = true } }
+        .HillChart => {
+            let dots = visible_hill_dots(ui, store)
+            if dots.is_empty() || (code != 'H' && code != 'L') { return UiEffect {} }
+            if block_read_only(mut ui, now_ms) { return UiEffect {} }
+            let dot = dots[clamp_sel(ui.sel(.HillDots), dots.len())].clone(); let prev_pos = dot.position
+            let next_pos = std.num.clamp(prev_pos + (if code == 'H' { -5i64 } else { 5i64 }), 0, 100)
+            let ts_id = if store.cur_hill_chart.todoset_id > 0 { store.cur_hill_chart.todoset_id } else { (proj.find_tool("todoset") ?? BcDockTool {}).id }
+            if ts_id <= 0 { return UiEffect {} }
+            store.set_hill_dot_local(dot.id, next_pos); ui.set_toast(.Ok, "${dot.label} → ${next_pos}%", now_ms)
+            return UiEffect { mutation: .Some(.UpdateHillDot { project_id: proj.id, todoset_id: ts_id, dot_id: dot.id, label: dot.label.clone(), prev_pos, next_pos, dots: store.cur_hill_chart.dots.clone() }) }
+        }
+        .Schedule | .Docs => ()
+    }
+    UiEffect {}
+}
+
+priv fn target_schedule_tool(ui: UiState, store: WorkspaceStore) -> (i64, i64) {
+    if ui.scope == .Project && active_project(ui, store) is .Some(p) {
+        if p.find_tool("schedule") is .Some(sc) { return (p.id, sc.id) }
+    }
+    if ui.active_project_id > 0 && store.find_project(ui.active_project_id) is .Some(p) {
+        if p.find_tool("schedule") is .Some(sc) { return (p.id, sc.id) }
+    }
+    for p in store.projects {
+        if p.find_tool("schedule") is .Some(sc) { return (p.id, sc.id) }
+    }
+    (0, 0)
+}
+
+priv fn handle_schedule_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, step: i64, today: Today, now_ms: i64) -> UiEffect needs { HostBridge } {
+    if code == 'v' {
+        ui.cal_tab = (ui.cal_tab + 1) % 2; ui.cal_day_sel = 0; ui.list_scroll = 0
+        return UiEffect {}
+    }
+    if code == 't' {
+        ui.cal_date = today.date; ui.cal_day_sel = 0; ui.list_scroll = 0
+        return UiEffect {}
+    }
+    if code == '<' || code == ',' {
+        let d = effective_cal_date(ui, today)
+        let (ny, nm) = shift_month(d.year, d.month, -1)
+        let nd = std.num.min(d.day, days_in_month(ny, nm))
+        ui.cal_date = SimpleDate { year: ny, month: nm, day: nd }; ui.cal_day_sel = 0; ui.list_scroll = 0
+        return UiEffect {}
+    }
+    if code == '>' || code == '.' {
+        let d = effective_cal_date(ui, today)
+        let (ny, nm) = shift_month(d.year, d.month, 1)
+        let nd = std.num.min(d.day, days_in_month(ny, nm))
+        ui.cal_date = SimpleDate { year: ny, month: nm, day: nd }; ui.cal_day_sel = 0; ui.list_scroll = 0
+        return UiEffect {}
+    }
+    if in_calendar_grid(ui, store) {
+        let cur = effective_cal_date(ui, today)
+        if code == 'h' || code == terminal.KEY_LEFT { ui.cal_date = add_days(cur, -1); ui.cal_day_sel = 0; ui.list_scroll = 0; return UiEffect {} }
+        if code == 'l' || code == terminal.KEY_RIGHT { ui.cal_date = add_days(cur, 1); ui.cal_day_sel = 0; ui.list_scroll = 0; return UiEffect {} }
+        if step != 0 { ui.cal_date = add_days(cur, step * 7); ui.cal_day_sel = 0; ui.list_scroll = 0; return UiEffect {} }
+        if code == 'n' || code == 'p' {
+            let items = visible_day_schedule(ui, store, cur, today)
+            if !items.is_empty() {
+                let n = items.len(); let s = clamp_sel(ui.cal_day_sel, n)
+                ui.cal_day_sel = if code == 'n' { (s + 1) % n } else { (s + n - 1) % n }
+            }
+            return UiEffect {}
+        }
+    }
+    if code == 'a' {
+        let (_, sid) = target_schedule_tool(ui, store)
+        if sid <= 0 { ui.set_toast(.Warn, "No project with Schedule enabled", now_ms); return UiEffect {} }
+        start_compose(mut ui, .AddSchedule, sid, now_ms)
+        return UiEffect {}
+    }
+    if code == 'e' {
+        let .Some(ev) = selected_schedule_entry(ui, store, today) else { return UiEffect {} }
+        if ev.kind == "due" || ev.kind == "occurrence" {
+            ui.set_toast(.Info, "Edit due items or recurring series in Basecamp (press o)", now_ms); return UiEffect {}
+        }
+        if block_read_only(mut ui, now_ms) { return UiEffect {} }
+        let seed = ev.summary.clone()
+        if local_date_time(ev.starts_at, today.zone) is .Some((sd, st)) {
+            let dpart = format_iso_date(sd)
+            if ev.all_day || st.is_empty() { seed.push(" | ${dpart}") }
+            else {
+                let et = if local_date_time(ev.ends_at, today.zone) is .Some((_, t)) && !t.is_empty() && t != st { "-${t}" } else { "" }
+                seed.push(" | ${dpart} ${st}${et}")
+            }
+        }
+        ui.compose_target_id = ev.id; ui.compose_input.set_text(move seed); ui.inline_mode = .EditSchedule
+        return UiEffect {}
+    }
+    if code == 'D' {
+        let .Some(ev) = selected_schedule_entry(ui, store, today) else { return UiEffect {} }
+        if ev.kind == "due" || ev.kind == "occurrence" {
+            ui.set_toast(.Info, "Trash due items or recurring series in Basecamp (press o)", now_ms); return UiEffect {}
+        }
+        if block_read_only(mut ui, now_ms) { return UiEffect {} }
+        let pid = if ev.project_id > 0 { ev.project_id } else { ui.active_project_id }
+        store.remove_schedule_local(pid, ev.id)
+        ui.set_toast(.Ok, "Trashed ${fit_str(ev.summary, 40)}", now_ms)
+        return UiEffect { mutation: .Some(.TrashScheduleEntry { project_id: pid, entry: move ev }) }
+    }
+    UiEffect {}
+}
+
+priv fn handle_main_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, shift: bool, step: i64, page: i64, today: Today, now_ms: i64) -> UiEffect needs { HostBridge } {
+    let tool: Option<ProjectTool> = if ui.scope == .Project { .Some(active_project_tool(ui, store)) } else { .None }
+    let in_campfire = tool == .Some(.Campfire); let in_cards = tool == .Some(.CardTable)
+    let in_cal_grid = in_calendar_grid(ui, store)
+
+    if in_cal_grid && (code == 'h' || code == 'l' || code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT || step != 0 || code == '<' || code == '>' || code == ',' || code == '.' || code == 't' || code == 'v' || code == 'n' || code == 'p') {
+        return handle_schedule_key(mut ui, mut store, code, step, today, now_ms)
+    }
+
+    if step != 0 || page != 0 {
+        if in_campfire { ui.chat_scroll = shift_rows(ui.chat_scroll, -(step * 2 + page)); return UiEffect {} }
+        if page != 0 { ui.detail_scroll = shift_rows(ui.detail_scroll, page); return UiEffect {} }
+        ui.move_cursor(store, today, step)
+        return UiEffect { sync: follow_selection_sync(ui, store) }
+    }
+    if code == '[' || code == ']' || code == terminal.KEY_TAB {
+        let n = main_tab_count(ui, store)
+        if n > 1 {
+            let cur = active_main_tab(ui, store); let prev = code == '[' || (code == terminal.KEY_TAB && shift)
+            return dispatch_ui_msg(mut ui, mut store, .SelectTab { idx: if prev { (cur + n - 1) % n } else { (cur + 1) % n } }, now_ms)
+        }
+        return UiEffect {}
+    }
+    if !in_cards && !in_cal_grid {
+        if code == 'h' || code == terminal.KEY_LEFT {
+            if ui.screen_mode == .Half { ui.screen_mode = .Normal }
+            ui.focus = if ui.scope == .Project { .Projects } else { .Workspace }; return UiEffect {}
+        }
+        if code == 'l' || code == terminal.KEY_RIGHT {
+            if selected_item(ui, store, today).is_some() { ui.detail_open = true; ui.focus = .Detail }
+            return UiEffect {}
+        }
+    }
+    match code {
+        '/' => { ui.inline_mode = .Filter; ui.filter_input.set_text(ui.filter_query.clone()); return UiEffect {} }
+        k if k == terminal.KEY_ESCAPE => {
+            if ui.detail_open { ui.detail_open = false }
+            else if !ui.filter_query.is_empty() { let kept = selected_id(ui, store, today); ui.clear_filter(); ui.select_id(store, today, kept) }
+            else if tool == .Some(.Docs) && (try ui.folder_path.pop()) is .Ok(f) { ui.leave_list(); ui.select_id(store, today, f.id) }
+            return UiEffect {}
+        }
+        'c' => {
+            if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person {
+                if !block_read_only(mut ui, now_ms) { start_compose(mut ui, .Comment, it.recording_id, now_ms); if !detail_shown(ui, store) { ui.detail_open = true } }
+            }
+            return UiEffect {}
+        }
+        'b' => {
+            if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_person {
+                if !block_read_only(mut ui, now_ms) { ui.compose_target_id = it.recording_id; ui.inline_mode = .BoostPick; if !detail_shown(ui, store) { ui.detail_open = true } }
+            }
+            return UiEffect {}
+        }
+        k if k == terminal.KEY_ENTER => {
+            if in_campfire { start_compose(mut ui, .Chat, 0, now_ms); return UiEffect {} }
+            let .Some(item) = selected_item(ui, store, today) else { return UiEffect {} }
+            if item.is_folder {
+                ui.leave_list(); ui.folder_path.push(Folder { id: item.recording_id, title: item.title.clone() }); ui.set_sel(.Docs, 0)
+                return UiEffect { sync: .Some(.Folder { folder_id: item.recording_id }) }
+            }
+            ui.detail_open = true; ui.detail_scroll = 0; ui.focus = .Detail; return UiEffect {}
+        }
+        _ => ()
+    }
+
+    let is_done = code == ' ' || code == 'x'
+    if in_schedule_view(ui, store) { return handle_schedule_key(mut ui, mut store, code, 0, today, now_ms) }
+    if tool is .Some(open_tool) { return handle_project_tool_key(mut ui, mut store, open_tool, code, is_done, today, now_ms) }
+    if ui.scope == .Assignments && is_done {
+        let id = selected_id(ui, store, today)
+        if id > 0 { return queue_set_todo_done(mut ui, mut store, id, !store.is_completed(id), now_ms) }
+    } else if ui.scope == .Notifications && (code == 'e' || code == 'E') {
+        if block_read_only(mut ui, now_ms) { return UiEffect {} }
+        let tid = if code == 'E' { 0i64 } else { selected_id(ui, store, today) }
+        if code == 'e' && tid <= 0 { return UiEffect {} }
+        let sgids: Vec<str> = []; let marked: Vec<i64> = []
+        for n in mut store.notifications {
+            if (tid == 0 || n.id == tid) && n.unread {
+                if !n.readable_sgid.is_empty() { sgids.push(n.readable_sgid.clone()) }
+                marked.push(n.id); n.unread = false
+            }
+        }
+        if marked.is_empty() { return UiEffect {} }
+        store.recount_unreads(); ui.set_toast(.Ok, if tid == 0 { "Marked all read" } else { "Marked read" }, now_ms)
+        return UiEffect { mutation: .Some(.MarkRead { notif_id: tid, marked_ids: move marked, sgids: move sgids }) }
+    } else if ui.scope == .Pings && code == 'i' && selected_item(ui, store, today) is .Some(it) {
+        if !block_read_only(mut ui, now_ms) { start_compose(mut ui, .PingChat, it.recording_id, now_ms); ui.detail_open = true }
+    }
+    UiEffect {}
+}
+
+pub fn handle_key_event(mut ui: UiState, mut store: WorkspaceStore, code: u32, mods: u8, now_ms: i64) -> UiEffect needs { HostBridge } {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0; let shift = (mods & terminal.MOD_SHIFT) != 0
+    let today = today_in(ui.zone, now_ms)
+    if ctrl && (code == 'c' || code == 'C') { ui.running = false; return UiEffect {} }
+    if ctrl && (code == 'k' || code == 'K') {
+        if ui.overlay == .Palette { ui.overlay = .None }
+        else { ui.overlay = .Palette; ui.inline_mode = .None; ui.palette_input.clear(); ui.palette_sel = 0 }
+        return UiEffect {}
+    }
+    if ui.overlay != .None { return handle_overlay_key(mut ui, mut store, code, mods, ctrl, today, now_ms) }
+    if ui.inline_mode != .None { return handle_inline_key(mut ui, store, code, mods, today, now_ms) }
+    if (mods & CHORD_MODS) != 0 {
+        if ctrl && (code == 'b' || code == 'B') {
+            ui.screen_mode = if ui.screen_mode == .Normal { .Half } else { .Normal }
+            if ui.screen_mode == .Half && (ui.focus == .Workspace || ui.focus == .Projects) { ui.focus = .Main }
+        }
+        return UiEffect {}
+    }
+    match code {
+        'q' => { ui.running = false; return UiEffect {} }
+        '?' => { ui.overlay = .Help; ui.help_input.clear(); ui.help_sel = 0; ui.help_scroll = 0; return UiEffect {} }
+        '+' | '=' => {
+            ui.screen_mode = match ui.screen_mode { .Normal => .Half, .Half => .Full, .Full => .Full }
+            if ui.screen_mode == .Half && (ui.focus == .Workspace || ui.focus == .Projects) { ui.focus = .Main }
+            return UiEffect {}
+        }
+        '_' | '-' => { ui.screen_mode = match ui.screen_mode { .Full => .Half, .Half => .Normal, .Normal => .Normal }; return UiEffect {} }
+        '1' => { if ui.screen_mode == .Half { ui.screen_mode = .Normal }; ui.focus = .Workspace; return UiEffect {} }
+        '2' => { if ui.screen_mode == .Half { ui.screen_mode = .Normal }; ui.focus = .Projects; return UiEffect {} }
+        '3' => { ui.focus = .Main; return UiEffect {} }
+        '4' => { ui.focus = .Detail; ui.detail_open = true; return UiEffect {} }
+        'R' => return dispatch_ui_msg(mut ui, mut store, .Refresh, now_ms)
+        'u' => return if ui.last_completed > 0 { queue_set_todo_done(mut ui, mut store, ui.last_completed, false, now_ms) } else { UiEffect {} }
+        'o' => {
+            if selected_item(ui, store, today) is .Some(item) {
+                if !item.app_url.is_empty() { open_external_url(mut ui, item.app_url, now_ms) }
+                else {
+                    let links = item_external_links(ui, store, today)
+                    if !links.is_empty() { open_external_url(mut ui, links[0].1, now_ms) } else { ui.set_toast(.Info, "No URL for this item", now_ms) }
+                }
+            }
+            return UiEffect {}
+        }
+        'O' => {
+            let links = item_external_links(ui, store, today)
+            if links.is_empty() { ui.set_toast(.Info, "No external links in this item (press o for Basecamp)", now_ms) }
+            else if links.len() == 1 { open_external_url(mut ui, links[0].1, now_ms) }
+            else { ui.overlay = .Links; ui.links_sel = 0; ui.links_scroll = 0 }
+            return UiEffect {}
+        }
+        _ => ()
+    }
+    let step: i64 = if code == 'j' || code == terminal.KEY_DOWN { 1 } else if code == 'k' || code == terminal.KEY_UP { -1 } else { 0 }
+    let page: i64 = if code == 'J' || code == terminal.KEY_PAGE_DOWN { 6 } else if code == 'K' || code == terminal.KEY_PAGE_UP { -6 } else { 0 }
+    if ui.focus != .Main { return handle_side_panel_key(mut ui, mut store, code, shift, step, page, today, now_ms) }
+    handle_main_key(mut ui, mut store, code, shift, step, page, today, now_ms)
+}
+
+priv fn build_compose_mutation(mut ui: UiState, store: WorkspaceStore, mode: InlineMode, target_id: i64, text: str, today: Today, now_ms: i64) -> UiEffect {
+    let pid = ui.active_project_id
+    match mode {
+        .AddTodo => { ui.set_toast(.Info, "Adding to-do…", now_ms); UiEffect { mutation: .Some(.CreateTodo { project_id: pid, todolist_id: target_id, path: store.todo_create_path(pid, target_id), content: text.clone() }) } }
+        .AddCard => {
+            let cid = if target_id > 0 { target_id } else if !store.cur_card_table.columns.is_empty() { store.cur_card_table.columns[0].id } else { 0 }
+            if cid <= 0 { UiEffect {} } else { ui.set_toast(.Info, "Adding card…", now_ms); UiEffect { mutation: .Some(.CreateCard { project_id: pid, col_id: cid, title: text.clone() }) } }
+        }
+        .AddMessage => {
+            let parts = text.split("|")
+            let subject = if !parts.is_empty() { parts[0].trim() } else { text.clone() }
+            let body = if parts.len() > 1 { plain_to_html(parts[1].trim()) } else { "" }
+            ui.set_toast(.Info, "Posting message…", now_ms); UiEffect { mutation: .Some(.CreateMessage { project_id: pid, board_id: target_id, subject, content: body }) }
+        }
+        .Chat => {
+            let .Some(p) = store.find_project(pid) else { return UiEffect {} }
+            let .Some(ch) = p.find_tool("chat") else { return UiEffect {} }
+            ui.set_toast(.Info, "Sending…", now_ms); UiEffect { mutation: .Some(.PostChat { project_id: pid, chat_id: ch.id, content: text.clone() }) }
+        }
+        .PingChat => {
+            let url = for p in store.pings { if p.id == target_id { break p.lines_url.clone() } } else { "" }
+            if url.is_empty() { UiEffect {} } else { ui.set_toast(.Info, "Sending Ping…", now_ms); UiEffect { mutation: .Some(.PostPing { ping_id: target_id, lines_url: url, content: text.clone() }) } }
+        }
+        .Comment => { ui.set_toast(.Info, "Posting comment…", now_ms); UiEffect { mutation: .Some(.AddComment { recording_id: target_id, content: plain_to_html(text) }) } }
+        .CheckinReply => {
+            let d = today.date
+            let group_on = "${d.year}-${if d.month < 10 { "0" } else { "" }}${d.month}-${if d.day < 10 { "0" } else { "" }}${d.day}"
+            ui.set_toast(.Info, "Posting answer…", now_ms); UiEffect { mutation: .Some(.PostCheckinAnswer { question_id: target_id, content: plain_to_html(text), group_on }) }
+        }
+        .AddSchedule => {
+            let (proj_id, sid) = target_schedule_tool(ui, store)
+            let use_sid = if target_id > 0 { target_id } else { sid }
+            let (summary, starts_at, ends_at, all_day) = parse_schedule_compose(text, effective_cal_date(ui, today))
+            if use_sid <= 0 || summary.is_empty() { UiEffect {} } else {
+                ui.set_toast(.Info, "Adding event…", now_ms)
+                UiEffect { mutation: .Some(.CreateScheduleEntry { project_id: proj_id, schedule_id: use_sid, summary, starts_at, ends_at, all_day, draft: text.clone() }) }
+            }
+        }
+        .EditSchedule => {
+            let .Some(prev) = selected_schedule_entry(ui, store, today) else { return UiEffect {} }
+            let (summary, starts_at, ends_at, all_day) = parse_schedule_compose(text, effective_cal_date(ui, today))
+            let eid = if target_id > 0 { target_id } else { prev.id }
+            let proj_id = if prev.project_id > 0 { prev.project_id } else { pid }
+            if eid <= 0 || summary.is_empty() { UiEffect {} } else {
+                ui.set_toast(.Info, "Updating event…", now_ms)
+                UiEffect { mutation: .Some(.UpdateScheduleEntry { project_id: proj_id, entry_id: eid, prev, summary, starts_at, ends_at, all_day, draft: text.clone() }) }
+            }
+        }
+        _ => UiEffect {}
+    }
+}
+
+priv fn apply_mutation_rep(mut ui: UiState, mut store: WorkspaceStore, move rep: MutationRep, now_ms: i64) needs { HostBridge } {
+    match move rep.outcome {
+        .None => ()
+        .Completed { todo_id, done, origin_col, title } => {
+            if rep.ok {
+                if done && origin_col > 0 { store.card_origins.insert(todo_id, origin_col) }
+                store.persist_assignments(); store.sync_cur_into_cache()
+            } else {
+                store.mark_completed(todo_id, !done)
+                if done && ui.last_completed == todo_id { ui.last_completed = 0 }
+                ui.set_toast(.Danger, "Could not update ${if title.is_empty() { "to-do" } else { fit_str(title, 36) }}: ${rep.error}", now_ms)
+            }
+        }
+        .MovedCard { card_id, from_col_id, target_title, .. } => {
+            if rep.ok { store.sync_cur_into_cache() } else {
+                store.move_card_local(card_id, from_col_id)
+                if (store.cur_card_table.columns.find_index { c => c.id == from_col_id }) is .Some(ci) { ui.card_col = ci; ui.set_sel(.Cards, 0) }
+                ui.set_toast(.Danger, "Move to $target_title failed: ${rep.error}", now_ms)
+            }
+        }
+        .UpdatedHill { dot_id, label, prev_pos, .. } => {
+            if rep.ok { store.sync_cur_into_cache() } else { store.set_hill_dot_local(dot_id, prev_pos); ui.set_toast(.Danger, "Hill update for $label failed: ${rep.error}", now_ms) }
+        }
+        .MarkedRead { marked_ids } => {
+            if rep.ok { store.persist([("notifications", std.json.encode(store.notifications))]) }
+            else { for n in mut store.notifications { if marked_ids.contains(n.id) { n.unread = true } }; store.recount_unreads(); ui.set_toast(.Danger, "Could not mark read: ${rep.error}", now_ms) }
+        }
+        .CreatedTodo { project_id, todolist_id, draft, todo } => {
+            if rep.ok && todo is .Some(td) {
+                if td.todolist_id == 0 { td.todolist_id = todolist_id }
+                if store.loaded_project_id == project_id { store.cur_todos.push(move td); store.sync_cur_into_cache() }
+                ui.set_toast(.Ok, "Added to-do", now_ms)
+            } else { restore_draft(mut ui, .AddTodo, todolist_id, draft, "Could not add to-do: ${rep.error}", now_ms) }
+        }
+        .CreatedCard { project_id, col_id, draft, card } => {
+            if rep.ok && card is .Some(c) {
+                for col in mut store.cur_card_table.columns { if col.id == col_id { col.cards.push(c.clone()); col.cards_count = col.cards.len().to_i64() } }
+                if store.loaded_project_id == project_id { store.sync_cur_into_cache() }
+                ui.set_toast(.Ok, "Added card", now_ms)
+            } else { restore_draft(mut ui, .AddCard, col_id, draft, "Could not add card: ${rep.error}", now_ms) }
+        }
+        .PostedChat { project_id, draft, line } => {
+            if rep.ok && line is .Some(l) {
+                store.cur_chat_lines.push(move l); ui.chat_scroll = 0
+                if store.loaded_project_id == project_id { store.sync_cur_into_cache() }
+                ui.set_toast(.Ok, "Sent", now_ms)
+            } else { restore_draft(mut ui, .Chat, 0, draft, "Send failed: ${rep.error}", now_ms) }
+        }
+        .PostedPing { ping_id, draft, line } => {
+            if rep.ok && line is .Some(l) {
+                let ls = store.ping_lines.get_cloned(ping_id) ?? []; ls.push(move l); store.ping_lines.insert(ping_id, move ls)
+                ui.chat_scroll = 0; ui.set_toast(.Ok, "Sent Ping", now_ms)
+            } else { restore_draft(mut ui, .PingChat, ping_id, draft, "Ping failed: ${rep.error}", now_ms) }
+        }
+        .CreatedMessage { project_id, draft, message } => {
+            if rep.ok && message is .Some(m) {
+                store.cur_messages.push(move m); if store.loaded_project_id == project_id { store.sync_cur_into_cache() }
+                ui.set_toast(.Ok, "Message posted", now_ms)
+            } else { restore_draft(mut ui, .AddMessage, ui.compose_target_id, draft, "Message failed: ${rep.error}", now_ms) }
+        }
+        .AddedComment { recording_id, draft, comment } => {
+            if rep.ok && comment is .Some(c) { store.append_comment_local(recording_id, move c); ui.set_toast(.Ok, "Comment posted", now_ms) }
+            else { restore_draft(mut ui, .Comment, recording_id, draft, "Comment failed: ${rep.error}", now_ms) }
+        }
+        .PostedCheckin { question_id, draft, answer } => {
+            if rep.ok && answer is .Some(a) {
+                let cur = store.question_answers.get_cloned(question_id) ?? []; let next: Vec<BcQuestionAnswer> = [move a]
+                next.append_move(move cur); store.question_answers.insert(question_id, move next); ui.set_toast(.Ok, "Check-in answered", now_ms)
+            } else { restore_draft(mut ui, .CheckinReply, question_id, draft, "Answer failed: ${rep.error}", now_ms) }
+        }
+        .AddedBoost { recording_id, emoji, boost } => {
+            if rep.ok && boost is .Some(b) { store.append_boost_local(recording_id, move b); ui.set_toast(.Ok, "Boosted ${emoji}", now_ms) }
+            else { ui.set_toast(.Danger, "Boost failed: ${rep.error}", now_ms) }
+        }
+        .CreatedSchedule { project_id, schedule_id, draft, entry } => {
+            if rep.ok && entry is .Some(ev) {
+                if ev.project_name.is_empty() && store.find_project(project_id) is .Some(p) { ev.project_name = p.name.clone() }
+                store.upsert_schedule_local(project_id, move ev)
+                ui.set_toast(.Ok, "Added event", now_ms)
+            } else { restore_draft(mut ui, .AddSchedule, schedule_id, draft, "Could not add event: ${rep.error}", now_ms) }
+        }
+        .UpdatedSchedule { project_id, prev, draft, entry } => {
+            if rep.ok && entry is .Some(ev) {
+                if ev.project_name.is_empty() { ev.project_name = prev.project_name.clone() }
+                store.upsert_schedule_local(project_id, move ev)
+                ui.set_toast(.Ok, "Updated event", now_ms)
+            } else { restore_draft(mut ui, .EditSchedule, prev.id, draft, "Could not update event: ${rep.error}", now_ms) }
+        }
+        .TrashedSchedule { project_id, entry } => {
+            if !rep.ok {
+                store.upsert_schedule_local(project_id, move entry)
+                ui.set_toast(.Danger, "Could not trash event: ${rep.error}", now_ms)
+            }
+        }
+    }
+}
+
+// ==================== LAYOUT SCROLL SETTLEMENT & FRAME PAINT ====================
+
+priv fn overflow_rows(laid: tui.engine.Laid, node: u32) -> u32 {
+    let i = node.to_u64()
+    std.num.max(laid.content_h[i].to_i64() - laid.inner[i].h.to_i64(), 0).to_u32()
+}
+
+priv fn offset_showing(decl: tui.engine.Decl, laid: tui.engine.Laid, row: u32, offset: u32) -> u32 {
+    let list = decl.parent[row.to_u64()].to_u64(); let view = laid.inner[list].h.to_i64()
+    let first = row; let node = decl.first_child[list]; let after_item = true
+    while node != row && node != tui.engine.NO_NODE {
+        let is_item = decl.msg_idx[node.to_u64()] >= 0
+        if is_item { first = row } else if after_item { first = node }
+        after_item = is_item; node = decl.next_sibling[node.to_u64()]
+    }
+    let row_top = laid.pos_y[row.to_u64()] - laid.in_y[list]; let bottom = row_top + laid.pref_h[row.to_u64()].to_i64()
+    let heading_top = laid.pos_y[first.to_u64()] - laid.in_y[list]
+    let top = if bottom - heading_top <= view { heading_top } else { row_top }
+    let at = offset.to_i64()
+    if top < at { at = top } else if bottom > at + view { at = bottom - view }
+    std.num.clamp(at, 0, overflow_rows(laid, list.to_u32()).to_i64()).to_u32()
+}
+
+priv fn scroll_to_descendant(laid: tui.engine.Laid, scroll_node: u32, target_node: u32, current: u32) -> u32 {
+    let s = scroll_node.to_u64(); let t = target_node.to_u64()
+    let view = laid.inner[s].h.to_i64()
+    let top = laid.pos_y[t] - laid.in_y[s]
+    let bottom = top + laid.pref_h[t].to_i64()
+    let at = current.to_i64()
+    if top < at || bottom > at + view {
+        at = top - std.num.max((view - (bottom - top)) / 2, 0)
+    }
+    std.num.clamp(at, 0, overflow_rows(laid, scroll_node).to_i64()).to_u32()
+}
+
+priv fn settle_scroll(mut ui: UiState, decl: tui.engine.Decl, laid: tui.engine.Laid) -> bool {
+    let before = [ui.list_scroll, ui.proj_scroll, ui.palette_scroll, ui.help_scroll, ui.links_scroll, ui.detail_scroll, ui.detail_max, ui.chat_scroll, ui.chat_max]
+    if ui.marks.row is .Some(r) { ui.list_scroll = offset_showing(decl, laid, r, ui.list_scroll) }
+    if ui.marks.proj_row is .Some(r) { ui.proj_scroll = offset_showing(decl, laid, r, ui.proj_scroll) }
+    if ui.marks.palette_row is .Some(r) { ui.palette_scroll = offset_showing(decl, laid, r, ui.palette_scroll) }
+    if ui.marks.help_row is .Some(r) { ui.help_scroll = offset_showing(decl, laid, r, ui.help_scroll) }
+    if ui.marks.link_row is .Some(r) { ui.links_scroll = offset_showing(decl, laid, r, ui.links_scroll) }
+    if ui.marks.detail is .Some(n) { ui.detail_max = overflow_rows(laid, n); ui.detail_scroll = std.num.min(ui.detail_scroll, ui.detail_max) }
+    if ui.marks.chat is .Some(n) { ui.chat_max = overflow_rows(laid, n); ui.chat_scroll = std.num.min(ui.chat_scroll, ui.chat_max) }
+    if ui.detail_jump {
+        if ui.detail_match_count > 0 && ui.detail_match_idx >= ui.detail_match_count {
+            ui.detail_match_idx = 0
+            return true
+        }
+        if ui.marks.detail_match is .Some(m) {
+            if ui.scope == .Pings && ui.marks.chat is .Some(cn) {
+                let cur_y = ui.chat_max - std.num.min(ui.chat_scroll, ui.chat_max)
+                let want_y = scroll_to_descendant(laid, cn, m, cur_y)
+                ui.chat_scroll = if ui.chat_max > want_y { ui.chat_max - want_y } else { 0 }
+            } else if ui.marks.detail is .Some(dn) {
+                ui.detail_scroll = scroll_to_descendant(laid, dn, m, ui.detail_scroll)
+            }
+        }
+        ui.detail_jump = false
+    }
+    before != [ui.list_scroll, ui.proj_scroll, ui.palette_scroll, ui.help_scroll, ui.links_scroll, ui.detail_scroll, ui.detail_max, ui.chat_scroll, ui.chat_max]
+}
+
+pub fn paint_frame(mut rt: tui.Runtime<UiMsg>, mut ui: UiState, store: WorkspaceStore, now_ms: i64) {
+    let now_ns = (if now_ms > 0 { now_ms } else { 0i64 }).to_u64() * 1_000_000u64
+    let pal = ui.palette.clone(); let hsel = ui.sel(.HillDots); let ftick = ui.spinner_tick
+    for _ in 0..3u64 {
+        rt.paint_with_canvas(now_ns, { mut v => draw_lazycamp(mut v, mut ui, store, now_ms) }, { decl, laid, mut grid =>
+            tui.paint_each_canvas(decl, laid, mut grid) { slot, area, mut g =>
+                if slot.tag == 0u32 { paint_hill_canvas(area, mut g, pal, hsel, store) }
+            }
+        })
+        paint_panel_chrome(rt.laid, mut rt.grid, pal, ui.panels)
+        if !rt.laid.overlays.is_empty() {
+            tui.engine.paint_overlays(rt.view.decl, rt.laid, rt.theme, mut rt.grid)
+            tui.paint_each_canvas(rt.view.decl, rt.laid, mut rt.grid) { slot, area, mut g =>
+                if slot.tag == 1u32 { paint_campfire_canvas(area, mut g, pal, ftick) }
+            }
+        }
+        if !settle_scroll(mut ui, rt.view.decl, rt.laid) { break }
+    }
+}
+
+// ==================== BACKGROUND WORKERS & MAIN LOOP ====================
+
+priv fn sync_worker_loop(req_ch: std.sync.Channel<SyncReq>, rep_sink: std.sync.Sink<SyncRep>, base_url: str, token: str, ua: str, can_refresh: bool) needs { HostBridge, std.tasks.Tasks } {
+    let api = ApiClient.for_sync(base_url, token, ua)
+    api.can_refresh_cli_token = can_refresh
+    loop {
+        let .Ok(req) = (try req_ch.recv()) else { break }
+        let rep = match move req {
+            .MergeFresh { tokens } => { api.merge_fresh_tokens(tokens); continue }
+            .Global => { if !stream_global_sync(mut api, rep_sink) { break }; continue }
+            .Project { proj } => SyncRep.Project { payload: fetch_project_sync_with(mut api, proj) }
+            .Folder { folder_id } => SyncRep.Folder { payload: fetch_folder_sync_with(mut api, folder_id) }
+            .Ping { ping_id, lines_url } => SyncRep.Ping { payload: fetch_ping_sync_with(mut api, ping_id, lines_url) }
+            .Question { question_id } => SyncRep.Question { payload: fetch_question_sync_with(mut api, question_id) }
+        }
+        if rep_sink.try_send(move rep).is_err() { break }
+    }
+}
+
+priv fn start_sync(mut ui: UiState, store: WorkspaceStore, req_ch: std.sync.Channel<SyncReq>, mut syncs: Vec<i64>, move req: SyncReq) {
+    let key = req.key()
+    if !store.authenticated || syncs.contains(key) { return }
+    if req_ch.try_send(move req).is_ok() { syncs.push(key); ui.syncing = true }
+}
+
+priv fn queue_effect(mut ui: UiState, store: WorkspaceStore, req_ch: std.sync.Channel<SyncReq>, mut_ch: std.sync.Channel<MutationReq>, mut syncs: Vec<i64>, move eff: UiEffect) {
+    if move eff.sync is .Some(sreq) { start_sync(mut ui, store, req_ch, mut syncs, move sreq) }
+    if move eff.mutation is .Some(mreq) && !ui.read_only && store.authenticated && mut_ch.try_send(move mreq).is_ok() { ui.pending_writes += 1 }
+}
+
+priv fn poll_interval_ms() -> i64 needs { HostBridge } {
+    if host_env("LAZYCAMP_POLL_SECONDS") is .Some(s) { let secs = parse_i64_or(s.trim(), 60); if secs <= 0 { 0 } else { secs * 1000 } } else { 60_000 }
+}
+
+@derive(Copy)
+pub struct TuiOpts { pub follow_omarchy: bool = true, pub read_only: bool = false }
+
+pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8 needs { HostBridge, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
+    if HostBridge.term_enter_raw() != 0 { host_eprintln("lazycamp: could not enter raw terminal mode (requires a TTY)"); return 1u8 }
+    let _ = HostBridge.term_write_out("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b]0;lazycamp\x07")
+    let (cols_u, rows_u) = host_term_size(); let cols = cols_u.to_u16(); let rows = rows_u.to_u16()
+    let caps = terminal.caps_from_env(); caps.color = .Truecolor; caps.sync = true; caps.osc8 = true
+    let rt = tui.Runtime.new<UiMsg>(cols, rows, palette.tui_theme.mode, caps, tui.RunConfig { title: "lazycamp" })
+    rt.set_theme(palette.tui_theme.clone())
+    let ui = UiState { palette: palette.clone(), zone: host_zone(host_wall_ms()), follow_omarchy: opts.follow_omarchy, read_only: opts.read_only, term_cols: cols, term_rows: rows }
+    if !store.projects.is_empty() { ui.active_project_id = store.projects[0].id }
+
+    let req_ch = std.sync.Channel.new<SyncReq>(32); let detail_ch = std.sync.Channel.new<DetailReq>(1)
+    let mut_ch = std.sync.Channel.new<MutationReq>(64); let rep_ch = std.sync.Channel.new<SyncRep>(64)
+    let rep_sink = rep_ch.sink()
+    let base_url = store.api.base_url.clone(); let token = store.api.token.clone(); let ua = store.api.user_agent.clone()
+    let can_refresh = store.api.can_refresh_cli_token
+    let poll_ms = poll_interval_ms()
+
+    scope {
+        let sync_worker = fork { sync_worker_loop(req_ch, rep_sink, base_url, token, ua, can_refresh) }
+        let detail_worker = fork {
+            let api = ApiClient.new(base_url, token, ua); api.can_refresh_cli_token = can_refresh
+            loop { let .Ok(req) = (try detail_ch.recv()) else { break }; if rep_sink.try_send(.Detail { rep: fetch_detail_with(mut api, req) }).is_err() { break } }
+        }
+        let mutation_worker = fork {
+            let api = ApiClient.new(base_url, token, ua); api.can_refresh_cli_token = can_refresh; let origins: Map<i64, i64> = Map.new()
+            loop { let .Ok(req) = (try mut_ch.recv()) else { break }; if rep_sink.try_send(.Mutation { rep: execute_mutation(mut api, mut origins, move req) }).is_err() { break } }
+        }
+
+        let syncs: Vec<i64> = []; let detail_in_flight = false
+        start_sync(mut ui, store, req_ch, mut syncs, .Global)
+        let in_buf = Vec.filled(4096, 0u8); let events: Vec<terminal.Event> = []
+        let last_theme = host_mono_ms(); let last_poll = last_theme; let last_spin = last_theme; let last_min = 0i64; let dirty = true
+
+        while ui.running {
+            let now_ms = host_wall_ms(); let mono_ms = host_mono_ms()
+
+            while rep_ch.try_recv() is .Ok(rep) {
+                let today = today_in(ui.zone, now_ms); let kept = selected_id(ui, store, today)
+                let synced: Option<i64> = match move rep {
+                    .Global { payload, final_phase } => {
+                        if final_phase { store.apply_global_sync(move payload) } else { store.apply_global_sync_partial(move payload) }
+                        if ui.active_project_id == 0 && !store.projects.is_empty() { ui.active_project_id = store.projects[0].id }
+                        if final_phase { .Some(0) } else { .None }
+                    }
+                    .Project { payload } => { let k = payload.project_id; store.apply_project_sync(move payload); .Some(k) }
+                    .Folder { payload } => { let k = -payload.folder_id; store.apply_folder_sync(move payload); .Some(k) }
+                    .Ping { payload } => { let k = -10_000_000_000 - payload.ping_id; store.apply_ping_sync(move payload); .Some(k) }
+                    .Question { payload } => { let k = -20_000_000_000 - payload.question_id; store.apply_question_sync(move payload); .Some(k) }
+                    .Detail { rep: d } => { detail_in_flight = false; store.apply_detail(move d); .None }
+                    .Mutation { rep: mrep } => {
+                        if ui.pending_writes > 0 { ui.pending_writes -= 1 }
+                        if !mrep.fresh_tokens.is_empty() { let _ = req_ch.try_send(.MergeFresh { tokens: mrep.fresh_tokens.clone() }) }
+                        apply_mutation_rep(mut ui, mut store, move mrep, now_ms); .None
+                    }
+                }
+                if synced is .Some(key) {
+                    syncs.retain { other => other != key }; ui.syncing = !syncs.is_empty(); ui.select_id(store, today, kept)
+                    let err = store.sync_errors.get_cloned(key) ?? ""; if !err.is_empty() { ui.set_toast(.Danger, err, now_ms) }
+                }
+                dirty = true
+            }
+
+            if (ui.syncing || ui.pending_writes > 0 || ui.overlay == .Campfire) && mono_ms - last_spin >= 85 { ui.spinner_tick += 1; last_spin = mono_ms; dirty = true }
+            if !ui.toast_msg.is_empty() && now_ms >= ui.toast_until_ms { ui.toast_msg = ""; dirty = true }
+            if now_ms / 60_000 != last_min { last_min = now_ms / 60_000; dirty = true }
+
+            if poll_ms > 0 && store.authenticated && !is_composing(ui) && mono_ms - last_poll >= poll_ms {
+                last_poll = mono_ms; start_sync(mut ui, store, req_ch, mut syncs, .Global)
+                if ui.scope == .Project && active_project(ui, store) is .Some(p) { start_sync(mut ui, store, req_ch, mut syncs, .Project { proj: move p }) }
+            }
+            if ui.follow_omarchy && mono_ms - last_theme >= 500 {
+                last_theme = mono_ms; let gen = omarchy_generation(store.platform.home)
+                if !gen.is_empty() && gen != ui.palette.generation {
+                    let np = load_live_palette(store.platform.home, "auto"); rt.set_theme(np.tui_theme.clone()); ui.palette = move np; dirty = true
+                }
+            }
+            if HostBridge.term_was_resized() != 0 {
+                let (nc, nr) = host_term_size(); ui.term_cols = nc.to_u16(); ui.term_rows = nr.to_u16(); rt.resize(ui.term_cols, ui.term_rows); dirty = true
+            }
+            if dirty {
+                if !detail_in_flight && wanted_detail(ui, store, today_in(ui.zone, now_ms)) is .Some(wanted) {
+                    let req = wanted; req.asked_ms = now_ms; detail_in_flight = detail_ch.try_send(req).is_ok()
+                }
+                paint_frame(mut rt, mut ui, store, now_ms)
+                if rt.commit() > 0 { let _ = HostBridge.term_write_out(rt.out.view_of()) }
+                dirty = false
+            }
+
+            let n = HostBridge.term_read_input(mut in_buf.view_of_mut(), 30i32)
+            if n == -2 { let (nc, nr) = host_term_size(); ui.term_cols = nc.to_u16(); ui.term_rows = nr.to_u16(); rt.resize(ui.term_cols, ui.term_rows); dirty = true; continue }
+            if n < 0 { break }
+            events.clear()
+            let ev_ms = host_mono_ms(); let ev_ns = (if ev_ms > 0 { ev_ms } else { 0i64 }).to_u64() * 1_000_000
+            rt.step_bytes(in_buf.view_of()[0..(if n > 0 { n.to_u64() } else { 0 })], ev_ns, mut events)
+
+            for ev in events {
+                if !ui.running { break }
+                if ev is .Key { code, mods, kind, .. } {
+                    if kind == terminal.KEY_RELEASE { continue }
+                    queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, handle_key_event(mut ui, mut store, code, mods, now_ms)); dirty = true; continue
+                }
+                if ev is .Paste { span } {
+                    let f = span.off.to_u64()
+                    handle_paste(mut ui, store, std.text.from_utf8_lossy(rt.rx.view_of()[f..(f + span.len.to_u64())])); dirty = true; continue
+                }
+                if ev is .Mouse { kind, button, col, row, .. } && ui.overlay == .None && kind == terminal.MOUSE_PRESS && button == 0 {
+                    let href = link_at_cell(rt.grid, col, row)
+                    if !href.is_empty() { open_external_url(mut ui, href, now_ms); dirty = true; continue }
+                }
+                if rt.route_event(ev) is .Some(ix) && rt.msg_at(ix) is .Some(msg) {
+                    queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, dispatch_ui_msg(mut ui, mut store, msg, now_ms)); dirty = true; continue
+                }
+                if ev is .Resize { cols: rc, rows: rr, .. } { ui.term_cols = rc.to_u16(); ui.term_rows = rr.to_u16(); rt.resize(ui.term_cols, ui.term_rows); dirty = true }
+            }
+        }
+
+        std.sync.Channel.close(mut_ch)
+        if ui.pending_writes > 0 {
+            let deadline = host_mono_ms() + 4000
+            while ui.pending_writes > 0 && host_mono_ms() < deadline {
+                match rep_ch.try_recv() {
+                    .Ok(.Mutation { rep: mrep }) => { if ui.pending_writes > 0 { ui.pending_writes -= 1 }; apply_mutation_rep(mut ui, mut store, move mrep, host_wall_ms()) }
+                    .Ok(_) => (), .Err(_) => host_sleep_ms(15),
+                }
+            }
+        }
+        let _ = HostBridge.term_write_out("\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l")
+        HostBridge.term_leave_raw()
+        std.sys.Process.exit(0)
+
+        std.sync.Channel.close(req_ch); std.sync.Channel.close(detail_ch)
+        let _ = std.tasks.Task.join(move sync_worker); let _ = std.tasks.Task.join(move detail_worker); let _ = std.tasks.Task.join(move mutation_worker)
+        std.sync.Sink.release(move rep_sink)
+    }
+    std.sync.Channel.release(move req_ch); std.sync.Channel.release(move detail_ch); std.sync.Channel.release(move mut_ch); std.sync.Channel.release(move rep_ch)
+    0u8
+}

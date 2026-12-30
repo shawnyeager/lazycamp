@@ -1,0 +1,58 @@
+/// lazycamp: a lazygit-style, keyboard-first Basecamp 5 client built on Blood 0.0.28's
+/// first-party `pkg/tui`, `pkg/terminal`, and `pkg/toml` packages.
+/// Targets Omarchy Linux natively and compiles to a fat x86_64 + aarch64 Cosmopolitan APE.
+namespace lazycamp
+
+pub fn main() -> u8 {
+    provide { HostBridge, std.sys.Host, std.tasks.PoolTasks } {
+        let raw_args = host_args()
+        let cli_theme = ""
+        let api_url = ""
+        let account_override = 0i64
+        let read_only = if host_env("LAZYCAMP_READ_ONLY") is .Some(v) { v.trim() == "1" || v.trim() == "true" } else { false }
+        let cli_args: Vec<str> = []
+
+        let i = 0u64
+        while i < raw_args.len() {
+            let a = raw_args[i].clone()
+            i += 1
+            match a {
+                "--theme" => {
+                    if i < raw_args.len() {
+                        cli_theme = raw_args[i].clone()
+                        i += 1
+                    }
+                }
+                "--api-url" => {
+                    if i < raw_args.len() {
+                        api_url = raw_args[i].clone()
+                        i += 1
+                    }
+                }
+                "--account" => {
+                    if i < raw_args.len() {
+                        account_override = parse_i64_or(raw_args[i].trim(), 0)
+                        i += 1
+                    }
+                }
+                "--read-only" | "--ro" => read_only = true
+                _ => cli_args.push(move a)
+            }
+        }
+
+        let store = WorkspaceStore.init(api_url, account_override, true)
+        let pref = if !cli_theme.is_empty() { cli_theme.clone() } else { store.config.theme.clone() }
+        let palette = load_live_palette(store.platform.home, pref)
+        let follow_omarchy = pref.is_empty() || pref == "auto"
+
+        let tui_opts = TuiOpts { follow_omarchy, read_only }
+        if !cli_args.is_empty() {
+            if cli_args[0] == "tui" {
+                return run_tui(mut store, palette, tui_opts)
+            }
+            return run_cli(move cli_args, mut store, palette)
+        }
+
+        run_tui(mut store, palette, tui_opts)
+    }
+}

@@ -1,0 +1,553 @@
+/// Defensive Basecamp 4/5 JSON decoders (never fail on malformed/partial payloads) and request body encoders.
+namespace lazycamp
+
+priv fn jd_parse(json: str) -> std.json.Doc {
+    std.json.Doc.parse(json) catch { std.json.Bad { .. } => std.json.Doc.new() }
+}
+
+priv fn jd_one<T>(json: str, read: std.json.DocNode -> T) -> T {
+    let doc = jd_parse(json)
+    if doc.is_empty() {
+        let blank = std.json.Doc.parse("null") catch { std.json.Bad { .. } => std.json.Doc.new() }
+        return read(blank.root())
+    }
+    read(doc.root())
+}
+
+priv fn jd_list<T>(json: str, read: std.json.DocNode -> T) -> Vec<T> {
+    let doc = jd_parse(json)
+    if doc.is_empty() { [] } else { jd_each(doc.root(), read) }
+}
+
+priv fn jd_wrapped<T>(json: str, key: str, read: std.json.DocNode -> T) -> Vec<T> {
+    let doc = jd_parse(json)
+    if doc.is_empty() { return [] }
+    let root = doc.root()
+    if root.is_array() { jd_each(root, read) } else { jd_items(root, key, read) }
+}
+
+priv fn jd_each<T>(n: std.json.DocNode, read: std.json.DocNode -> T) -> Vec<T> {
+    let out: Vec<T> = []
+    if !n.is_array() { return out }
+    let it = n.elems()
+    while it.next(n) is .Some(e) { if e.is_object() { out.push(read(e)) } }
+    out
+}
+
+priv fn jd_items<T>(n: std.json.DocNode, key: str, read: std.json.DocNode -> T) -> Vec<T> {
+    if n.get(key) is .Some(v) { jd_each(v, read) } else { [] }
+}
+
+priv fn jd_str(n: std.json.DocNode, key: str) -> str { if n.get(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
+priv fn jd_str2(n: std.json.DocNode, a: str, b: str) -> str { let s = jd_str(n, a); if s.is_empty() { jd_str(n, b) } else { s } }
+priv fn jd_bool(n: std.json.DocNode, key: str) -> bool { if n.get(key) is .Some(v) { v.as_bool() ?? false } else { false } }
+priv fn jd_sub_str(n: std.json.DocNode, key: str, inner: str) -> str { if n.get(key) is .Some(v) { jd_str(v, inner) } else { "" } }
+priv fn jd_sub_int(n: std.json.DocNode, key: str, inner: str) -> i64 { if n.get(key) is .Some(v) { jd_int(v, inner) } else { 0 } }
+priv fn jd_person(n: std.json.DocNode, key: str) -> BcPerson { if n.get(key) is .Some(v) { read_person(v) } else { BcPerson {} } }
+priv fn jd_count(n: std.json.DocNode, key: str) -> i64 { if n.get(key).is_none() { -1 } else { jd_int(n, key) } }
+
+priv fn jd_int(n: std.json.DocNode, key: str) -> i64 {
+    let .Some(v) = n.get(key) else { return 0 }
+    if v.as_i64() is .Some(x) { return x }
+    if v.as_str() is .Some(s) { return parse_i64_or(s.trim(), 0) }
+    0
+}
+
+pub fn url_id_after(url: str, marker: str) -> i64 {
+    let .Ok(at) = try url.find(marker) else { return 0 }
+    let from = at + marker.len()
+    let to = from
+    while to < url.len() && std.text.is_ascii_digit(url.byte(to)) { to += 1 }
+    parse_i64_or("${url[from..to]}", 0)
+}
+
+pub fn url_last_id(url: str) -> i64 {
+    let id: i64 = 0
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        if b == '#' || b == '?' { break }
+        if b == '/' {
+            let from = i + 1
+            let to = from
+            while to < url.len() && std.text.is_ascii_digit(url.byte(to)) { to += 1 }
+            id = if to > from { parse_i64_or("${url[from..to]}", 0) } else { 0 }
+        }
+    }
+    id
+}
+
+// Account, people, projects
+
+priv fn read_account(n: std.json.DocNode) -> BcAccount {
+    BcAccount { id: jd_int(n, "id"), name: jd_str(n, "name"), product: jd_str(n, "product"), href: jd_str(n, "href"), app_href: jd_str(n, "app_href") }
+}
+
+priv fn read_auth_info(n: std.json.DocNode) -> BcAuthInfo {
+    let id = if n.get("identity") is .Some(v) {
+        BcIdentity { id: jd_int(v, "id"), first_name: jd_str(v, "first_name"), last_name: jd_str(v, "last_name"), email: jd_str2(v, "email_address", "email") }
+    } else { BcIdentity {} }
+    BcAuthInfo { identity: move id, accounts: jd_items(n, "accounts", read_account), expires_at: jd_str(n, "expires_at") }
+}
+pub fn decode_auth_info(json: str) -> BcAuthInfo { jd_one(json, read_auth_info) }
+
+priv fn read_back_on(n: std.json.DocNode) -> str {
+    let direct = jd_str(n, "back_on_date")
+    if !direct.is_empty() { return direct }
+    let .Some(ooo) = n.get("out_of_office") else { return "" }
+    if ooo.get("enabled") is .Some(on) && !(on.as_bool() ?? false) { return "" }
+    jd_str2(ooo, "back_on_date", "back_on")
+}
+
+priv fn read_person(n: std.json.DocNode) -> BcPerson {
+    let id = jd_int(n, "id")
+    let company = jd_sub_str(n, "company", "name")
+    let sgid = jd_str(n, "attachable_sgid")
+    BcPerson {
+        id: if id == 0 { jd_int(n, "value") } else { id }, name: jd_str(n, "name"),
+        email: jd_str2(n, "email_address", "email"), title: jd_str(n, "title"),
+        company: if company.is_empty() { jd_str2(n, "company_name", "company") } else { company },
+        avatar_url: jd_str(n, "avatar_url"), admin: jd_bool(n, "admin"), owner: jd_bool(n, "owner"),
+        client: jd_bool(n, "client"), time_zone: jd_str(n, "time_zone"), bio: jd_str(n, "bio"),
+        location: jd_str(n, "location"), ooo_back_on: read_back_on(n),
+        attachable_sgid: if sgid.is_empty() { jd_sub_str(n, "mentionable", "sgid") } else { sgid },
+    }
+}
+pub fn decode_person(json: str) -> BcPerson { jd_one(json, read_person) }
+pub fn decode_people(json: str) -> Vec<BcPerson> { jd_list(json, read_person) }
+
+priv fn read_dock_tool(n: std.json.DocNode) -> BcDockTool {
+    BcDockTool { id: jd_int(n, "id"), title: jd_str(n, "title"), name: jd_str(n, "name"), enabled: jd_bool(n, "enabled"), position: jd_int(n, "position"), url: jd_str(n, "url"), app_url: jd_str(n, "app_url") }
+}
+
+priv fn read_project(n: std.json.DocNode) -> BcProject {
+    let p = BcProject {
+        id: jd_int(n, "id"), name: jd_str(n, "name"), description: jd_str(n, "description"),
+        status: jd_str(n, "status"), purpose: jd_str(n, "purpose"), starred: jd_bool(n, "starred"),
+        bookmarked: jd_bool(n, "bookmarked"), color: jd_str(n, "color"), updated_at: jd_str(n, "updated_at"),
+        created_at: jd_str(n, "created_at"), app_url: jd_str(n, "app_url"),
+        dock: jd_items(n, "dock", read_dock_tool), clients_enabled: jd_bool(n, "clients_enabled"),
+    }
+    if n.get("people") is .Some(people) && people.get("team") is .Some(team) {
+        p.people_count = jd_int(team, "count")
+        p.people_sample = jd_items(team, "sample", read_person)
+    }
+    p
+}
+pub fn decode_projects(json: str) -> Vec<BcProject> { jd_wrapped(json, "projects", read_project) }
+
+// To-dos, hill charts, card tables
+
+priv fn read_todoset(n: std.json.DocNode) -> BcTodoSet {
+    BcTodoSet { id: jd_int(n, "id"), title: jd_str2(n, "title", "name"), completed_ratio: jd_str(n, "completed_ratio"), todolists_count: jd_int(n, "todolists_count"), todos_count: jd_int(n, "todos_count"), todolists_url: jd_str(n, "todolists_url"), hill_chart_url: jd_str(n, "hill_chart_url") }
+}
+pub fn decode_todoset(json: str) -> BcTodoSet { jd_one(json, read_todoset) }
+
+priv fn read_todolist(n: std.json.DocNode) -> BcTodoList {
+    BcTodoList {
+        id: jd_int(n, "id"), title: jd_str2(n, "title", "name"), name: jd_str2(n, "name", "title"),
+        description: jd_str(n, "description"), completed: jd_bool(n, "completed"),
+        completed_ratio: jd_str(n, "completed_ratio"), color: jd_str(n, "color"), position: jd_int(n, "position"),
+        todos_url: jd_str(n, "todos_url"), groups_url: jd_str(n, "groups_url"),
+        comments_count: jd_int(n, "comments_count"), boosts_count: jd_int(n, "boosts_count"), tracked: jd_bool(n, "tracked"),
+    }
+}
+pub fn decode_todolists(json: str) -> Vec<BcTodoList> { jd_list(json, read_todolist) }
+
+priv fn read_subtask(n: std.json.DocNode) -> BcSubtask {
+    BcSubtask { id: jd_int(n, "id"), parent_id: jd_sub_int(n, "parent", "id"), title: jd_str2(n, "title", "content"), completed: jd_bool(n, "completed"), due_on: jd_str(n, "due_on"), assignees: jd_items(n, "assignees", read_person), position: jd_int(n, "position") }
+}
+
+priv fn read_steps_counts(n: std.json.DocNode, steps: Vec<BcSubtask>) -> (i64, i64) {
+    let total = jd_int(n, "subtasks_count")
+    let t = if total > 0 { total } else { steps.len().to_i64() }
+    if n.get("subtasks_completed_count") is .Some(_) { return (t, jd_int(n, "subtasks_completed_count")) }
+    let done: i64 = 0
+    for s in steps { if s.completed { done += 1 } }
+    (t, done)
+}
+
+priv fn read_todo(n: std.json.DocNode) -> BcTodo {
+    let steps = jd_items(n, "steps", read_subtask)
+    let (sc, sd) = read_steps_counts(n, steps)
+    BcTodo {
+        id: jd_int(n, "id"), todolist_id: jd_sub_int(n, "parent", "id"), project_id: jd_sub_int(n, "bucket", "id"),
+        content: jd_str2(n, "content", "title"), description: jd_str(n, "description"),
+        completed: jd_bool(n, "completed"), status: jd_str(n, "status"), starts_on: jd_str(n, "starts_on"),
+        due_on: jd_str(n, "due_on"), assignees: jd_items(n, "assignees", read_person), creator: jd_person(n, "creator"),
+        comments_count: jd_count(n, "comments_count"), boosts_count: jd_int(n, "boosts_count"),
+        subtasks_count: sc, subtasks_completed: sd, steps: move steps, position: jd_int(n, "position"),
+        app_url: jd_str(n, "app_url"), created_at: jd_str(n, "created_at"), updated_at: jd_str(n, "updated_at"),
+    }
+}
+pub fn decode_todo(json: str) -> BcTodo { jd_one(json, read_todo) }
+pub fn decode_todos(json: str) -> Vec<BcTodo> { jd_list(json, read_todo) }
+
+priv fn read_hill_dot(n: std.json.DocNode) -> BcHillDot {
+    BcHillDot { id: jd_int(n, "id"), label: jd_str(n, "label"), color: jd_str(n, "color"), position: std.num.clamp(jd_int(n, "position"), 0, 100), app_url: jd_str(n, "app_url") }
+}
+
+priv fn read_hill_chart(n: std.json.DocNode) -> BcHillChart {
+    BcHillChart {
+        todoset_id: url_id_after(jd_str2(n, "app_update_url", "app_versions_url"), "/todosets/"),
+        enabled: jd_bool(n, "enabled"), stale: jd_bool(n, "stale"),
+        updated_at: jd_str(n, "updated_at"), dots: jd_items(n, "dots", read_hill_dot),
+    }
+}
+pub fn decode_hill_chart(json: str) -> BcHillChart { jd_one(json, read_hill_chart) }
+
+priv fn read_card(n: std.json.DocNode) -> BcCard {
+    let steps = jd_items(n, "steps", read_subtask)
+    let (sc, sd) = read_steps_counts(n, steps)
+    BcCard {
+        id: jd_int(n, "id"), column_id: jd_sub_int(n, "parent", "id"), project_id: jd_sub_int(n, "bucket", "id"),
+        title: jd_str(n, "title"), content: jd_str2(n, "content", "description"), completed: jd_bool(n, "completed"),
+        due_on: jd_str(n, "due_on"), position: jd_int(n, "position"), assignees: jd_items(n, "assignees", read_person),
+        creator: jd_person(n, "creator"), comments_count: jd_count(n, "comments_count"), boosts_count: jd_int(n, "boosts_count"),
+        subtasks_count: sc, subtasks_completed: sd, steps: move steps, app_url: jd_str(n, "app_url"), updated_at: jd_str(n, "updated_at"),
+    }
+}
+pub fn decode_card(json: str) -> BcCard { jd_one(json, read_card) }
+pub fn decode_cards(json: str) -> Vec<BcCard> { jd_list(json, read_card) }
+pub fn decode_parent(json: str) -> (i64, str) { jd_one(json) { n => (jd_sub_int(n, "parent", "id"), jd_sub_str(n, "parent", "type")) } }
+
+priv fn read_card_column(n: std.json.DocNode) -> BcCardColumn {
+    BcCardColumn {
+        id: jd_int(n, "id"), title: jd_str(n, "title"), kind: jd_str(n, "type"), color: jd_str(n, "color"),
+        description: jd_str(n, "description"), position: jd_int(n, "position"), cards_count: jd_count(n, "cards_count"),
+        cards_url: jd_str(n, "cards_url"), on_hold_count: jd_sub_int(n, "on_hold", "cards_count"), cards: jd_items(n, "cards", read_card),
+    }
+}
+pub fn decode_card_table(json: str) -> BcCardTable {
+    jd_one(json) { n => BcCardTable { id: jd_int(n, "id"), title: jd_str(n, "title"), columns: jd_items(n, "lists", read_card_column) } }
+}
+
+// Chat, pings, messages, schedule, check-ins, docs, comments, boosts
+
+priv fn read_chat_line(n: std.json.DocNode) -> BcChatLine {
+    let line = BcChatLine {
+        id: jd_int(n, "id"), chat_id: jd_sub_int(n, "parent", "id"), content: jd_str(n, "content"),
+        line_type: jd_str(n, "type"), created_at: jd_str(n, "created_at"), creator: jd_person(n, "creator"),
+        boosts_count: jd_int(n, "boosts_count"), boosts: jd_items(n, "boosts", read_boost),
+    }
+    if n.get("attachments") is .Some(files) && files.at(0) is .Some(file) {
+        line.attachment_name = jd_str2(file, "filename", "title")
+        line.attachment_size = jd_int(file, "byte_size")
+    }
+    line
+}
+pub fn decode_chat_line(json: str) -> BcChatLine { jd_one(json, read_chat_line) }
+pub fn decode_chat_lines(json: str) -> Vec<BcChatLine> { jd_list(json, read_chat_line) }
+
+priv fn read_ping(n: std.json.DocNode) -> BcPing {
+    let lines = jd_sub_str(n, "links", "lines")
+    BcPing {
+        id: jd_int(n, "id"), title: jd_str(n, "title"), named: jd_bool(n, "named"),
+        lines_url: if lines.is_empty() { jd_str(n, "lines_url") } else { lines },
+        updated_at: jd_str(n, "updated_at"), people: jd_items(n, "people", read_person),
+        last_preview: jd_str2(n, "content_excerpt", "last_preview"), unread_count: jd_int(n, "unread_count"),
+    }
+}
+pub fn decode_pings(json: str) -> Vec<BcPing> { jd_list(json, read_ping) }
+
+priv fn read_message(n: std.json.DocNode) -> BcMessage {
+    BcMessage {
+        id: jd_int(n, "id"), board_id: jd_sub_int(n, "parent", "id"), project_id: jd_sub_int(n, "bucket", "id"),
+        subject: jd_str2(n, "subject", "title"), content: jd_str(n, "content"), status: jd_str(n, "status"),
+        pinned: jd_bool(n, "pinned"), category_name: jd_sub_str(n, "category", "name"),
+        category_icon: jd_sub_str(n, "category", "icon"), creator: jd_person(n, "creator"),
+        comments_count: jd_count(n, "comments_count"), boosts_count: jd_int(n, "boosts_count"),
+        created_at: jd_str(n, "created_at"), updated_at: jd_str(n, "updated_at"), app_url: jd_str(n, "app_url"),
+    }
+}
+pub fn decode_message(json: str) -> BcMessage { jd_one(json, read_message) }
+pub fn decode_messages(json: str) -> Vec<BcMessage> { jd_list(json, read_message) }
+
+priv fn entry_time(n: std.json.DocNode, key: str) -> str {
+    let raw = jd_str(n, key)
+    if jd_bool(n, "all_day") && parse_iso_date(raw) is .Some(d) { format_iso_date(d) } else { raw }
+}
+
+priv fn read_schedule_entry(n: std.json.DocNode) -> BcScheduleEntry {
+    BcScheduleEntry {
+        id: jd_int(n, "id"), schedule_id: jd_sub_int(n, "parent", "id"),
+        project_id: jd_sub_int(n, "bucket", "id"), project_name: jd_sub_str(n, "bucket", "name"),
+        kind: "event", summary: jd_str2(n, "summary", "title"), description: jd_str(n, "description"),
+        starts_at: entry_time(n, "starts_at"), ends_at: entry_time(n, "ends_at"),
+        all_day: jd_bool(n, "all_day"), highlighted: jd_bool(n, "highlighted"), join_url: jd_str(n, "join_url"),
+        participants: jd_items(n, "participants", read_person), creator: jd_person(n, "creator"),
+        comments_count: jd_count(n, "comments_count"), boosts_count: jd_int(n, "boosts_count"), app_url: jd_str(n, "app_url"),
+    }
+}
+pub fn decode_schedule_entry(json: str) -> BcScheduleEntry { jd_one(json, read_schedule_entry) }
+pub fn decode_schedule_entries(json: str) -> Vec<BcScheduleEntry> { jd_list(json, read_schedule_entry) }
+
+priv fn read_upcoming_assignable(n: std.json.DocNode) -> BcScheduleEntry {
+    let due = jd_str(n, "due_on")
+    let starts = if !due.is_empty() { due.clone() } else { entry_time(n, "starts_on") }
+    BcScheduleEntry {
+        id: jd_int(n, "id"), project_id: jd_sub_int(n, "bucket", "id"), project_name: jd_sub_str(n, "bucket", "name"),
+        kind: "due", summary: jd_str2(n, "title", "content"), description: jd_str2(n, "description", "content"),
+        starts_at: starts.clone(), ends_at: if !due.is_empty() { due } else { starts }, all_day: true,
+        participants: jd_items(n, "assignees", read_person), creator: jd_person(n, "creator"),
+        comments_count: jd_count(n, "comments_count"), app_url: jd_str(n, "app_url"),
+    }
+}
+
+pub fn decode_upcoming_schedule(json: str) -> Vec<BcScheduleEntry> {
+    let doc = jd_parse(json)
+    if doc.is_empty() { return [] }
+    let root = doc.root()
+    if root.is_array() { return jd_each(root, read_schedule_entry) }
+    let out = jd_items(root, "schedule_entries", read_schedule_entry)
+    for occ in move jd_items(root, "recurring_schedule_entry_occurrences", read_schedule_entry) {
+        occ.kind = "occurrence"
+        out.push(move occ)
+    }
+    for item in move jd_items(root, "assignables", read_upcoming_assignable) {
+        if !item.starts_at.is_empty() { out.push(move item) }
+    }
+    out
+}
+
+priv fn read_question_schedule(n: std.json.DocNode) -> str {
+    let freq = jd_str(n, "frequency")
+    if freq.is_empty() { return jd_str(n, "summary") }
+    let out = match freq {
+        "every_day" => "Every day", "every_week" => "Every week", "every_other_week" => "Every other week",
+        "every_month" => "Every month", "on_certain_days" => "On certain days", _ => freq.replace("_", " "),
+    }
+    let day_names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    let names: Vec<str> = []
+    if n.get("days") is .Some(days) && days.is_array() {
+        let it = days.elems()
+        while it.next(days) is .Some(d) {
+            let day = d.as_i64() ?? parse_i64_or(d.as_str() ?? "", -1)
+            if day >= 0 && day <= 6 { names.push(day_names[day.to_u64()].clone()) }
+        }
+    }
+    if names.len() > 0 && names.len() < 7 { out.push(" on ${std.text.join(names, ", ")}") }
+    if n.get("hour") is .Some(_) {
+        let h = std.num.clamp(jd_int(n, "hour"), 0, 23)
+        let m = std.num.clamp(jd_int(n, "minute"), 0, 59)
+        let shown = if h % 12 == 0 { 12i64 } else { h % 12 }
+        out.push(" at ${shown}:${if m < 10 { "0" } else { "" }}${m}${if h < 12 { "am" } else { "pm" }}")
+    }
+    out
+}
+
+priv fn read_question(n: std.json.DocNode) -> BcQuestion {
+    BcQuestion {
+        id: jd_int(n, "id"), questionnaire_id: jd_sub_int(n, "parent", "id"), title: jd_str(n, "title"),
+        schedule_summary: if n.get("schedule") is .Some(s) { read_question_schedule(s) } else { "" },
+        paused: jd_bool(n, "paused"), answers_count: jd_int(n, "answers_count"),
+        answers_url: jd_str(n, "answers_url"), creator: jd_person(n, "creator"),
+    }
+}
+pub fn decode_questions(json: str) -> Vec<BcQuestion> { jd_list(json, read_question) }
+
+priv fn read_question_answer(n: std.json.DocNode) -> BcQuestionAnswer {
+    BcQuestionAnswer {
+        id: jd_int(n, "id"), question_id: jd_sub_int(n, "parent", "id"), group_on: jd_str(n, "group_on"),
+        content: jd_str(n, "content"), creator: jd_person(n, "creator"),
+        comments_count: jd_int(n, "comments_count"), boosts_count: jd_int(n, "boosts_count"), created_at: jd_str(n, "created_at"),
+    }
+}
+pub fn decode_question_answer(json: str) -> BcQuestionAnswer { jd_one(json, read_question_answer) }
+pub fn decode_question_answers(json: str) -> Vec<BcQuestionAnswer> { jd_list(json, read_question_answer) }
+
+priv fn read_vault(n: std.json.DocNode) -> BcVault {
+    BcVault {
+        id: jd_int(n, "id"), parent_id: jd_sub_int(n, "parent", "id"), title: jd_str(n, "title"),
+        documents_count: jd_int(n, "documents_count"), uploads_count: jd_int(n, "uploads_count"), vaults_count: jd_int(n, "vaults_count"),
+        documents_url: jd_str(n, "documents_url"), uploads_url: jd_str(n, "uploads_url"), vaults_url: jd_str(n, "vaults_url"), app_url: jd_str(n, "app_url"),
+    }
+}
+pub fn decode_vaults(json: str) -> Vec<BcVault> { jd_list(json, read_vault) }
+
+priv fn read_document(n: std.json.DocNode) -> BcDocument {
+    BcDocument {
+        id: jd_int(n, "id"), vault_id: jd_sub_int(n, "parent", "id"), project_id: jd_sub_int(n, "bucket", "id"),
+        title: jd_str(n, "title"), content: jd_str(n, "content"), status: jd_str(n, "status"),
+        creator: jd_person(n, "creator"), comments_count: jd_count(n, "comments_count"),
+        boosts_count: jd_int(n, "boosts_count"), updated_at: jd_str(n, "updated_at"), app_url: jd_str(n, "app_url"),
+    }
+}
+pub fn decode_documents(json: str) -> Vec<BcDocument> { jd_list(json, read_document) }
+
+priv fn read_upload(n: std.json.DocNode) -> BcUpload {
+    BcUpload {
+        id: jd_int(n, "id"), vault_id: jd_sub_int(n, "parent", "id"), title: jd_str2(n, "title", "filename"),
+        filename: jd_str2(n, "filename", "title"), content_type: jd_str(n, "content_type"),
+        byte_size: jd_int(n, "byte_size"), description: jd_str(n, "description"), download_url: jd_str(n, "download_url"),
+        creator: jd_person(n, "creator"), comments_count: jd_count(n, "comments_count"), created_at: jd_str(n, "created_at"), app_url: jd_str(n, "app_url"),
+    }
+}
+pub fn decode_uploads(json: str) -> Vec<BcUpload> { jd_list(json, read_upload) }
+
+priv fn read_comment(n: std.json.DocNode) -> BcComment {
+    BcComment {
+        id: jd_int(n, "id"), recording_id: jd_sub_int(n, "parent", "id"), content: jd_str(n, "content"),
+        creator: jd_person(n, "creator"), created_at: jd_str(n, "created_at"), updated_at: jd_str(n, "updated_at"),
+        boosts_count: jd_int(n, "boosts_count"), boosts: jd_items(n, "boosts", read_boost),
+    }
+}
+pub fn decode_comment(json: str) -> BcComment { jd_one(json, read_comment) }
+pub fn decode_comments(json: str) -> Vec<BcComment> { jd_list(json, read_comment) }
+
+priv fn read_boost(n: std.json.DocNode) -> BcBoost {
+    BcBoost { id: jd_int(n, "id"), content: jd_str(n, "content"), booster_name: jd_sub_str(n, "booster", "name"), booster_id: jd_sub_int(n, "booster", "id"), created_at: jd_str(n, "created_at") }
+}
+pub fn decode_boost(json: str) -> BcBoost { jd_one(json, read_boost) }
+pub fn decode_boosts(json: str) -> Vec<BcBoost> { jd_list(json, read_boost) }
+
+// Notifications, assignments, activity, search, platform
+
+priv fn read_notification(n: std.json.DocNode) -> BcNotification {
+    let app_url = jd_str(n, "app_url")
+    BcNotification {
+        id: jd_int(n, "id"), section: jd_str(n, "section"), title: jd_str(n, "title"), kind: jd_str(n, "type"),
+        bucket_name: jd_str(n, "bucket_name"), creator_name: jd_sub_str(n, "creator", "name"),
+        excerpt: jd_str(n, "content_excerpt"), unread: !jd_str(n, "unread_at").is_empty(),
+        unread_count: jd_int(n, "unread_count"), readable_sgid: jd_str(n, "readable_sgid"),
+        updated_at: jd_str(n, "updated_at"), recording_id: url_last_id(app_url),
+        project_id: url_id_after(app_url, "/buckets/"), app_url: move app_url,
+    }
+}
+
+pub fn decode_readings(json: str) -> Vec<BcNotification> {
+    let doc = jd_parse(json)
+    if doc.is_empty() { return [] }
+    let root = doc.root()
+    let all = jd_items(root, "unreads", read_notification)
+    for item in mut all { item.unread = true }
+    let bubbled = jd_items(root, "bubble_ups", read_notification)
+    for item in mut all { if bubbled.any({ b => b.id == item.id }) { item.section = "bubbles" } }
+    for item in move bubbled {
+        if all.any({ seen => seen.id == item.id }) { continue }
+        item.unread = false
+        item.section = "bubbles"
+        all.push(move item)
+    }
+    for item in move jd_items(root, "reads", read_notification) {
+        if all.any({ seen => seen.id == item.id }) { continue }
+        item.unread = false
+        all.push(move item)
+    }
+    all
+}
+
+priv fn read_assignment(n: std.json.DocNode) -> BcAssignment {
+    BcAssignment {
+        id: jd_int(n, "id"), title: jd_str2(n, "content", "title"), kind: jd_str(n, "type"),
+        project_id: jd_sub_int(n, "bucket", "id"), project_name: jd_sub_str(n, "bucket", "name"),
+        list_name: jd_sub_str(n, "parent", "title"), due_on: jd_str(n, "due_on"),
+        priority: jd_int(n, "priority_recording_id") != 0, completed: jd_bool(n, "completed"),
+        comments_count: jd_count(n, "comments_count"), app_url: jd_str(n, "app_url"),
+    }
+}
+
+pub fn decode_assignments(json: str) -> Vec<BcAssignment> {
+    let doc = jd_parse(json)
+    if doc.is_empty() { return [] }
+    let root = doc.root()
+    if root.is_array() { return jd_each(root, read_assignment) }
+    let all = jd_items(root, "priorities", read_assignment)
+    for item in mut all { item.priority = true }
+    all.append_move(jd_items(root, "non_priorities", read_assignment))
+    all
+}
+
+priv fn read_activity_event(n: std.json.DocNode) -> BcActivityEvent {
+    BcActivityEvent {
+        id: jd_int(n, "id"), kind: jd_str(n, "kind"), action: jd_str(n, "action"), target: jd_str(n, "target"),
+        title: jd_str(n, "title"), excerpt: jd_str(n, "summary_excerpt"), creator_name: jd_sub_str(n, "creator", "name"),
+        project_id: jd_sub_int(n, "bucket", "id"), project_name: jd_sub_str(n, "bucket", "name"),
+        created_at: jd_str(n, "created_at"), app_url: jd_str(n, "app_url"),
+    }
+}
+pub fn decode_activity_events(json: str) -> Vec<BcActivityEvent> { jd_wrapped(json, "events", read_activity_event) }
+
+pub fn decode_platform_info(json: str) -> PlatformInfo {
+    let info = PlatformInfo {}
+    let doc = jd_parse(json)
+    if doc.is_empty() { return info }
+    let n = doc.root()
+    let os = jd_str(n, "os"); if !os.is_empty() { info.os = move os }
+    let arch = jd_str(n, "arch"); if !arch.is_empty() { info.arch = move arch }
+    let home = jd_str(n, "home"); if !home.is_empty() { info.home = move home }
+    let cfg = jd_str(n, "config_dir"); if !cfg.is_empty() { info.config_dir = move cfg }
+    let cache = jd_str(n, "cache_dir"); if !cache.is_empty() { info.cache_dir = move cache }
+    info.distro = jd_str(n, "distro")
+    info.cosmopolitan = jd_bool(n, "cosmopolitan")
+    info.omarchy = jd_bool(n, "omarchy")
+    info.zip_assets = jd_bool(n, "zip_assets")
+    info
+}
+
+// Request body encoders
+
+pub fn json_str(s: str) -> str { std.json.encode(s) }
+
+priv struct JsonBody { priv out: str = "{" }
+priv fn JsonBody.raw(mut b: JsonBody, key: str, val: str) { if b.out.len() > 1 { b.out.push(",") }; b.out.push("${json_str(key)}:$val") }
+priv fn JsonBody.text(mut b: JsonBody, key: str, val: str) { if !val.is_empty() { b.raw(key, json_str(val)) } }
+priv fn JsonBody.done(b: JsonBody) -> str { "${b.out}}" }
+
+pub fn encode_create_todo(content: str, description: str, starts_on: str, due_on: str, assignee_ids: Vec<i64>) -> str {
+    let b = JsonBody {}
+    b.raw("content", json_str(content)); b.text("description", description); b.text("starts_on", starts_on); b.text("due_on", due_on)
+    if !assignee_ids.is_empty() { b.raw("assignee_ids", std.json.encode(assignee_ids)); b.raw("notify", "true") }
+    b.done()
+}
+
+pub fn encode_hill_update(dots: Vec<BcHillDot>, description: str) -> str {
+    let moves = [ "{\"id\":${d.id},\"position\":${std.num.clamp(d.position, 0, 100)}}" for d in dots ]
+    let b = JsonBody {}
+    b.raw("dots", "[${std.text.join(moves, ",")}]"); b.text("description", description)
+    b.done()
+}
+
+pub fn encode_create_card(title: str, content: str, due_on: str, assignee_ids: Vec<i64>) -> str {
+    let b = JsonBody {}
+    b.raw("title", json_str(title)); b.text("content", content); b.text("due_on", due_on)
+    if !assignee_ids.is_empty() { b.raw("assignee_ids", std.json.encode(assignee_ids)); b.raw("notify", "true") }
+    b.done()
+}
+
+pub fn encode_move_card(column_id: i64, position: i64) -> str {
+    "{\"column_id\":$column_id,\"position\":${std.num.max(position, 1)}}"
+}
+
+pub fn encode_post_chat_line(content: str, is_html: bool) -> str {
+    let b = JsonBody {}
+    b.raw("content", json_str(content))
+    if is_html { b.raw("content_type", "\"text/html\"") }
+    b.done()
+}
+
+pub fn encode_create_message(subject: str, content: str, category_id: i64) -> str {
+    let b = JsonBody {}
+    b.raw("subject", json_str(subject)); b.text("content", content); b.raw("status", "\"active\"")
+    if category_id > 0 { b.raw("category_id", "$category_id") }
+    b.done()
+}
+
+pub fn encode_create_comment(content: str) -> str { "{\"content\":${json_str(content)}}" }
+pub fn encode_create_boost(content: str) -> str { "{\"content\":${json_str(content)}}" }
+pub fn encode_mark_read(sgids: Vec<str>) -> str { "{\"readables\":${std.json.encode(sgids)}}" }
+
+pub fn encode_create_question_answer(content: str, group_on: str) -> str {
+    let b = JsonBody {}
+    b.raw("content", json_str(content)); b.text("group_on", group_on)
+    "{\"question_answer\":${b.done()}}"
+}
+
+pub fn encode_schedule_entry(summary: str, starts_at: str, ends_at: str, all_day: bool, description: str) -> str {
+    let b = JsonBody {}
+    b.raw("summary", json_str(summary))
+    b.raw("starts_at", json_str(starts_at))
+    b.raw("ends_at", json_str(if ends_at.is_empty() { starts_at } else { ends_at }))
+    b.raw("all_day", if all_day { "true" } else { "false" })
+    b.text("description", description)
+    b.done()
+}
