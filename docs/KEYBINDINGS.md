@@ -42,9 +42,12 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 | Key | Action |
 |---|---|
 | `Space` / `x` | Complete or reopen a to-do or card assignment (non-blocking optimistic write) |
-| `u` | Undo last completion |
+| `u` | Undo last completion or trash (`PUT /recordings/{id}/status/active.json`) |
 | `a` | Add a to-do, card, message, or calendar event inline |
-| `e` / `E` | Mark selected notification read / mark all read (or edit selected calendar event) |
+| `e` / `E` | Edit selected to-do, card, message, calendar event, or your latest comment (in Notifications: mark read / mark all read) |
+| `d` | Quick due-date editor on to-dos & cards (`today`, `tmrw`, `+3d`, `+1w`, `YYYY-MM-DD`, or `clear`) |
+| `A` | Fuzzy multi-select assignee picker on to-dos & cards (`Space` toggle, `Enter` save) |
+| `D` | Trash selected to-do, card, message, or calendar event (undoable with `u`) |
 | `c` | Comment on the selected item |
 | `b` | Add an Emoji Boost (`1`–`8`) |
 | `i` / `r` | Write in Campfire or Ping / answer a Check-in |

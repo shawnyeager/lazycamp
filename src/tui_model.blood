@@ -6,8 +6,8 @@ namespace lazycamp
 @derive(Copy, Eq) pub enum ScreenMode { Normal, Half, Full }
 @derive(Copy, Eq) pub enum Scope { Assignments, Notifications, Calendar, Pings, Activity, People, Project }
 @derive(Copy, Eq) pub enum ProjectTool { Todos, CardTable, Messages, Campfire, Schedule, Checkins, Docs, HillChart }
-@derive(Copy, Eq) pub enum InlineMode { None, Filter, ProjectFilter, DetailSearch, AddTodo, AddCard, AddMessage, AddSchedule, EditSchedule, Chat, PingChat, Comment, CheckinReply, BoostPick }
-@derive(Copy, Eq) pub enum OverlayMode { None, Palette, Help, Links, Campfire }
+@derive(Copy, Eq) pub enum InlineMode { None, Filter, ProjectFilter, DetailSearch, AddTodo, EditTodo, AddCard, EditCard, AddMessage, EditMessage, EditComment, EditDue, AddSchedule, EditSchedule, Chat, PingChat, Comment, CheckinReply, BoostPick }
+@derive(Copy, Eq) pub enum OverlayMode { None, Palette, Help, Links, Assignees, Campfire }
 @derive(Copy, Eq) pub enum DocKind { Folder, Document, Upload }
 @derive(Copy, Eq) pub enum BodySource { Here, Todo, Card }
 @derive(Copy, Eq) pub enum ListKind { None, Assignments, Notifications, Calendar, Pings, Activity, People, Todos, Cards, Messages, Schedule, Checkins, Docs, HillDots }
@@ -25,6 +25,7 @@ pub enum UiMsg {
     SelectCalRow { idx: u64 }
     PalettePick { cmd_id: u32 }
     OpenLink { idx: u64 }
+    ToggleAssignee { person_id: i64 }
     CloseOverlay
     Refresh
     Quit
@@ -42,11 +43,10 @@ pub struct PanelChrome {
     pub scroll_pos: u64 = 0, pub scroll_total: u64 = 0
 }
 
-@derive(Copy)
 pub struct ScrollMarks {
     pub row: Option<u32> = .None, pub proj_row: Option<u32> = .None, pub palette_row: Option<u32> = .None
-    pub help_row: Option<u32> = .None, pub link_row: Option<u32> = .None, pub detail: Option<u32> = .None
-    pub chat: Option<u32> = .None, pub detail_match: Option<u32> = .None
+    pub help_row: Option<u32> = .None, pub link_row: Option<u32> = .None, pub assignee_row: Option<u32> = .None
+    pub detail: Option<u32> = .None, pub chat: Option<u32> = .None, pub detail_match: Option<u32> = .None
 }
 
 pub struct DocEntry {
@@ -68,7 +68,7 @@ pub struct UiState {
     pub cal_date: SimpleDate = SimpleDate { year: 0, month: 0, day: 0 }, pub cal_day_sel: u64 = 0
     /// Per-`ListKind` selected row index (14 slots) plus active Kanban column.
     pub sels: Vec<u64> = Vec.filled(14, 0), pub card_col: u64 = 0
-    pub list_scroll: u32 = 0, pub proj_scroll: u32 = 0, pub palette_scroll: u32 = 0, pub help_scroll: u32 = 0, pub links_scroll: u32 = 0
+    pub list_scroll: u32 = 0, pub proj_scroll: u32 = 0, pub palette_scroll: u32 = 0, pub help_scroll: u32 = 0, pub links_scroll: u32 = 0, pub assignee_scroll: u32 = 0
     pub detail_scroll: u32 = 0, pub detail_max: u32 = 0, pub detail_for: i64 = 0
     pub chat_scroll: u32 = 0, pub chat_max: u32 = 0
     pub marks: ScrollMarks = ScrollMarks {}, pub panels: Vec<PanelChrome> = []
@@ -78,12 +78,17 @@ pub struct UiState {
     pub detail_search_query: str = "", pub detail_search_input: tui.TextInputState = tui.TextInputState.single_line()
     pub detail_match_idx: u64 = 0, pub detail_match_count: u64 = 0, pub detail_jump: bool = false
     pub compose_input: tui.TextInputState = tui.TextInputState.single_line(), pub compose_target_id: i64 = 0
+    pub compose_parent_id: i64 = 0, pub compose_target_kind: TrashKind = .Todo
     pub overlay: OverlayMode = .None
     pub palette_input: tui.TextInputState = tui.TextInputState.single_line(), pub palette_sel: u64 = 0
     pub help_input: tui.TextInputState = tui.TextInputState.single_line(), pub help_sel: u64 = 0, pub links_sel: u64 = 0
+    pub assignee_input: tui.TextInputState = tui.TextInputState.single_line(), pub assignee_sel: u64 = 0
+    pub assignee_picked: Vec<i64> = [], pub assignee_target_id: i64 = 0, pub assignee_target_title: str = ""
+    pub assignee_target_kind: TrashKind = .Todo
     pub syncing: bool = false, pub pending_writes: u64 = 0, pub spinner_tick: u64 = 0
     pub toast_msg: str = "", pub toast_kind: tui.kit.ToastKind = .Info, pub toast_until_ms: i64 = 0
-    pub last_completed: i64 = 0, pub palette: Palette = default_dark_palette(), pub zone: Zone = Zone {}
+    pub last_completed: i64 = 0, pub last_trashed: Option<TrashBackup> = .None
+    pub palette: Palette = default_dark_palette(), pub zone: Zone = Zone {}
     pub follow_omarchy: bool = true, pub read_only: bool = false, pub running: bool = true, pub term_cols: u16 = 120, pub term_rows: u16 = 34
 }
 
@@ -231,6 +236,14 @@ pub fn visible_activity(ui: UiState, store: WorkspaceStore) -> Vec<BcActivityEve
 pub fn visible_people(ui: UiState, store: WorkspaceStore) -> Vec<BcPerson> {
     let out: Vec<BcPerson> = []
     for p in store.people { if matches_filter(ui.filter_query, "${p.name} ${p.title} ${p.company} ${p.email}") { out.push(p.clone()) } }
+    out
+}
+
+pub fn filtered_assignee_people(ui: UiState, store: WorkspaceStore) -> Vec<BcPerson> {
+    let q = ui.assignee_input.text()
+    let src: Vec<BcPerson> = if !store.people.is_empty() { store.people.clone() } else if store.me.id > 0 { [store.me.clone()] } else { [] }
+    let out: Vec<BcPerson> = []
+    for p in src { if matches_filter(q, "${p.name} ${p.title} ${p.company} ${p.email}") { out.push(p.clone()) } }
     out
 }
 
@@ -651,6 +664,7 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
             HelpEntry { key: "J / K", label: "Page down / up in details", section: "Panel" },
             HelpEntry { key: "/ · n / N", label: "Search inside document / next & previous match", section: "Panel" },
             HelpEntry { key: "c", label: "Add inline comment", section: "Panel" },
+            HelpEntry { key: "e", label: "Edit your latest comment (or selected item)", section: "Panel" },
             HelpEntry { key: "b", label: "Add emoji boost", section: "Panel" },
             HelpEntry { key: "o / O", label: "Open in Basecamp / external link from details", section: "Panel" },
             HelpEntry { key: "h / Esc", label: "Clear search or return focus to main panel [3]", section: "Panel" },
@@ -660,11 +674,13 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
             HelpEntry { key: "[ ] · Tab", label: "Previous / next inline panel tab", section: "Panel" },
             HelpEntry { key: "Enter / l", label: "Focus details [4] or open folder", section: "Panel" },
             HelpEntry { key: "Space / x", label: "Complete or reopen to-do / card assignment", section: "Panel" },
-            HelpEntry { key: "u", label: "Undo last completion", section: "Panel" },
+            HelpEntry { key: "u", label: "Undo last completion or trash", section: "Panel" },
             HelpEntry { key: "a / i / r", label: "Add item/event · Campfire/Ping · Check-in reply", section: "Panel" },
+            HelpEntry { key: "e / d / A", label: "Edit title · due date · assignees", section: "Panel" },
+            HelpEntry { key: "D", label: "Trash selected to-do, card, message, or event", section: "Panel" },
             HelpEntry { key: "h/l · j/k", label: "Move list, Card cols, or Calendar days", section: "Panel" },
             HelpEntry { key: "< > · t · v", label: "Calendar month · Today · Grid/Agenda", section: "Panel" },
-            HelpEntry { key: "n/p · e · D", label: "Day item · edit event · trash event", section: "Panel" },
+            HelpEntry { key: "n / p", label: "Next / previous item on selected calendar day", section: "Panel" },
             HelpEntry { key: "H / L", label: "Move card left/right or nudge Hill ±5%", section: "Panel" },
             HelpEntry { key: "c / b", label: "Comment / Add emoji boost on selected item", section: "Panel" },
             HelpEntry { key: "e / E", label: "Mark notification read / mark all read", section: "Panel" },

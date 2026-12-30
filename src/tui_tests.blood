@@ -665,3 +665,101 @@ test "pkg/tui Campfire overlay and empty-state art pass craft gates across break
         }
     }
 }
+
+test "pkg/tui edit, due-date, assignee picker, trash/undo, and read-only guard pass craft gates" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.people = [
+            BcPerson { id: 1, name: "Shawn Yeager", title: "Founder" },
+            BcPerson { id: 2, name: "Maya Chen", title: "Design Lead" },
+            BcPerson { id: 3, name: "Devon Park", title: "Staff Eng" },
+        ]
+        store.me = store.people[0].clone()
+        store.details.insert(501, ItemDetail {
+            body: .Some(("<p>Checklist body</p>", [])),
+            comments: .Some([BcComment { id: 9001, recording_id: 501, content: "<p>Initial note</p>", creator: store.me.clone() }]),
+        })
+
+        // 1. Assignee modal passes layout/frame/focus craft gates across all breakpoints
+        for sz in [(140u16, 40u16), (116u16, 34u16), (80u16, 24u16)] {
+            let app = tui.TestApp.new<UiMsg>(sz.0, sz.1)
+            let ui = UiState { scope: .Assignments, active_project_id: 49254752, term_cols: sz.0, term_rows: sz.1 }
+            let _ = handle_key_event(mut ui, mut store, 'A', 0, NOW_MS)
+            assert ui.overlay == .Assignees
+            assert_clean_frame(mut app, mut ui, store, NOW_MS)
+            assert app.contains("Assignees (1 selected)") && app.contains("Maya Chen")
+            let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+            assert ui.overlay == .None
+        }
+
+        // 2. Edit title ('e'), due date ('d' with '+3d' and invalid date), assignees ('A' + Space + Enter)
+        let app = tui.TestApp.new<UiMsg>(120, 34)
+        let ui = UiState { scope: .Assignments, active_project_id: 49254752, term_cols: 120u16, term_rows: 34u16 }
+        let _ = handle_key_event(mut ui, mut store, 'e', 0, NOW_MS)
+        assert ui.inline_mode == .EditTodo
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        ui.compose_input.set_text("Finalize Q1 partner rollout v2")
+        let eff_edit = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_edit.mutation is .Some(.UpdateTodo { todo_id: 501, .. })
+        assert store.todo_title(501) == "Finalize Q1 partner rollout v2"
+
+        // Invalid due date keeps inline input open; valid '+3d' updates optimistically
+        let _ = handle_key_event(mut ui, mut store, 'd', 0, NOW_MS)
+        assert ui.inline_mode == .EditDue
+        ui.compose_input.set_text("not-a-date")
+        let eff_bad = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_bad.mutation.is_none() && ui.inline_mode == .EditDue
+        ui.compose_input.set_text("+3d")
+        let eff_due = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_due.mutation is .Some(.UpdateTodo { todo_id: 501, due_on: .Some("2027-01-02"), .. })
+        assert (store.find_assignment(501) ?? BcAssignment {}).due_on == "2027-01-02"
+
+        // Assignee picker filters to Maya, toggles her on with Space, and saves on Enter
+        let _ = handle_key_event(mut ui, mut store, 'A', 0, NOW_MS)
+        let fkeys: Vec<u32> = ['m', 'a', 'y', 'a']
+        for ch in fkeys { let _ = handle_key_event(mut ui, mut store, ch, 0, NOW_MS) }
+        let _ = handle_key_event(mut ui, mut store, ' ', 0, NOW_MS)
+        assert ui.assignee_picked.contains(2i64)
+        let eff_asgn = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert ui.overlay == .None && eff_asgn.mutation is .Some(.UpdateTodo { todo_id: 501, assignee_ids: .Some(_), .. })
+
+        // 3. Edit own comment in [4]-Details via 'e'
+        ui.focus = .Detail
+        let _ = handle_key_event(mut ui, mut store, 'e', 0, NOW_MS)
+        assert ui.inline_mode == .EditComment
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        ui.compose_input.set_text("Updated note")
+        let eff_com = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_com.mutation is .Some(.UpdateComment { recording_id: 501, comment_id: 9001, .. })
+        ui.focus = .Main
+
+        // 4. Trash ('D') + Undo ('u') on To-do and Message
+        let eff_trash = handle_key_event(mut ui, mut store, 'D', 0, NOW_MS)
+        assert eff_trash.mutation is .Some(.TrashRecording { .. })
+        assert store.find_assignment(501).is_none() && ui.last_trashed.is_some()
+        let eff_undo = handle_key_event(mut ui, mut store, 'u', 0, NOW_MS)
+        assert eff_undo.mutation is .Some(.RestoreRecording { .. })
+        assert store.find_assignment(501).is_some() && ui.last_trashed.is_none()
+
+        // Edit + Trash + Undo on Message in Project Messages (index 3 when HillChart is present)
+        ui.scope = .Project; ui.active_tool_idx = 3
+        let _ = handle_key_event(mut ui, mut store, 'e', 0, NOW_MS)
+        assert ui.inline_mode == .EditMessage
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        ui.compose_input.set_text("Partner rollout update")
+        let eff_msg = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_msg.mutation is .Some(.UpdateMessage { .. })
+        let eff_tmsg = handle_key_event(mut ui, mut store, 'D', 0, NOW_MS)
+        assert eff_tmsg.mutation is .Some(.TrashRecording { .. }) && store.cur_messages.is_empty()
+        let eff_umsg = handle_key_event(mut ui, mut store, 'u', 0, NOW_MS)
+        assert eff_umsg.mutation is .Some(.RestoreRecording { .. }) && store.cur_messages.len() == 1
+
+        // 5. Read-only mode blocks e, d, A, and D cleanly
+        let ro = UiState { scope: .Assignments, active_project_id: 49254752, read_only: true }
+        let ro_keys: Vec<u32> = ['e', 'd', 'A', 'D']
+        for ch in ro_keys {
+            let eff = handle_key_event(mut ro, mut store, ch, 0, NOW_MS)
+            assert eff.mutation.is_none() && ro.inline_mode == .None && ro.overlay == .None
+        }
+    }
+}

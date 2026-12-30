@@ -141,6 +141,10 @@ pub fn dispatch_ui_msg(mut ui: UiState, mut store: WorkspaceStore, msg: UiMsg, n
             if idx < links.len() { open_external_url(mut ui, links[idx].1, now_ms) }
             UiEffect {}
         }
+        .ToggleAssignee { person_id } => {
+            toggle_picked_assignee(mut ui, person_id)
+            UiEffect {}
+        }
         .Refresh => {
             store.expire_details()
             let key = sync_key(ui, store)
@@ -157,13 +161,155 @@ priv fn queue_set_todo_done(mut ui: UiState, mut store: WorkspaceStore, todo_id:
     let title = store.todo_title(todo_id); let what = if title.is_empty() { "to-do" } else { fit_str(title, 44) }
     store.mark_completed(todo_id, done)
     if done {
-        ui.last_completed = todo_id; ui.set_toast(.Ok, "Completed $what  ·  u to undo", now_ms)
+        ui.last_completed = todo_id; ui.last_trashed = .None; ui.set_toast(.Ok, "Completed $what  ·  u to undo", now_ms)
     } else {
         if ui.last_completed == todo_id { ui.last_completed = 0 }
         ui.set_toast(.Ok, "Reopened $what", now_ms)
         ui.select_id(store, today_in(ui.zone, now_ms), todo_id)
     }
     UiEffect { mutation: .Some(.SetCompleted { todo_id, done, is_card, known_origin_col, title }) }
+}
+
+priv fn toggle_picked_assignee(mut ui: UiState, person_id: i64) {
+    if ui.assignee_picked.contains(person_id) { ui.assignee_picked.retain { id => id != person_id } }
+    else if person_id > 0 { ui.assignee_picked.push(person_id) }
+}
+
+priv fn item_snapshot(store: WorkspaceStore, id: i64, kind: TrashKind) -> (str, str, Vec<BcPerson>) {
+    if kind == .Card {
+        if store.find_card(id) is .Some(c) { return (c.title, c.due_on, c.assignees) }
+    } else if store.find_todo(id) is .Some(td) {
+        return (td.content, td.due_on, td.assignees)
+    }
+    if store.find_assignment(id) is .Some(a) {
+        let ps: Vec<BcPerson> = if store.me.id > 0 { [store.me.clone()] } else { [] }
+        return (a.title, a.due_on, move ps)
+    }
+    ("", "", [])
+}
+
+priv fn begin_edit_item(mut ui: UiState, store: WorkspaceStore, id: i64, kind: TrashKind, now_ms: i64) {
+    if id <= 0 || block_read_only(mut ui, now_ms) { return }
+    let (title, _, _) = item_snapshot(store, id, kind)
+    if title.is_empty() { return }
+    ui.compose_target_id = id; ui.compose_target_kind = kind; ui.compose_input.set_text(move title)
+    ui.inline_mode = if kind == .Card { .EditCard } else { .EditTodo }
+}
+
+priv fn begin_edit_due(mut ui: UiState, store: WorkspaceStore, id: i64, kind: TrashKind, now_ms: i64) {
+    if id <= 0 || block_read_only(mut ui, now_ms) { return }
+    let (_, due_on, _) = item_snapshot(store, id, kind)
+    ui.compose_target_id = id; ui.compose_target_kind = kind; ui.compose_input.set_text(move due_on)
+    ui.inline_mode = .EditDue
+}
+
+priv fn begin_assignee_picker(mut ui: UiState, store: WorkspaceStore, id: i64, kind: TrashKind, now_ms: i64) {
+    if id <= 0 || block_read_only(mut ui, now_ms) { return }
+    let (title, _, cur_assignees) = item_snapshot(store, id, kind)
+    ui.assignee_input.clear(); ui.assignee_sel = 0; ui.assignee_scroll = 0
+    if filtered_assignee_people(ui, store).is_empty() {
+        ui.set_toast(.Warn, "No team members loaded yet (press R to sync)", now_ms)
+        return
+    }
+    ui.assignee_target_id = id; ui.assignee_target_title = move title; ui.assignee_target_kind = kind
+    ui.assignee_picked = [ p.id for p in cur_assignees if p.id > 0 ]
+    ui.overlay = .Assignees
+}
+
+priv fn commit_assignees(mut ui: UiState, mut store: WorkspaceStore, now_ms: i64) -> UiEffect {
+    let id = ui.assignee_target_id; let kind = ui.assignee_target_kind; let ids = ui.assignee_picked.clone()
+    ui.overlay = .None; ui.assignee_input.clear(); ui.assignee_sel = 0; ui.assignee_scroll = 0
+    if id <= 0 { return UiEffect {} }
+    let (title, prev_due, prev_assignees) = item_snapshot(store, id, kind)
+    if title.is_empty() { return UiEffect {} }
+    let people = store.people_by_ids(ids)
+    let pid = ui.active_project_id
+    let summary = if people.is_empty() { "Cleared assignees" } else { "Assigned ${fit_str(std.text.join([ p.name.clone() for p in people ], ", "), 38)}" }
+    ui.set_toast(.Ok, summary, now_ms)
+    if kind == .Card {
+        store.patch_card_local(id, title, .None, .Some(move people))
+        UiEffect { mutation: .Some(.UpdateCard { project_id: pid, card_id: id, title: title.clone(), due_on: .None, assignee_ids: .Some(move ids), prev_title: title, prev_due, prev_assignees, draft: "" }) }
+    } else {
+        store.patch_todo_local(id, title, .None, .Some(move people))
+        UiEffect { mutation: .Some(.UpdateTodo { project_id: pid, todo_id: id, content: title.clone(), due_on: .None, assignee_ids: .Some(move ids), prev_title: title, prev_due, prev_assignees, draft: "" }) }
+    }
+}
+
+priv fn begin_edit_message(mut ui: UiState, store: WorkspaceStore, msg_id: i64, now_ms: i64) {
+    if msg_id <= 0 || block_read_only(mut ui, now_ms) { return }
+    let .Some(m) = store.find_message(msg_id) else { return }
+    ui.compose_target_id = m.id; ui.compose_target_kind = .Message; ui.compose_input.set_text(m.subject)
+    ui.inline_mode = .EditMessage
+}
+
+priv fn begin_edit_comment_or_item(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) {
+    let .Some(it) = selected_item(ui, store, today) else { return }
+    if it.recording_id > 0 && store.details.get_cloned(it.recording_id) is .Some(det) {
+        let cs = det.comments ?? []
+        let found: Option<BcComment> = .None
+        for c in cs { if store.me.id == 0 || c.creator.id == store.me.id { found = .Some(c.clone()) } }
+        if found is .Some(c) {
+            if block_read_only(mut ui, now_ms) { return }
+            ui.compose_parent_id = it.recording_id; ui.compose_target_id = c.id
+            ui.compose_input.set_text(html_to_plain(c.content).trim()); ui.inline_mode = .EditComment
+            return
+        }
+    }
+    if ui.scope == .Assignments {
+        let id = selected_id(ui, store, today)
+        begin_edit_item(mut ui, store, id, if store.is_card_assignment(id) { .Card } else { .Todo }, now_ms)
+        return
+    }
+    if ui.scope == .Project {
+        match active_project_tool(ui, store) {
+            .Todos => { begin_edit_item(mut ui, store, selected_id(ui, store, today), .Todo, now_ms); return }
+            .CardTable => { begin_edit_item(mut ui, store, selected_id(ui, store, today), .Card, now_ms); return }
+            .Messages => { begin_edit_message(mut ui, store, selected_id(ui, store, today), now_ms); return }
+            _ => ()
+        }
+    }
+    ui.set_toast(.Info, "No comment of yours to edit on this item", now_ms)
+}
+
+priv fn queue_trash_recording(mut ui: UiState, mut store: WorkspaceStore, kind: TrashKind, id: i64, now_ms: i64) -> UiEffect needs { HostBridge } {
+    if id <= 0 || block_read_only(mut ui, now_ms) { return UiEffect {} }
+    let backup = TrashBackup { recording_id: id, project_id: ui.active_project_id, kind }
+    match kind {
+        .Todo => {
+            backup.assignment = store.find_assignment(id)
+            backup.todo = store.find_todo(id)
+            backup.title = if backup.todo is .Some(td) { td.content.clone() } else if backup.assignment is .Some(a) { a.title.clone() } else { "" }
+        }
+        .Card => {
+            backup.assignment = store.find_assignment(id)
+            backup.card = store.find_card(id)
+            backup.title = if backup.card is .Some(c) { c.title.clone() } else if backup.assignment is .Some(a) { a.title.clone() } else { "" }
+        }
+        .Message => {
+            backup.message = store.find_message(id)
+            backup.title = if backup.message is .Some(m) { m.subject.clone() } else { "" }
+        }
+        .Schedule => { return UiEffect {} }
+    }
+    if backup.title.is_empty() { return UiEffect {} }
+    store.remove_recording_local(backup.clone())
+    ui.last_trashed = .Some(backup.clone()); ui.last_completed = 0
+    ui.set_toast(.Ok, "Trashed ${fit_str(backup.title, 40)}  ·  u to undo", now_ms)
+    UiEffect { mutation: .Some(.TrashRecording { backup: move backup }) }
+}
+
+priv fn queue_undo(mut ui: UiState, mut store: WorkspaceStore, today: Today, now_ms: i64) -> UiEffect needs { HostBridge } {
+    if ui.last_trashed.is_some() {
+        if block_read_only(mut ui, now_ms) { return UiEffect {} }
+        if std.mem.take(mut ui.last_trashed) is .Some(backup) {
+            store.restore_recording_local(backup)
+            ui.select_id(store, today, backup.recording_id)
+            ui.set_toast(.Ok, "Restored ${fit_str(backup.title, 42)}", now_ms)
+            return UiEffect { mutation: .Some(.RestoreRecording { backup: move backup }) }
+        }
+    }
+    if ui.last_completed > 0 { return queue_set_todo_done(mut ui, mut store, ui.last_completed, false, now_ms) }
+    UiEffect {}
 }
 
 priv fn apply_filter_input(mut ui: UiState, store: WorkspaceStore) {
@@ -190,6 +336,7 @@ priv fn apply_detail_search_input(mut ui: UiState) {
 pub fn handle_paste(mut ui: UiState, store: WorkspaceStore, text: str) {
     if ui.overlay == .Palette { let _ = ui.palette_input.paste(text); ui.palette_sel = 0 }
     else if ui.overlay == .Help { let _ = ui.help_input.paste(text); ui.help_sel = 0 }
+    else if ui.overlay == .Assignees { let _ = ui.assignee_input.paste(text); ui.assignee_sel = 0; ui.assignee_scroll = 0 }
     else if ui.overlay != .None { return }
     else if ui.inline_mode == .Filter { let _ = ui.filter_input.paste(text); apply_filter_input(mut ui, store) }
     else if ui.inline_mode == .ProjectFilter { let _ = ui.proj_filter_input.paste(text); apply_proj_filter_input(mut ui) }
@@ -229,13 +376,23 @@ priv fn handle_overlay_key(mut ui: UiState, mut store: WorkspaceStore, code: u32
             else if (code == 'k' || code == terminal.KEY_UP) && ui.links_sel > 0 { ui.links_sel -= 1 }
             else if code == terminal.KEY_ENTER && !links.is_empty() { ui.overlay = .None; open_external_url(mut ui, links[clamp_sel(ui.links_sel, links.len())].1, now_ms) }
         }
+        .Assignees => {
+            let people = filtered_assignee_people(ui, store)
+            if code == terminal.KEY_ESCAPE { ui.overlay = .None; ui.assignee_input.clear(); ui.assignee_sel = 0; ui.assignee_scroll = 0 }
+            else if (code == terminal.KEY_DOWN || (ctrl && code == 'n')) && ui.assignee_sel + 1 < people.len() { ui.assignee_sel += 1 }
+            else if (code == terminal.KEY_UP || (ctrl && code == 'p')) && ui.assignee_sel > 0 { ui.assignee_sel -= 1 }
+            else if code == ' ' || code == terminal.KEY_TAB {
+                if !people.is_empty() { toggle_picked_assignee(mut ui, people[clamp_sel(ui.assignee_sel, people.len())].id) }
+            } else if code == terminal.KEY_ENTER { return commit_assignees(mut ui, mut store, now_ms) }
+            else if ui.assignee_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { ui.assignee_sel = 0; ui.assignee_scroll = 0 }
+        }
         .Campfire => { ui.overlay = .None }
         .None => ()
     }
     UiEffect {}
 }
 
-priv fn handle_inline_key(mut ui: UiState, store: WorkspaceStore, code: u32, mods: u8, today: Today, now_ms: i64) -> UiEffect {
+priv fn handle_inline_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, mods: u8, today: Today, now_ms: i64) -> UiEffect {
     if ui.inline_mode == .BoostPick {
         if code == terminal.KEY_ESCAPE { ui.inline_mode = .None }
         else if code >= '1' && code <= '8' {
@@ -265,7 +422,7 @@ priv fn handle_inline_key(mut ui: UiState, store: WorkspaceStore, code: u32, mod
     if code == terminal.KEY_ESCAPE { ui.inline_mode = .None }
     else if code == terminal.KEY_ENTER {
         let text = ui.compose_input.text().trim(); let mode = ui.inline_mode; let tid = ui.compose_target_id; ui.inline_mode = .None
-        if !text.is_empty() { return build_compose_mutation(mut ui, store, mode, tid, text, today, now_ms) }
+        if !text.is_empty() || mode == .EditDue { return build_compose_mutation(mut ui, mut store, mode, tid, text, today, now_ms) }
     } else { let _ = ui.compose_input.handle_key(tui.KeyEvent { code, mods }) }
     UiEffect {}
 }
@@ -320,6 +477,8 @@ priv fn handle_side_panel_key(mut ui: UiState, mut store: WorkspaceStore, code: 
         if ui.term_cols < WIDE_COLS || (ui.scope == .Project && active_project_tool(ui, store) == .CardTable) { ui.detail_open = false }
     } else if code == 'c' {
         if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person { start_compose(mut ui, .Comment, it.recording_id, now_ms) }
+    } else if code == 'e' {
+        begin_edit_comment_or_item(mut ui, store, today, now_ms)
     } else if code == 'b' {
         if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_person {
             if !block_read_only(mut ui, now_ms) { ui.compose_target_id = it.recording_id; ui.inline_mode = .BoostPick }
@@ -343,6 +502,14 @@ priv fn handle_project_tool_key(mut ui: UiState, mut store: WorkspaceStore, open
                           else if !store.cur_todolists.is_empty() { store.cur_todolists[0].id }
                           else { (proj.find_tool("todoset") ?? BcDockTool {}).id }
                 if !block_read_only(mut ui, now_ms) { ui.detail_open = false; start_compose(mut ui, .AddTodo, lid, now_ms) }
+            } else if code == 'e' {
+                begin_edit_item(mut ui, store, selected_id(ui, store, today), .Todo, now_ms)
+            } else if code == 'd' {
+                begin_edit_due(mut ui, store, selected_id(ui, store, today), .Todo, now_ms)
+            } else if code == 'A' {
+                begin_assignee_picker(mut ui, store, selected_id(ui, store, today), .Todo, now_ms)
+            } else if code == 'D' {
+                return queue_trash_recording(mut ui, mut store, .Todo, selected_id(ui, store, today), now_ms)
             }
         }
         .CardTable => {
@@ -367,8 +534,16 @@ priv fn handle_project_tool_key(mut ui: UiState, mut store: WorkspaceStore, open
                 return dispatch_ui_msg(mut ui, mut store, .SelectCard { col: target, row: 0 }, now_ms)
             }
             if code == 'a' { if !block_read_only(mut ui, now_ms) { ui.detail_open = false; start_compose(mut ui, .AddCard, store.cur_card_table.columns[ci].id, now_ms) } }
+            else if code == 'e' { begin_edit_item(mut ui, store, selected_id(ui, store, today), .Card, now_ms) }
+            else if code == 'd' { begin_edit_due(mut ui, store, selected_id(ui, store, today), .Card, now_ms) }
+            else if code == 'A' { begin_assignee_picker(mut ui, store, selected_id(ui, store, today), .Card, now_ms) }
+            else if code == 'D' { return queue_trash_recording(mut ui, mut store, .Card, selected_id(ui, store, today), now_ms) }
         }
-        .Messages => if code == 'a' { let id = (proj.find_tool("message_board") ?? BcDockTool {}).id; if id > 0 { start_compose(mut ui, .AddMessage, id, now_ms) } }
+        .Messages => {
+            if code == 'a' { let id = (proj.find_tool("message_board") ?? BcDockTool {}).id; if id > 0 { start_compose(mut ui, .AddMessage, id, now_ms) } }
+            else if code == 'e' { begin_edit_message(mut ui, store, selected_id(ui, store, today), now_ms) }
+            else if code == 'D' { return queue_trash_recording(mut ui, mut store, .Message, selected_id(ui, store, today), now_ms) }
+        }
         .Campfire => if code == 'i' { start_compose(mut ui, .Chat, 0, now_ms) }
         .Checkins => if code == 'r' && selected_item(ui, store, today) is .Some(it) { if !block_read_only(mut ui, now_ms) { start_compose(mut ui, .CheckinReply, it.recording_id, now_ms); ui.detail_open = true } }
         .HillChart => {
@@ -468,9 +643,11 @@ priv fn handle_schedule_key(mut ui: UiState, mut store: WorkspaceStore, code: u3
         }
         if block_read_only(mut ui, now_ms) { return UiEffect {} }
         let pid = if ev.project_id > 0 { ev.project_id } else { ui.active_project_id }
-        store.remove_schedule_local(pid, ev.id)
-        ui.set_toast(.Ok, "Trashed ${fit_str(ev.summary, 40)}", now_ms)
-        return UiEffect { mutation: .Some(.TrashScheduleEntry { project_id: pid, entry: move ev }) }
+        let backup = TrashBackup { recording_id: ev.id, project_id: pid, kind: .Schedule, title: ev.summary.clone(), schedule: .Some(move ev) }
+        store.remove_recording_local(backup)
+        ui.last_trashed = .Some(backup.clone()); ui.last_completed = 0
+        ui.set_toast(.Ok, "Trashed ${fit_str(backup.title, 40)}  ·  u to undo", now_ms)
+        return UiEffect { mutation: .Some(.TrashRecording { backup: move backup }) }
     }
     UiEffect {}
 }
@@ -543,9 +720,14 @@ priv fn handle_main_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, s
     let is_done = code == ' ' || code == 'x'
     if in_schedule_view(ui, store) { return handle_schedule_key(mut ui, mut store, code, 0, today, now_ms) }
     if tool is .Some(open_tool) { return handle_project_tool_key(mut ui, mut store, open_tool, code, is_done, today, now_ms) }
-    if ui.scope == .Assignments && is_done {
+    if ui.scope == .Assignments {
         let id = selected_id(ui, store, today)
-        if id > 0 { return queue_set_todo_done(mut ui, mut store, id, !store.is_completed(id), now_ms) }
+        let kind: TrashKind = if store.is_card_assignment(id) { .Card } else { .Todo }
+        if is_done && id > 0 { return queue_set_todo_done(mut ui, mut store, id, !store.is_completed(id), now_ms) }
+        if code == 'e' { begin_edit_item(mut ui, store, id, kind, now_ms) }
+        else if code == 'd' { begin_edit_due(mut ui, store, id, kind, now_ms) }
+        else if code == 'A' { begin_assignee_picker(mut ui, store, id, kind, now_ms) }
+        else if code == 'D' { return queue_trash_recording(mut ui, mut store, kind, id, now_ms) }
     } else if ui.scope == .Notifications && (code == 'e' || code == 'E') {
         if block_read_only(mut ui, now_ms) { return UiEffect {} }
         let tid = if code == 'E' { 0i64 } else { selected_id(ui, store, today) }
@@ -576,7 +758,7 @@ pub fn handle_key_event(mut ui: UiState, mut store: WorkspaceStore, code: u32, m
         return UiEffect {}
     }
     if ui.overlay != .None { return handle_overlay_key(mut ui, mut store, code, mods, ctrl, today, now_ms) }
-    if ui.inline_mode != .None { return handle_inline_key(mut ui, store, code, mods, today, now_ms) }
+    if ui.inline_mode != .None { return handle_inline_key(mut ui, mut store, code, mods, today, now_ms) }
     if (mods & CHORD_MODS) != 0 {
         if ctrl && (code == 'b' || code == 'B') {
             ui.screen_mode = if ui.screen_mode == .Normal { .Half } else { .Normal }
@@ -598,7 +780,7 @@ pub fn handle_key_event(mut ui: UiState, mut store: WorkspaceStore, code: u32, m
         '3' => { ui.focus = .Main; return UiEffect {} }
         '4' => { ui.focus = .Detail; ui.detail_open = true; return UiEffect {} }
         'R' => return dispatch_ui_msg(mut ui, mut store, .Refresh, now_ms)
-        'u' => return if ui.last_completed > 0 { queue_set_todo_done(mut ui, mut store, ui.last_completed, false, now_ms) } else { UiEffect {} }
+        'u' => return queue_undo(mut ui, mut store, today, now_ms)
         'o' => {
             if selected_item(ui, store, today) is .Some(item) {
                 if !item.app_url.is_empty() { open_external_url(mut ui, item.app_url, now_ms) }
@@ -624,19 +806,72 @@ pub fn handle_key_event(mut ui: UiState, mut store: WorkspaceStore, code: u32, m
     handle_main_key(mut ui, mut store, code, shift, step, page, today, now_ms)
 }
 
-priv fn build_compose_mutation(mut ui: UiState, store: WorkspaceStore, mode: InlineMode, target_id: i64, text: str, today: Today, now_ms: i64) -> UiEffect {
+priv fn build_compose_mutation(mut ui: UiState, mut store: WorkspaceStore, mode: InlineMode, target_id: i64, text: str, today: Today, now_ms: i64) -> UiEffect {
     let pid = ui.active_project_id
     match mode {
         .AddTodo => { ui.set_toast(.Info, "Adding to-do…", now_ms); UiEffect { mutation: .Some(.CreateTodo { project_id: pid, todolist_id: target_id, path: store.todo_create_path(pid, target_id), content: text.clone() }) } }
+        .EditTodo => {
+            let (prev_title, prev_due, prev_assignees) = item_snapshot(store, target_id, .Todo)
+            store.patch_todo_local(target_id, text, .None, .None)
+            ui.set_toast(.Ok, "Updated to-do", now_ms)
+            UiEffect { mutation: .Some(.UpdateTodo { project_id: pid, todo_id: target_id, content: text.clone(), due_on: .None, assignee_ids: .None, prev_title, prev_due, prev_assignees, draft: text.clone() }) }
+        }
         .AddCard => {
             let cid = if target_id > 0 { target_id } else if !store.cur_card_table.columns.is_empty() { store.cur_card_table.columns[0].id } else { 0 }
             if cid <= 0 { UiEffect {} } else { ui.set_toast(.Info, "Adding card…", now_ms); UiEffect { mutation: .Some(.CreateCard { project_id: pid, col_id: cid, title: text.clone() }) } }
+        }
+        .EditCard => {
+            let (prev_title, prev_due, prev_assignees) = item_snapshot(store, target_id, .Card)
+            store.patch_card_local(target_id, text, .None, .None)
+            ui.set_toast(.Ok, "Updated card", now_ms)
+            UiEffect { mutation: .Some(.UpdateCard { project_id: pid, card_id: target_id, title: text.clone(), due_on: .None, assignee_ids: .None, prev_title, prev_due, prev_assignees, draft: text.clone() }) }
+        }
+        .EditDue => {
+            let .Some(iso) = parse_due_shorthand(text, today.date) else {
+                ui.inline_mode = .EditDue; ui.compose_target_id = target_id; ui.compose_input.set_text(text.clone())
+                ui.set_toast(.Warn, "Invalid date — use today, tmrw, +3d, +1w, YYYY-MM-DD, or clear", now_ms)
+                return UiEffect {}
+            }
+            let kind = ui.compose_target_kind
+            let (prev_title, prev_due, prev_assignees) = item_snapshot(store, target_id, kind)
+            if prev_title.is_empty() { return UiEffect {} }
+            let msg = if iso.is_empty() { "Cleared due date" } else { "Due date → ${iso}" }
+            ui.set_toast(.Ok, msg, now_ms)
+            if kind == .Card {
+                store.patch_card_local(target_id, prev_title, .Some(iso.clone()), .None)
+                ui.select_id(store, today, target_id)
+                UiEffect { mutation: .Some(.UpdateCard { project_id: pid, card_id: target_id, title: prev_title.clone(), due_on: .Some(move iso), assignee_ids: .None, prev_title, prev_due, prev_assignees, draft: text.clone() }) }
+            } else {
+                store.patch_todo_local(target_id, prev_title, .Some(iso.clone()), .None)
+                ui.select_id(store, today, target_id)
+                UiEffect { mutation: .Some(.UpdateTodo { project_id: pid, todo_id: target_id, content: prev_title.clone(), due_on: .Some(move iso), assignee_ids: .None, prev_title, prev_due, prev_assignees, draft: text.clone() }) }
+            }
         }
         .AddMessage => {
             let parts = text.split("|")
             let subject = if !parts.is_empty() { parts[0].trim() } else { text.clone() }
             let body = if parts.len() > 1 { plain_to_html(parts[1].trim()) } else { "" }
             ui.set_toast(.Info, "Posting message…", now_ms); UiEffect { mutation: .Some(.CreateMessage { project_id: pid, board_id: target_id, subject, content: body }) }
+        }
+        .EditMessage => {
+            let .Some(prev) = store.find_message(target_id) else { return UiEffect {} }
+            let parts = text.split("|")
+            let subject = if !parts.is_empty() { parts[0].trim() } else { text.clone() }
+            if subject.is_empty() { return UiEffect {} }
+            let body_opt: Option<str> = if parts.len() > 1 { .Some(plain_to_html(parts[1].trim())) } else { .None }
+            store.patch_message_local(target_id, subject, body_opt)
+            ui.set_toast(.Ok, "Updated message", now_ms)
+            UiEffect { mutation: .Some(.UpdateMessage { project_id: pid, msg_id: target_id, subject, content: move body_opt, prev_subject: prev.subject, prev_content: prev.content, draft: text.clone() }) }
+        }
+        .EditComment => {
+            let rid = ui.compose_parent_id
+            let prev_content = if store.details.get_cloned(rid) is .Some(det) {
+                for c in det.comments ?? [] { if c.id == target_id { break c.content.clone() } } else { "" }
+            } else { "" }
+            let html = plain_to_html(text)
+            store.patch_comment_local(rid, target_id, html)
+            ui.set_toast(.Ok, "Updated comment", now_ms)
+            UiEffect { mutation: .Some(.UpdateComment { recording_id: rid, comment_id: target_id, content: move html, prev_content, draft: text.clone() }) }
         }
         .Chat => {
             let .Some(p) = store.find_project(pid) else { return UiEffect {} }
@@ -764,10 +999,58 @@ priv fn apply_mutation_rep(mut ui: UiState, mut store: WorkspaceStore, move rep:
                 ui.set_toast(.Ok, "Updated event", now_ms)
             } else { restore_draft(mut ui, .EditSchedule, prev.id, draft, "Could not update event: ${rep.error}", now_ms) }
         }
-        .TrashedSchedule { project_id, entry } => {
+        .UpdatedTodo { todo_id, changed_due, changed_assignees, prev_title, prev_due, prev_assignees, draft, .. } => {
+            if rep.ok { store.persist_assignments(); store.sync_cur_into_cache() }
+            else {
+                store.patch_todo_local(todo_id, prev_title, .Some(prev_due), .Some(move prev_assignees))
+                if changed_assignees { ui.set_toast(.Danger, "Could not update assignees: ${rep.error}", now_ms) }
+                else {
+                    ui.compose_target_kind = .Todo
+                    restore_draft(mut ui, if changed_due { .EditDue } else { .EditTodo }, todo_id, draft, "Could not update to-do: ${rep.error}", now_ms)
+                }
+            }
+        }
+        .UpdatedCard { card_id, changed_due, changed_assignees, prev_title, prev_due, prev_assignees, draft, .. } => {
+            if rep.ok { store.persist_assignments(); store.sync_cur_into_cache() }
+            else {
+                store.patch_card_local(card_id, prev_title, .Some(prev_due), .Some(move prev_assignees))
+                if changed_assignees { ui.set_toast(.Danger, "Could not update assignees: ${rep.error}", now_ms) }
+                else {
+                    ui.compose_target_kind = .Card
+                    restore_draft(mut ui, if changed_due { .EditDue } else { .EditCard }, card_id, draft, "Could not update card: ${rep.error}", now_ms)
+                }
+            }
+        }
+        .UpdatedMessage { msg_id, prev_subject, prev_content, draft, .. } => {
+            if rep.ok { store.sync_cur_into_cache() }
+            else {
+                store.patch_message_local(msg_id, prev_subject, .Some(prev_content))
+                restore_draft(mut ui, .EditMessage, msg_id, draft, "Could not update message: ${rep.error}", now_ms)
+            }
+        }
+        .UpdatedComment { recording_id, comment_id, prev_content, draft, .. } => {
             if !rep.ok {
-                store.upsert_schedule_local(project_id, move entry)
-                ui.set_toast(.Danger, "Could not trash event: ${rep.error}", now_ms)
+                store.patch_comment_local(recording_id, comment_id, prev_content)
+                ui.compose_parent_id = recording_id
+                restore_draft(mut ui, .EditComment, comment_id, draft, "Could not update comment: ${rep.error}", now_ms)
+            }
+        }
+        .TrashedRecording { backup } => {
+            if rep.ok { store.persist_recording_caches(backup.kind) }
+            else {
+                if ui.last_trashed is .Some(t) && t.recording_id == backup.recording_id { ui.last_trashed = .None }
+                let label = fit_str(backup.title, 36)
+                store.restore_recording_local(backup)
+                ui.set_toast(.Danger, "Could not trash ${label}: ${rep.error}", now_ms)
+            }
+        }
+        .RestoredRecording { backup } => {
+            if rep.ok { store.persist_recording_caches(backup.kind) }
+            else {
+                let label = fit_str(backup.title, 36)
+                store.remove_recording_local(backup)
+                ui.last_trashed = .Some(move backup)
+                ui.set_toast(.Danger, "Could not restore ${label}: ${rep.error}", now_ms)
             }
         }
     }
@@ -809,12 +1092,13 @@ priv fn scroll_to_descendant(laid: tui.engine.Laid, scroll_node: u32, target_nod
 }
 
 priv fn settle_scroll(mut ui: UiState, decl: tui.engine.Decl, laid: tui.engine.Laid) -> bool {
-    let before = [ui.list_scroll, ui.proj_scroll, ui.palette_scroll, ui.help_scroll, ui.links_scroll, ui.detail_scroll, ui.detail_max, ui.chat_scroll, ui.chat_max]
+    let before = [ui.list_scroll, ui.proj_scroll, ui.palette_scroll, ui.help_scroll, ui.links_scroll, ui.assignee_scroll, ui.detail_scroll, ui.detail_max, ui.chat_scroll, ui.chat_max]
     if ui.marks.row is .Some(r) { ui.list_scroll = offset_showing(decl, laid, r, ui.list_scroll) }
     if ui.marks.proj_row is .Some(r) { ui.proj_scroll = offset_showing(decl, laid, r, ui.proj_scroll) }
     if ui.marks.palette_row is .Some(r) { ui.palette_scroll = offset_showing(decl, laid, r, ui.palette_scroll) }
     if ui.marks.help_row is .Some(r) { ui.help_scroll = offset_showing(decl, laid, r, ui.help_scroll) }
     if ui.marks.link_row is .Some(r) { ui.links_scroll = offset_showing(decl, laid, r, ui.links_scroll) }
+    if ui.marks.assignee_row is .Some(r) { ui.assignee_scroll = offset_showing(decl, laid, r, ui.assignee_scroll) }
     if ui.marks.detail is .Some(n) { ui.detail_max = overflow_rows(laid, n); ui.detail_scroll = std.num.min(ui.detail_scroll, ui.detail_max) }
     if ui.marks.chat is .Some(n) { ui.chat_max = overflow_rows(laid, n); ui.chat_scroll = std.num.min(ui.chat_scroll, ui.chat_max) }
     if ui.detail_jump {
@@ -833,7 +1117,7 @@ priv fn settle_scroll(mut ui: UiState, decl: tui.engine.Decl, laid: tui.engine.L
         }
         ui.detail_jump = false
     }
-    before != [ui.list_scroll, ui.proj_scroll, ui.palette_scroll, ui.help_scroll, ui.links_scroll, ui.detail_scroll, ui.detail_max, ui.chat_scroll, ui.chat_max]
+    before != [ui.list_scroll, ui.proj_scroll, ui.palette_scroll, ui.help_scroll, ui.links_scroll, ui.assignee_scroll, ui.detail_scroll, ui.detail_max, ui.chat_scroll, ui.chat_max]
 }
 
 pub fn paint_frame(mut rt: tui.Runtime<UiMsg>, mut ui: UiState, store: WorkspaceStore, now_ms: i64) {
