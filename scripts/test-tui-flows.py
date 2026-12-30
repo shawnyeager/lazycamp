@@ -955,6 +955,14 @@ def run_custom_env_checks(api):
                 "    ;;\n"
                 "  verify_seed)\n"
                 f"    cp \"$1\" {shlex.quote(home + '/reopened_seed.md')}\n"
+                "    touch \"$1\"\n"
+                "    ;;\n"
+                "  exit1_keep)\n"
+                "    printf 'KEEP THIS DRAFT LINE\\n' > \"$1\"\n"
+                "    exit 1\n"
+                "    ;;\n"
+                "  quit_nosave)\n"
+                "    exit 0\n"
                 "    ;;\n"
                 "  newdoc)\n"
                 "    printf 'Title: Ops Guide\\n\\n# Steps\\n\\n- Check with @Bob Builder\\n' > \"$1\"\n"
@@ -978,23 +986,23 @@ def run_custom_env_checks(api):
         finally:
             ro_t.tm("kill-server")
 
-        # 2. Live write session: @mention Tab completion + Ctrl+E $EDITOR + 0600 file + HTTP 500 draft preservation + Docs create
+        # 2. Live write session: @mention Tab completion + UTF-8 @José + Ctrl+E $EDITOR + 0600 file + exit 1 keep + :q no-post + HTTP 500 recovery + Docs
         t = Tui(api, home, extra_env={"VISUAL": ed_script})
         t.see("Task 00")
         t.wait("Syncing", gone=True)
 
-        # 2a. Inline @Name Tab completion -> expands to <bc-attachment sgid="sgid-bob">
+        # 2a. Inline @Name Tab completion + UTF-8 @José safety (no trap!) -> expands <bc-attachment sgid="sgid-bob">
         t.key("c")
         t.type("Ping @Bo")
         t.see("Bob Builder")
         t.key("Tab")
-        t.type("please review")
+        t.type("and @José please review")
         t.key("Enter")
         end = time.time() + 4.0
         while time.time() < end and not any(p == "/recordings/1000/comments.json" for _, p, _ in api.writes):
             time.sleep(0.05)
         c1 = [b for m, p, b in api.writes if m == "POST" and p == "/recordings/1000/comments.json"]
-        assert c1 and '<bc-attachment sgid="sgid-bob"></bc-attachment>' in c1[-1].get("content", ""), f"missing mention attachment: {c1}"
+        assert c1 and '<bc-attachment sgid="sgid-bob"></bc-attachment>' in c1[-1].get("content", "") and "@José" in c1[-1].get("content", ""), f"bad mention/utf8 comment: {c1}"
 
         # 2b. Direct Ctrl+E opens $VISUAL on 0600 temp file, converts Markdown + @mentions, deletes temp file, and repaints cleanly
         api.writes.clear()
@@ -1012,13 +1020,39 @@ def run_custom_env_checks(api):
         h2 = c2[-1].get("content", "")
         assert "<h1>Launch Check</h1>" in h2 and '<bc-attachment sgid="sgid-bob"></bc-attachment>' in h2, f"bad editor HTML: {h2}"
 
-        # 2c. Failed multi-line submission preserves full multi-line draft when reopened via Ctrl+E
+        # 2c. Quitting editor without saving (:q / untouched mtime) from inline compose does NOT surprise-post
+        api.writes.clear()
+        with open(ed_mode, "w") as fh:
+            fh.write("quit_nosave")
+        t.key("c")
+        t.type("half a thought")
+        t.key("C-e")
+        t.see("closed without saving")
+        time.sleep(0.25)
+        assert not api.writes, f":q without saving must not post: {api.writes}"
+        t.key("Escape")
+
+        # 2d. Non-zero editor exit (exit 1) preserves written draft so next Ctrl+E reopens it
+        api.writes.clear()
+        with open(ed_mode, "w") as fh:
+            fh.write("exit1_keep")
+        t.key("C-e")
+        t.see("status 1")
+        with open(ed_mode, "w") as fh:
+            fh.write("verify_seed")
+        t.key("C-e")
+        end = time.time() + 4.0
+        while time.time() < end and not any(p == "/recordings/1000/comments.json" for _, p, _ in api.writes):
+            time.sleep(0.05)
+        assert "KEEP THIS DRAFT LINE" in open(f"{home}/reopened_seed.md").read(), "non-zero exit dropped draft"
+
+        # 2e. Failed multi-line submission preserves full multi-line draft when reopened via Ctrl+E
         api.writes.clear()
         api.wfail = True
         with open(ed_mode, "w") as fh:
             fh.write("faildraft")
         t.key("C-e")
-        t.see("Ctrl+E to reopen draft")
+        t.see("Ctrl+E to reopen")
         api.wfail = False
         api.writes.clear()
         with open(ed_mode, "w") as fh:
@@ -1032,7 +1066,7 @@ def run_custom_env_checks(api):
         c3 = [b for m, p, b in api.writes if m == "POST" and p == "/recordings/1000/comments.json"]
         assert c3 and '<bc-attachment sgid="sgid-ada"></bc-attachment>' in c3[-1].get("content", ""), f"retry failed: {c3}"
 
-        # 2d. Docs creation via 'a' -> Ctrl+E creates active Basecamp document with Markdown + @mention
+        # 2f. Docs creation via 'a' -> Ctrl+E creates active Basecamp document with Markdown + @mention
         api.writes.clear()
         with open(ed_mode, "w") as fh:
             fh.write("newdoc")

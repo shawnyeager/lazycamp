@@ -17,8 +17,8 @@ pub struct PendingJump { pub project_id: i64 = 0, pub tool: ProjectTool = .Todos
 
 pub struct EditorReq {
     pub mode: InlineMode = .None, pub target_id: i64 = 0, pub parent_id: i64 = 0
-    pub vault_id: i64 = 0, pub is_root_vault: bool = true
-    pub seed: str = "", pub is_edit: bool = false
+    pub vault_id: i64 = 0, pub is_root_vault: bool = true, pub project_id: i64 = 0
+    pub seed: str = "", pub baseline: str = "", pub is_edit: bool = false, pub from_inline: bool = false
 }
 
 @derive(Copy, Eq)
@@ -95,7 +95,7 @@ pub struct UiState {
     pub mention_sel: u64 = 0, pub mention_picked: bool = false, pub mention_dismissed: bool = false
     pub saved_editor_draft: str = "", pub saved_editor_mode: InlineMode = .None
     pub saved_editor_target_id: i64 = 0, pub saved_editor_parent_id: i64 = 0
-    pub saved_editor_vault_id: i64 = 0, pub saved_editor_is_root: bool = true
+    pub saved_editor_vault_id: i64 = 0, pub saved_editor_is_root: bool = true, pub saved_editor_project_id: i64 = 0
     pub editor_seq: u64 = 0
     pub overlay: OverlayMode = .None
     pub palette_input: tui.TextInputState = tui.TextInputState.single_line(), pub palette_sel: u64 = 0
@@ -905,15 +905,4 @@ pub fn parse_titled_editor_doc(raw: str) -> (str, str) {
     if body_idx >= lines.len() { return (move title, "") }
     let body_lines = lines.slice(body_idx, lines.len())
     (move title, std.text.join(body_lines, "\n").trim())
-}
-
-/// Flattens a multi-line Markdown draft into a compact single-line preview for the inline bar.
-pub fn flatten_draft_preview(draft: str) -> str {
-    let norm = strip_editor_comments(draft)
-    let parts: Vec<str> = []
-    for line in norm.split("\n") {
-        let t = line.trim()
-        if !t.is_empty() { parts.push(move t) }
-    }
-    std.text.join(parts, " · ")
 }

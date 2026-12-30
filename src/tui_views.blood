@@ -662,7 +662,7 @@ priv fn draw_project_messages(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wo
         draw_compose_input(mut v, "add_msg", "New message", mut ui, store, "Subject (or Subject | Body · Ctrl+E for $$EDITOR)")
         v.spacer(.fixed(1), .fixed(1))
     } else if ui.focus != .Detail && ui.inline_mode == .EditMessage {
-        draw_compose_input(mut v, "edit_msg", "Edit message", mut ui, store, "Subject (or Subject | Body · Ctrl+E for $$EDITOR)")
+        draw_compose_input(mut v, "edit_msg", "Edit message", mut ui, store, "Updated subject (Ctrl+E to edit body)")
         v.spacer(.fixed(1), .fixed(1))
     }
     let msgs = visible_messages(ui, store)
@@ -878,7 +878,7 @@ priv fn draw_project_docs(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
         draw_compose_input(mut v, "add_doc", "New doc", mut ui, store, "Title (or Title | Body · Ctrl+E for $$EDITOR)")
         v.spacer(.fixed(1), .fixed(1))
     } else if ui.focus != .Detail && ui.inline_mode == .EditDocument {
-        draw_compose_input(mut v, "edit_doc", "Edit doc", mut ui, store, "Title (or Title | Body · Ctrl+E for $$EDITOR)")
+        draw_compose_input(mut v, "edit_doc", "Edit doc", mut ui, store, "Updated title (Ctrl+E to edit body)")
         v.spacer(.fixed(1), .fixed(1))
     }
     let entries = visible_doc_entries(ui, store)
@@ -1143,7 +1143,7 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
         } else if ui.inline_mode == .EditComment {
             v.spacer(.fixed(1), .fixed(1)); draw_compose_input(mut v, "edit_comment_box", "Edit comment", mut ui, store, "Updated comment (@mention · Ctrl+E)")
         } else if ui.focus == .Detail && (ui.inline_mode == .EditMessage || ui.inline_mode == .EditDocument) {
-            v.spacer(.fixed(1), .fixed(1)); draw_compose_input(mut v, "detail_edit_box", "Edit", mut ui, store, "Title | Body · Ctrl+E for $$EDITOR")
+            v.spacer(.fixed(1), .fixed(1)); draw_compose_input(mut v, "detail_edit_box", "Edit", mut ui, store, "Updated title (Ctrl+E to edit body)")
         } else if ui.focus == .Detail && (ui.inline_mode == .EditTodo || ui.inline_mode == .EditCard || ui.inline_mode == .EditSchedule) {
             v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "detail_edit_box", "Edit", mut ui.compose_input, "Updated title")
         } else if ui.focus == .Detail && ui.inline_mode == .EditDue {
@@ -1213,7 +1213,8 @@ priv fn status_right_text(ui: UiState, store: WorkspaceStore, now_ms: i64) -> (s
     let age = format_sync_age(synced_ms, now_ms)
     let zoom = match ui.screen_mode { .Normal => "", .Half => "Half · ", .Full => "Full · " }
     let ro = if ui.read_only { "RO · " } else { "" }
-    ("${zoom}${ro}lazycamp · ${if !age.is_empty() { age } else { ui.palette.name }}", th.faint.foreground)
+    let dr = if !ui.saved_editor_draft.is_empty() { "Draft · " } else { "" }
+    ("${zoom}${ro}${dr}lazycamp · ${if !age.is_empty() { age } else { ui.palette.name }}", th.faint.foreground)
 }
 
 priv fn draw_bottom_bar(mut v: tui.View<UiMsg>, ui: UiState, store: WorkspaceStore, now_ms: i64) {

@@ -279,3 +279,28 @@ test "html_to_markdown preserves mentions, headings, lists, quotes, and code" {
     // Bare optimistic <bc-attachment sgid="..."> renders as @mention instead of [Attachment: file]
     assert html_to_plain("<div>Hi <bc-attachment sgid=\"sgid-bob\"></bc-attachment></div>") == "Hi @mention"
 }
+
+test "markdown_to_html handles UTF-8 @José, @Bob Jones surname guard, inline triple-backticks, and attachment round-trip" {
+    let people: Vec<BcPerson> = [
+        BcPerson { id: 1, name: "Bob Builder", attachable_sgid: "sgid-bob" },
+        BcPerson { id: 2, name: "José García", attachable_sgid: "sgid-jose" },
+    ]
+    // 1. Multi-byte UTF-8 @José never traps on continuation bytes and matches unique first name José
+    let h_utf8 = markdown_to_html("thanks @José hi and @NoMatché", people)
+    assert h_utf8.contains("<bc-attachment sgid=\"sgid-jose\"></bc-attachment>") && h_utf8.contains("@NoMatché")
+    // 2. @Bob Jones does NOT mis-mention Bob Builder, while @Bob, hi and @Bob I need help still match
+    let h_surname = markdown_to_html("@Bob Jones hi; @Bob, check this; @Bob I need help", people)
+    assert h_surname.contains("@Bob Jones hi")
+    assert h_surname.contains("<bc-attachment sgid=\"sgid-bob\"></bc-attachment>, check this")
+    assert h_surname.contains("<bc-attachment sgid=\"sgid-bob\"></bc-attachment> I need help")
+    // 3. One-line triple-backtick span is inline code, NOT a swallowed fenced block
+    let h_fence = markdown_to_html("```x``` hi\n\n```\nblock @Bob\n```", people)
+    assert h_fence.contains("<code>x</code> hi") && h_fence.contains("<pre>block @Bob</pre>")
+    // 4. File attachment <bc-attachment sgid="..."> survives html_to_markdown -> markdown_to_html intact!
+    let doc_html = "<div>See</div><bc-attachment sgid=\"sgid-file-plan\" content-type=\"application/pdf\" filename=\"plan.pdf\"></bc-attachment><div>please</div>"
+    let doc_md = html_to_markdown(doc_html)
+    assert doc_md.contains("![plan.pdf](bc-attachment:sgid-file-plan)")
+    let roundtrip = markdown_to_html(doc_md, people)
+    assert roundtrip.contains("<bc-attachment sgid=\"sgid-file-plan\"></bc-attachment>")
+    assert markdown_to_html("First para\n\nSecond para", people) == "<div>First para</div><div><br></div><div>Second para</div>"
+}

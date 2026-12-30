@@ -430,6 +430,18 @@ int32_t bc_os_run_editor(const uint8_t *path, size_t len) {
     while (ed && (*ed == ' ' || *ed == '\t')) ed++;
     if (!ed || !ed[0]) ed = bc_on_windows() ? "notepad.exe" : "vi";
 
+    struct stat st_before = {0};
+    bool have_before = false;
+    struct timespec now_ts = {0};
+    if (clock_gettime(CLOCK_REALTIME, &now_ts) == 0 && now_ts.tv_sec > 2) {
+        struct timespec back[2] = {
+            {.tv_sec = now_ts.tv_sec - 2, .tv_nsec = 0},
+            {.tv_sec = now_ts.tv_sec - 2, .tv_nsec = 0},
+        };
+        (void)utimensat(AT_FDCWD, p, back, 0);
+    }
+    if (stat(p, &st_before) == 0) have_before = true;
+
     struct sigaction ign = {0}, old_int = {0}, old_quit = {0};
     ign.sa_handler = SIG_IGN; sigemptyset(&ign.sa_mask);
     sigaction(SIGINT, &ign, &old_int);
@@ -471,8 +483,26 @@ int32_t bc_os_run_editor(const uint8_t *path, size_t len) {
     if (rc == 0 && pid > 0) {
         int st = 0;
         while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-        if (WIFEXITED(st)) ret = WEXITSTATUS(st);
-        else ret = -1;
+        if (WIFEXITED(st)) {
+            int code = WEXITSTATUS(st);
+            if (code == 0 && have_before) {
+                struct stat st_after = {0};
+#if defined(__APPLE__) && !defined(__COSMOPOLITAN__)
+                bool same_mtime = stat(p, &st_after) == 0 &&
+                    st_after.st_mtimespec.tv_sec == st_before.st_mtimespec.tv_sec &&
+                    st_after.st_mtimespec.tv_nsec == st_before.st_mtimespec.tv_nsec;
+#else
+                bool same_mtime = stat(p, &st_after) == 0 &&
+                    st_after.st_mtim.tv_sec == st_before.st_mtim.tv_sec &&
+                    st_after.st_mtim.tv_nsec == st_before.st_mtim.tv_nsec;
+#endif
+                ret = same_mtime ? 256 : 0;
+            } else {
+                ret = code;
+            }
+        } else {
+            ret = -1;
+        }
     }
 
     sigaction(SIGINT, &old_int, NULL);

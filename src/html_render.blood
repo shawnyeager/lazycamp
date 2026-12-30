@@ -5,7 +5,7 @@ namespace lazycamp
 pub enum RichStyle { Normal, Bold, Italic, Code, Heading, Link, Mention, Quote, Attachment, Highlight, Muted }
 
 @derive(Eq)
-pub struct RichSpan { pub text: str = "", pub style: RichStyle = .Normal, pub href: str = "" }
+pub struct RichSpan { pub text: str = "", pub style: RichStyle = .Normal, pub href: str = "", pub sgid: str = "" }
 
 @derive(Eq)
 pub struct RichLine {
@@ -85,28 +85,29 @@ pub fn markdown_to_html_info(text: str, people: Vec<BcPerson>) -> (str, bool) {
     let rich = lines.len() > 1
     let i = 0u64
     let n = lines.len()
+    let prev_was_div = false
     while i < n {
         let raw = lines[i]
         let tr = raw.trim()
         if tr.is_empty() { i += 1; continue }
-        if tr.starts_with("```") {
-            rich = true; i += 1
+        if is_fenced_open(tr) {
+            rich = true; prev_was_div = false; i += 1
             let code_lines: Vec<str> = []
-            while i < n && !lines[i].trim().starts_with("```") { code_lines.push(lines[i].clone()); i += 1 }
+            while i < n && !is_fenced_close(lines[i].trim()) { code_lines.push(lines[i].clone()); i += 1 }
             if i < n { i += 1 }
             out.push("<pre>${html_escape(std.text.join(code_lines, "\n"))}</pre>")
             continue
         }
         if is_md_hr(tr) {
-            rich = true; out.push("<hr>"); i += 1; continue
+            rich = true; prev_was_div = false; out.push("<hr>"); i += 1; continue
         }
         if parse_md_heading(tr) is .Some(body) {
-            rich = true
+            rich = true; prev_was_div = false
             out.push("<h1>"); push_inline_html(mut out, body, people, mut rich); out.push("</h1>")
             i += 1; continue
         }
         if parse_md_quote(tr) is .Some(_) {
-            rich = true; out.push("<blockquote>")
+            rich = true; prev_was_div = false; out.push("<blockquote>")
             let first = true
             while i < n {
                 let .Some(qb) = parse_md_quote(lines[i].trim()) else { break }
@@ -118,7 +119,7 @@ pub fn markdown_to_html_info(text: str, people: Vec<BcPerson>) -> (str, bool) {
             out.push("</blockquote>"); continue
         }
         if parse_md_ul(raw) is .Some(_) {
-            rich = true; out.push("<ul>")
+            rich = true; prev_was_div = false; out.push("<ul>")
             while i < n {
                 let .Some(item) = parse_md_ul(lines[i]) else { break }
                 out.push("<li>"); push_inline_html(mut out, item, people, mut rich); out.push("</li>")
@@ -127,7 +128,7 @@ pub fn markdown_to_html_info(text: str, people: Vec<BcPerson>) -> (str, bool) {
             out.push("</ul>"); continue
         }
         if parse_md_ol(raw) is .Some(_) {
-            rich = true; out.push("<ol>")
+            rich = true; prev_was_div = false; out.push("<ol>")
             while i < n {
                 let .Some(item) = parse_md_ol(lines[i]) else { break }
                 out.push("<li>"); push_inline_html(mut out, item, people, mut rich); out.push("</li>")
@@ -135,11 +136,12 @@ pub fn markdown_to_html_info(text: str, people: Vec<BcPerson>) -> (str, bool) {
             }
             out.push("</ol>"); continue
         }
+        if prev_was_div { out.push("<div><br></div>") }
         out.push("<div>")
         let first = true
         while i < n {
             let l = lines[i]; let lt = l.trim()
-            if lt.is_empty() || lt.starts_with("```") || is_md_hr(lt) || parse_md_heading(lt).is_some()
+            if lt.is_empty() || is_fenced_open(lt) || is_md_hr(lt) || parse_md_heading(lt).is_some()
                 || parse_md_quote(lt).is_some() || parse_md_ul(l).is_some() || parse_md_ol(l).is_some() { break }
             if !first { out.push("<br>") }
             first = false
@@ -147,6 +149,7 @@ pub fn markdown_to_html_info(text: str, people: Vec<BcPerson>) -> (str, bool) {
             i += 1
         }
         out.push("</div>")
+        prev_was_div = true
     }
     if out.is_empty() { return ("<div></div>", false) }
     (out, rich)
@@ -183,6 +186,14 @@ pub fn html_to_markdown(html: str) -> str {
                     if !sp.href.is_empty() && sp.href != sp.text { row.push("[${sp.text}](${sp.href})") }
                     else { row.push(sp.text) }
                 }
+                .Attachment => {
+                    if !sp.sgid.is_empty() {
+                        let lbl = if sp.text.starts_with("[Attachment: ") && sp.text.ends_with("]") && sp.text.len() > 14 {
+                            "${sp.text[13..(sp.text.len() - 1)]}"
+                        } else { sp.text.clone() }
+                        row.push("![${lbl}](bc-attachment:${sp.sgid})")
+                    } else { row.push(sp.text) }
+                }
                 _ => row.push(sp.text)
             }
         }
@@ -190,6 +201,22 @@ pub fn html_to_markdown(html: str) -> str {
     }
     if in_code { out.push("```") }
     std.text.join(out, "\n")
+}
+
+priv fn is_fenced_open(tr: str) -> bool {
+    if !tr.starts_with("```") { return false }
+    let i = 0u64
+    while i < tr.len() && tr.byte(i) == '`' { i += 1 }
+    if i < 3 { return false }
+    // CommonMark: backtick info strings cannot contain backticks (so ```x``` hi is inline code, not a fence!)
+    for k in i..tr.len() { if tr.byte(k) == '`' { return false } }
+    true
+}
+
+priv fn is_fenced_close(tr: str) -> bool {
+    if !tr.starts_with("```") { return false }
+    for k in 0..tr.len() { if tr.byte(k) != '`' { return false } }
+    tr.len() >= 3
 }
 
 priv fn is_md_hr(tr: str) -> bool {
@@ -257,6 +284,17 @@ priv fn parse_md_link(s: str, at: u64) -> Option<(str, str, u64)> {
     .Some((move label, move url, close_p + 1))
 }
 
+priv fn parse_md_attachment(s: str, at: u64) -> Option<(str, u64)> {
+    let n = s.len()
+    if at + 2 >= n || s.byte(at) != '!' || s.byte(at + 1) != '[' { return .None }
+    let .Ok(close_br) = (try s.find_from("](bc-attachment:", at + 2)) else { return .None }
+    let sgid_start = close_br + 16
+    let .Ok(close_p) = (try s.find_from(")", sgid_start)) else { return .None }
+    let sgid = "${s[sgid_start..close_p]}".trim()
+    if sgid.is_empty() || sgid.contains(" ") || sgid.contains("\n") { return .None }
+    .Some((move sgid, close_p + 1))
+}
+
 priv fn is_mention_before_ok(s: str, at: u64) -> bool {
     if at == 0 { return true }
     let b = s.byte(at - 1)
@@ -267,9 +305,18 @@ priv fn is_mention_after_ok(s: str, end: u64) -> bool {
     if end >= s.len() { return true }
     let b = s.byte(end)
     if b < 128 { return !std.text.is_ascii_alnum(b) && b != '_' }
+    if !s.is_char_boundary(end) { return false }
     let dec = std.text.decode_char(s, end)
     let cp: u32 = dec.c
     cp == 0xA0 || cp == 0x2013 || cp == 0x2014 || (cp >= 0x2018 && cp <= 0x201F)
+}
+
+priv fn has_capitalized_surname_after(s: str, end: u64) -> bool {
+    if end + 2 >= s.len() || s.byte(end) != ' ' { return false }
+    let c1 = s.byte(end + 1)
+    if c1 < 'A' || c1 > 'Z' { return false }
+    let c2 = s.byte(end + 2)
+    std.text.is_ascii_alpha(c2) || c2 >= 128
 }
 
 priv fn matches_name_ci_at(s: str, at: u64, name: str) -> bool {
@@ -306,16 +353,21 @@ priv fn match_mention_at(s: str, at: u64, people: Vec<BcPerson>) -> Option<(u64,
     }
     if best_len > 0 { return .Some((start + best_len, move best_sgid)) }
 
-    // Unique first-name fallback (e.g. `@Bob` -> Bob Builder when no other Bob has an attachable_sgid)
+    // Unique first-name fallback (step by full UTF-8 codepoints, never mid-char; refuse when followed by capitalized surname like `@Bob Jones`)
     let wend = start
     while wend < s.len() {
         let b = s.byte(wend)
-        if b < 128 && !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { break }
-        if b >= 128 && is_mention_after_ok(s, wend) { break }
-        wend += 1
+        if b < 128 {
+            if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { break }
+            wend += 1
+        } else {
+            if !s.is_char_boundary(wend) || is_mention_after_ok(s, wend) { break }
+            let dec = std.text.decode_char(s, wend)
+            wend += std.num.max(dec.len, 1u64)
+        }
     }
     let tok = "${s[start..wend]}"
-    if tok.len() < 2 { return .None }
+    if tok.len() < 2 || has_capitalized_surname_after(s, wend) { return .None }
     let hits = 0u64; let hit_sgid = ""
     for p in people {
         if p.attachable_sgid.is_empty() { continue }
@@ -345,6 +397,13 @@ priv fn push_inline_html(mut out: str, s: str, people: Vec<BcPerson>, mut had_ri
                 }
             }
             i = from; continue
+        } else if b == '!' {
+            if parse_md_attachment(s, i) is .Some((sgid, next_i)) {
+                had_rich = true
+                out.push(html_escape("${s[plain_from..i]}"))
+                out.push("<bc-attachment sgid=\"${html_escape(sgid)}\"></bc-attachment>")
+                i = next_i; plain_from = i; continue
+            }
         } else if b == '[' {
             if parse_md_link(s, i) is .Some((label, url, next_i)) {
                 had_rich = true
@@ -591,7 +650,7 @@ priv fn RichBuilder.open(mut b: RichBuilder, name: str, tag: str) {
             b.end_line()
             let url = link_target(tag_attr(tag, "data-embed-url"))
             if !url.is_empty() && !b.lines.any({ line => line.spans.any({ s => s.href == url }) }) {
-                push_span(mut b.cur, url, .Link, url); b.end_line()
+                push_span(mut b.cur, url, .Link, url, ""); b.end_line()
             }
         },
         "img" => {
@@ -647,13 +706,13 @@ priv fn RichBuilder.text(mut b: RichBuilder, raw: str) {
 
 priv fn RichBuilder.put(mut b: RichBuilder, text: str, style: RichStyle) {
     if text != " " { b.link_has_text = true }
-    push_span(mut b.cur, text, style, b.link_href)
+    push_span(mut b.cur, text, style, b.link_href, "")
 }
 
-priv fn push_span(mut spans: Vec<RichSpan>, text: str, style: RichStyle, href: str) {
+priv fn push_span(mut spans: Vec<RichSpan>, text: str, style: RichStyle, href: str, sgid: str) {
     let n = spans.len()
-    if n > 0 && spans[n - 1].style == style && spans[n - 1].href == href { spans[n - 1].text.push(text) }
-    else { spans.push(RichSpan { text: text.clone(), style, href: href.clone() }) }
+    if n > 0 && spans[n - 1].style == style && spans[n - 1].href == href && spans[n - 1].sgid == sgid { spans[n - 1].text.push(text) }
+    else { spans.push(RichSpan { text: text.clone(), style, href: href.clone(), sgid: sgid.clone() }) }
 }
 
 priv fn link_target(href: str) -> str {
@@ -703,8 +762,9 @@ priv fn RichBuilder.attachment(mut b: RichBuilder, tag: str, inner: str) {
     if lbl.is_empty() { lbl = html_to_plain(inner) }
     if lbl.is_empty() { lbl = clean_label(tag_attr(tag, "href")) }
     if lbl.is_empty() { lbl = "file" }
+    let sgid = tag_attr(tag, "sgid")
     b.end_line()
-    b.put("[Attachment: $lbl]", .Attachment)
+    b.cur.push(RichSpan { text: "[Attachment: $lbl]", style: .Attachment, sgid })
     if !caption.is_empty() && caption != lbl { b.put(" $caption", .Muted) }
     b.end_line()
 }
@@ -771,7 +831,7 @@ priv fn only_spaces(spans: Vec<RichSpan>) -> bool {
 priv struct LineWrapper {
     priv limit: u64, priv indent: u64, priv hang: u64, priv is_quote: bool, priv is_code: bool
     priv lines: Vec<RichLine> = [], priv row: Vec<RichSpan> = [], priv used: u64 = 0, priv has_text: bool = false
-    priv word: Vec<RichSpan> = [], priv word_width: u64 = 0, priv space: Option<(RichStyle, str)> = .None
+    priv word: Vec<RichSpan> = [], priv word_width: u64 = 0, priv space: Option<(RichStyle, str, str)> = .None
 }
 
 priv fn LineWrapper.room(w: LineWrapper) -> u64 { let t = w.indent + w.used; if w.limit > t { w.limit - t } else { 0 } }
@@ -782,8 +842,8 @@ priv fn LineWrapper.wrap(mut w: LineWrapper, spans: Vec<RichSpan>) {
         while i < s.text.len() {
             let end = std.text.next_grapheme(s.text, i); let cl = "${s.text[i..end]}"; i = end
             if w.is_code { w.put_cluster(cl, s) }
-            else if cl == " " { w.end_word(); if w.has_text { w.space = .Some((s.style, s.href.clone())) } }
-            else { let sh = if cl == "\u{A0}" { " " } else { cl }; w.word_width += text_width(sh); push_span(mut w.word, sh, s.style, s.href) }
+            else if cl == " " { w.end_word(); if w.has_text { w.space = .Some((s.style, s.href.clone(), s.sgid.clone())) } }
+            else { let sh = if cl == "\u{A0}" { " " } else { cl }; w.word_width += text_width(sh); push_span(mut w.word, sh, s.style, s.href, s.sgid) }
         }
     }
     w.end_word(); w.end_row()
@@ -794,10 +854,10 @@ priv fn LineWrapper.end_word(mut w: LineWrapper) {
     let word = std.mem.take(mut w.word); let width = std.mem.take(mut w.word_width); let gap = std.mem.take(mut w.space)
     let lead = if gap.is_some() { 1u64 } else { 0u64 }
     if w.has_text && w.room() < width + lead { w.end_row() }
-    else if gap is .Some((st, href)) { push_span(mut w.row, " ", st, href); w.used += 1 }
+    else if gap is .Some((st, href, sgid)) { push_span(mut w.row, " ", st, href, sgid); w.used += 1 }
     w.has_text = true
     if width <= w.room() {
-        for s in word { push_span(mut w.row, s.text, s.style, s.href) }
+        for s in word { push_span(mut w.row, s.text, s.style, s.href, s.sgid) }
         w.used += width; return
     }
     for s in word {
@@ -809,7 +869,7 @@ priv fn LineWrapper.end_word(mut w: LineWrapper) {
 priv fn LineWrapper.put_cluster(mut w: LineWrapper, cl: str, from: RichSpan) {
     let width = text_width(cl)
     if w.used > 0 && w.room() < width { w.end_row() }
-    push_span(mut w.row, cl, from.style, from.href)
+    push_span(mut w.row, cl, from.style, from.href, from.sgid)
     w.used += width; w.has_text = true
 }
 

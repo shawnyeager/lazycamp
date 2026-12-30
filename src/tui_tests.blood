@@ -961,7 +961,7 @@ test "pkg/tui Ctrl+E external EDITOR authoring, @mentions completion, docs, draf
         assert eff_c.mutation is .Some(.AddComment { recording_id: 501, content: html, draft: "Hi @Bob Builder" })
             && html.contains("<bc-attachment sgid=\"sgid-bob\"></bc-attachment>")
 
-        // 2. Direct Ctrl+E on Message seeds Subject + Markdown body; unchanged edit cancels cleanly; changed edit submits HTML + mentions
+        // 2. Direct Ctrl+E on Message seeds Subject + Markdown body; non-zero exit keeps written draft; unchanged edit cancels cleanly
         ui.scope = .Project; ui.active_project_id = 49254752
         let proj = store.projects[0]
         let tools = enabled_project_tools(proj, !store.cur_hill_chart.dots.is_empty())
@@ -970,44 +970,86 @@ test "pkg/tui Ctrl+E external EDITOR authoring, @mentions completion, docs, draf
         let eff_ed_msg = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
         let .Some(mreq) = eff_ed_msg.editor else { assert false; return }
         assert mreq.mode == .EditMessage && mreq.target_id == 601 && mreq.is_edit && mreq.seed.contains("Subject: Kickoff") && mreq.seed.contains("**team**")
-        // Non-zero exit keeps draft & returns no mutation
-        let eff_nz = apply_editor_result(mut ui, mut store, mreq.clone(), 1, .Some("Subject: Ignored"), today, NOW_MS)
-        assert eff_nz.mutation.is_none() && ui.toast_msg.contains("status 1")
-        // Unchanged save cancels cleanly
-        let eff_same = apply_editor_result(mut ui, mut store, mreq.clone(), 0, .Some(mreq.seed.clone()), today, NOW_MS)
+        // Non-zero exit preserves modified draft so Ctrl+E reopens it
+        let eff_nz = apply_editor_result(mut ui, mut store, mreq.clone(), 1, true, .Some("Subject: Kickoff\n\nKEEP THIS DRAFT LINE"), today, NOW_MS)
+        assert eff_nz.mutation.is_none() && ui.toast_msg.contains("status 1") && ui.saved_editor_draft.contains("KEEP THIS DRAFT LINE")
+        let eff_nz_reopen = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
+        assert eff_nz_reopen.editor is .Some(EditorReq { seed: nzs, .. }) && nzs.contains("KEEP THIS DRAFT LINE")
+        clear_saved_editor_draft(mut ui)
+        // Unchanged save matches server baseline -> cancels cleanly
+        let eff_same = apply_editor_result(mut ui, mut store, mreq.clone(), 0, true, .Some(mreq.seed.clone()), today, NOW_MS)
         assert eff_same.mutation.is_none() && ui.toast_msg.contains("No changes")
         // Modified Markdown + @mention updates message locally and produces UpdateMessage with HTML + raw multi-line draft
-        let eff_upd = apply_editor_result(mut ui, mut store, mreq, 0, .Some("Subject: Kickoff v2\n\n# Agenda\n\n- Review with @Ada Lovelace\n"), today, NOW_MS)
+        let eff_upd = apply_editor_result(mut ui, mut store, mreq, 0, true, .Some("Subject: Kickoff v2\n\n# Agenda\n\n- Review with @Ada Lovelace\n"), today, NOW_MS)
         assert eff_upd.mutation is .Some(.UpdateMessage { msg_id: 601, subject: "Kickoff v2", content: .Some(mhtml), draft: mdraft, .. })
             && mhtml.contains("<h1>Agenda</h1>") && mhtml.contains("<bc-attachment sgid=\"sgid-ada\"></bc-attachment>")
             && mdraft.contains("\n")
 
-        // 3. Failed multi-line submission preserves full multi-line draft for BOTH Ctrl+E reopen and Enter retry
+        // 3. Failed multi-line submission saves draft WITHOUT flattening into single-line compose_input; Ctrl+E reopens exact draft
         let failed_draft = "# Notes\n\nPing @Bob Builder"
         apply_mutation_rep(mut ui, mut store, MutationRep {
             ok: false, error: "HTTP 500",
             outcome: .AddedComment { recording_id: 501, draft: failed_draft.clone(), comment: .None },
         }, NOW_MS)
-        assert ui.inline_mode == .Comment && ui.compose_target_id == 501 && ui.saved_editor_draft == failed_draft && ui.detail_open
+        assert ui.inline_mode == .None && ui.saved_editor_draft == failed_draft
+        ui.scope = .Assignments; ui.set_sel(.Assignments, 0)
         let eff_reopen = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
-        assert eff_reopen.editor is .Some(EditorReq { mode: .Comment, target_id: 501, seed: s, is_edit: false, .. }) && s.contains("# Notes\n\nPing @Bob Builder")
-        // Pressing Enter while saved_editor_draft is active retries the FULL multi-line draft (does NOT flatten newlines!)
-        let eff_retry = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        let .Some(rreq) = eff_reopen.editor else { assert false; return }
+        assert rreq.mode == .Comment && rreq.target_id == 501 && rreq.seed.contains("# Notes\n\nPing @Bob Builder")
+        // Saving reopened draft retries full multi-line Markdown without losing newlines
+        let eff_retry = apply_editor_result(mut ui, mut store, rreq, 0, true, .Some(failed_draft.clone()), today, NOW_MS)
         assert eff_retry.mutation is .Some(.AddComment { recording_id: 501, content: rhtml, draft: rdraft })
             && rhtml.contains("<h1>Notes</h1>") && rhtml.contains("sgid-bob") && rdraft == failed_draft
 
-        // 4. Docs authoring: 'a' -> Ctrl+E creates active document in root vault; 'Ctrl+E' on Doc edits it
+        // 3b. Quitting $EDITOR without saving (:q, file_saved=false) from inline compose does NOT surprise-post!
+        let _ = handle_key_event(mut ui, mut store, 'c', 0, NOW_MS)
+        ui.compose_input.set_text("half a thought")
+        let eff_half_ed = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
+        let .Some(hreq) = eff_half_ed.editor else { assert false; return }
+        let eff_q = apply_editor_result(mut ui, mut store, hreq, 0, false, .Some(hreq.seed.clone()), today, NOW_MS)
+        assert eff_q.mutation.is_none() && ui.inline_mode == .Comment && ui.compose_input.text() == "half a thought"
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+
+        // 4. Docs authoring: blank title keeps body; '|' in title never overwrites body; inline rename + Ctrl+E saves; attachments survive round-trip
+        ui.scope = .Project; ui.active_project_id = 49254752
         if (tools.find_index { t => t == .Docs }) is .Some(di) { ui.active_tool_idx = di }
         let _ = handle_key_event(mut ui, mut store, 'a', 0, NOW_MS)
         assert ui.inline_mode == .AddDocument
         let eff_doc_ed = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
         let .Some(dreq) = eff_doc_ed.editor else { assert false; return }
-        let eff_doc_mut = apply_editor_result(mut ui, mut store, dreq, 0, .Some("Title: Runbook\n\n- Ask @Bob Builder"), today, NOW_MS)
+        // Blank title preserves body for reopen
+        let eff_notitle = apply_editor_result(mut ui, mut store, dreq.clone(), 0, true, .Some("Title:\n\nBody must survive"), today, NOW_MS)
+        assert eff_notitle.mutation.is_none() && ui.saved_editor_draft.contains("Body must survive")
+        let eff_doc_mut = apply_editor_result(mut ui, mut store, dreq, 0, true, .Some("Title: Runbook\n\n- Ask @Bob Builder"), today, NOW_MS)
         assert eff_doc_mut.mutation is .Some(.CreateDocument { title: "Runbook", content: dhtml, .. })
             && dhtml.contains("<bc-attachment sgid=\"sgid-bob\"></bc-attachment>")
 
-        // 5. Campfire chat sends is_html=true when mentions/Markdown used, and is_html=false for plain chat
+        // Document with '|' in title and file attachment: inline e+Enter is a no-op; e + rename + Ctrl+E preserves rename AND attachment sgid!
+        store.cur_documents = [BcDocument { id: 701, title: "Ops | Oncall", content: "<div>See</div><bc-attachment sgid=\"sgid-pdf\" content-type=\"application/pdf\" filename=\"plan.pdf\"></bc-attachment>" }]
+        ui.set_sel(.Docs, 0)
+        let _ = handle_key_event(mut ui, mut store, 'e', 0, NOW_MS)
+        assert ui.inline_mode == .EditDocument && ui.compose_input.text() == "Ops | Oncall"
+        let eff_pipe_noop = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_pipe_noop.mutation.is_none()
+        let _ = handle_key_event(mut ui, mut store, 'e', 0, NOW_MS)
+        ui.compose_input.set_text("Ops | Oncall v2")
+        let eff_ren_ed = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
+        let .Some(ren_req) = eff_ren_ed.editor else { assert false; return }
+        assert ren_req.seed.contains("Ops | Oncall v2") && ren_req.seed.contains("![plan.pdf](bc-attachment:sgid-pdf)")
+        let eff_ren_save = apply_editor_result(mut ui, mut store, ren_req.clone(), 0, true, .Some(ren_req.seed.clone()), today, NOW_MS)
+        assert eff_ren_save.mutation is .Some(.UpdateDocument { doc_id: 701, title: "Ops | Oncall v2", content: .Some(att_html), .. })
+            && att_html.contains("<bc-attachment sgid=\"sgid-pdf\"></bc-attachment>")
+
+        // 5. Campfire chat sends is_html=true when mentions/Markdown used, is_html=false for plain chat, and failed draft does NOT auto-post on i+Enter
         if (tools.find_index { t => t == .Campfire }) is .Some(ci) { ui.active_tool_idx = ci }
+        apply_mutation_rep(mut ui, mut store, MutationRep {
+            ok: false, error: "HTTP 500",
+            outcome: .PostedChat { project_id: 49254752, draft: "line1\nline2", line: .None },
+        }, NOW_MS)
+        assert ui.inline_mode == .None && ui.saved_editor_draft == "line1\nline2"
+        let _ = handle_key_event(mut ui, mut store, 'i', 0, NOW_MS)
+        let eff_empty_chat = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_empty_chat.mutation.is_none()
         let _ = handle_key_event(mut ui, mut store, 'i', 0, NOW_MS)
         let plain_chat: Vec<u32> = ['h', 'e', 'l', 'l', 'o']
         for ch in plain_chat { let _ = handle_key_event(mut ui, mut store, ch, 0, NOW_MS) }
