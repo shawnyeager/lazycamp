@@ -931,3 +931,96 @@ test "pkg/tui global search, debounce/seq, jump-to-context, and read-only pass c
         assert ui.scope == .Project && eff_act.sync.is_some() && selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 504
     }
 }
+
+test "pkg/tui Ctrl+E external EDITOR authoring, @mentions completion, docs, draft recovery, and read-only gate" {
+    provide { HostBridge } {
+        let store = make_fixture_store()
+        store.people = [
+            BcPerson { id: 1, name: "Ada Lovelace", email: "ada@northstar.test", attachable_sgid: "sgid-ada" },
+            BcPerson { id: 2, name: "Bob Builder", email: "bob@northstar.test", attachable_sgid: "sgid-bob" },
+            BcPerson { id: 3, name: "Carol NoSgid", email: "carol@northstar.test", attachable_sgid: "" },
+        ]
+        let ui = UiState { active_project_id: 49254752 }
+        let today = today_in(ui.zone, NOW_MS)
+
+        // 1. Inline @mention completion: type "Hi @Bo" -> Tab inserts "@Bob Builder ", submit expands <bc-attachment sgid="...">
+        let _ = handle_key_event(mut ui, mut store, 'c', 0, NOW_MS)
+        assert ui.inline_mode == .Comment && ui.compose_target_id == 501
+        let typed: Vec<u32> = ['H', 'i', ' ', '@', 'B', 'o']
+        for ch in typed { let _ = handle_key_event(mut ui, mut store, ch, 0, NOW_MS) }
+        assert active_mention_query(ui.compose_input.text(), ui.compose_input.caret()) is .Some((3, "Bo"))
+        assert mention_candidates(store, "Bo").len() == 1 && mention_candidates(store, "Bo")[0].id == 2
+        // Esc dismisses mention popup without cancelling compose; typing re-enables it
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+        assert ui.inline_mode == .Comment && ui.mention_dismissed
+        let _ = handle_key_event(mut ui, mut store, 'b', 0, NOW_MS)
+        assert !ui.mention_dismissed
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_TAB, 0, NOW_MS)
+        assert ui.compose_input.text() == "Hi @Bob Builder "
+        let eff_c = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_c.mutation is .Some(.AddComment { recording_id: 501, content: html, draft: "Hi @Bob Builder" })
+            && html.contains("<bc-attachment sgid=\"sgid-bob\"></bc-attachment>")
+
+        // 2. Direct Ctrl+E on Message seeds Subject + Markdown body; unchanged edit cancels cleanly; changed edit submits HTML + mentions
+        ui.scope = .Project; ui.active_project_id = 49254752
+        let proj = store.projects[0]
+        let tools = enabled_project_tools(proj, !store.cur_hill_chart.dots.is_empty())
+        if (tools.find_index { t => t == .Messages }) is .Some(mi) { ui.active_tool_idx = mi }
+        store.cur_messages = [BcMessage { id: 601, board_id: 23, subject: "Kickoff", content: "<div>Hello <strong>team</strong></div>" }]
+        let eff_ed_msg = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
+        let .Some(mreq) = eff_ed_msg.editor else { assert false; return }
+        assert mreq.mode == .EditMessage && mreq.target_id == 601 && mreq.is_edit && mreq.seed.contains("Subject: Kickoff") && mreq.seed.contains("**team**")
+        // Non-zero exit keeps draft & returns no mutation
+        let eff_nz = apply_editor_result(mut ui, mut store, mreq.clone(), 1, .Some("Subject: Ignored"), today, NOW_MS)
+        assert eff_nz.mutation.is_none() && ui.toast_msg.contains("status 1")
+        // Unchanged save cancels cleanly
+        let eff_same = apply_editor_result(mut ui, mut store, mreq.clone(), 0, .Some(mreq.seed.clone()), today, NOW_MS)
+        assert eff_same.mutation.is_none() && ui.toast_msg.contains("No changes")
+        // Modified Markdown + @mention updates message locally and produces UpdateMessage with HTML + raw multi-line draft
+        let eff_upd = apply_editor_result(mut ui, mut store, mreq, 0, .Some("Subject: Kickoff v2\n\n# Agenda\n\n- Review with @Ada Lovelace\n"), today, NOW_MS)
+        assert eff_upd.mutation is .Some(.UpdateMessage { msg_id: 601, subject: "Kickoff v2", content: .Some(mhtml), draft: mdraft, .. })
+            && mhtml.contains("<h1>Agenda</h1>") && mhtml.contains("<bc-attachment sgid=\"sgid-ada\"></bc-attachment>")
+            && mdraft.contains("\n")
+
+        // 3. Failed multi-line submission preserves full multi-line draft for BOTH Ctrl+E reopen and Enter retry
+        let failed_draft = "# Notes\n\nPing @Bob Builder"
+        apply_mutation_rep(mut ui, mut store, MutationRep {
+            ok: false, error: "HTTP 500",
+            outcome: .AddedComment { recording_id: 501, draft: failed_draft.clone(), comment: .None },
+        }, NOW_MS)
+        assert ui.inline_mode == .Comment && ui.compose_target_id == 501 && ui.saved_editor_draft == failed_draft && ui.detail_open
+        let eff_reopen = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
+        assert eff_reopen.editor is .Some(EditorReq { mode: .Comment, target_id: 501, seed: s, is_edit: false, .. }) && s.contains("# Notes\n\nPing @Bob Builder")
+        // Pressing Enter while saved_editor_draft is active retries the FULL multi-line draft (does NOT flatten newlines!)
+        let eff_retry = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_retry.mutation is .Some(.AddComment { recording_id: 501, content: rhtml, draft: rdraft })
+            && rhtml.contains("<h1>Notes</h1>") && rhtml.contains("sgid-bob") && rdraft == failed_draft
+
+        // 4. Docs authoring: 'a' -> Ctrl+E creates active document in root vault; 'Ctrl+E' on Doc edits it
+        if (tools.find_index { t => t == .Docs }) is .Some(di) { ui.active_tool_idx = di }
+        let _ = handle_key_event(mut ui, mut store, 'a', 0, NOW_MS)
+        assert ui.inline_mode == .AddDocument
+        let eff_doc_ed = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
+        let .Some(dreq) = eff_doc_ed.editor else { assert false; return }
+        let eff_doc_mut = apply_editor_result(mut ui, mut store, dreq, 0, .Some("Title: Runbook\n\n- Ask @Bob Builder"), today, NOW_MS)
+        assert eff_doc_mut.mutation is .Some(.CreateDocument { title: "Runbook", content: dhtml, .. })
+            && dhtml.contains("<bc-attachment sgid=\"sgid-bob\"></bc-attachment>")
+
+        // 5. Campfire chat sends is_html=true when mentions/Markdown used, and is_html=false for plain chat
+        if (tools.find_index { t => t == .Campfire }) is .Some(ci) { ui.active_tool_idx = ci }
+        let _ = handle_key_event(mut ui, mut store, 'i', 0, NOW_MS)
+        let plain_chat: Vec<u32> = ['h', 'e', 'l', 'l', 'o']
+        for ch in plain_chat { let _ = handle_key_event(mut ui, mut store, ch, 0, NOW_MS) }
+        let eff_plain = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_plain.mutation is .Some(.PostChat { content: "hello", is_html: false, .. })
+        let _ = handle_key_event(mut ui, mut store, 'i', 0, NOW_MS)
+        ui.compose_input.set_text("Hey @Bob Builder")
+        let eff_rich = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_rich.mutation is .Some(.PostChat { content: chtml, is_html: true, .. }) && chtml.contains("sgid-bob")
+
+        // 6. --read-only blocks Ctrl+E cleanly before opening external editor
+        let ro_ui = UiState { active_project_id: 49254752, read_only: true }
+        let eff_ro = handle_key_event(mut ro_ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
+        assert eff_ro.editor.is_none() && eff_ro.mutation.is_none() && ro_ui.toast_msg.contains("Read-only")
+    }
+}

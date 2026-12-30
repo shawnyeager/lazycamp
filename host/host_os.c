@@ -423,6 +423,64 @@ int32_t bc_os_open_url(const uint8_t *url, size_t len) {
     return rc;
 }
 
+int32_t bc_os_run_editor(const uint8_t *path, size_t len) {
+    char *p = bc_dup_slice(path, len); if (!p) return -1;
+    const char *ed = getenv("VISUAL");
+    if (!ed || !ed[0]) ed = getenv("EDITOR");
+    while (ed && (*ed == ' ' || *ed == '\t')) ed++;
+    if (!ed || !ed[0]) ed = bc_on_windows() ? "notepad.exe" : "vi";
+
+    struct sigaction ign = {0}, old_int = {0}, old_quit = {0};
+    ign.sa_handler = SIG_IGN; sigemptyset(&ign.sa_mask);
+    sigaction(SIGINT, &ign, &old_int);
+    sigaction(SIGQUIT, &ign, &old_quit);
+
+    posix_spawnattr_t attr; posix_spawnattr_init(&attr);
+#ifdef POSIX_SPAWN_SETSIGDEF
+    sigset_t defset; sigemptyset(&defset);
+    sigaddset(&defset, SIGINT); sigaddset(&defset, SIGQUIT);
+    sigaddset(&defset, SIGTERM); sigaddset(&defset, SIGHUP);
+    posix_spawnattr_setsigdefault(&attr, &defset);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF);
+#endif
+
+    pid_t pid = -1; int rc = -1;
+    if (bc_on_windows()) {
+        size_t clen = strlen(ed) + strlen(p) + 16;
+        char *cmd = (char *)malloc(clen);
+        if (cmd) {
+            snprintf(cmd, clen, "%s \"%s\"", ed, p);
+            char *av[] = {"cmd.exe", "/c", cmd, NULL};
+            rc = posix_spawnp(&pid, av[0], NULL, &attr, av, environ);
+            free(cmd);
+        }
+    } else {
+        size_t clen = strlen(ed) + 16;
+        char *cmd = (char *)malloc(clen);
+        if (cmd) {
+            snprintf(cmd, clen, "%s \"$1\"", ed);
+            char *av[] = {"/bin/sh", "-c", cmd, "lazycamp-editor", p, NULL};
+            rc = posix_spawn(&pid, av[0], NULL, &attr, av, environ);
+            if (rc != 0) rc = posix_spawnp(&pid, "sh", NULL, &attr, av, environ);
+            free(cmd);
+        }
+    }
+    posix_spawnattr_destroy(&attr);
+
+    int ret = -1;
+    if (rc == 0 && pid > 0) {
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        if (WIFEXITED(st)) ret = WEXITSTATUS(st);
+        else ret = -1;
+    }
+
+    sigaction(SIGINT, &old_int, NULL);
+    sigaction(SIGQUIT, &old_quit, NULL);
+    free(p);
+    return ret;
+}
+
 static bool bc_spawn_stdout(const char *prog, char *const argv[], bool use_path, char *out, size_t cap) {
     int pfd[2]; if (pipe(pfd) != 0) return false;
     posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);

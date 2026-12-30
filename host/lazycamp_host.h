@@ -41,8 +41,9 @@ int64_t bc_fs_file_mtime(const uint8_t *path, size_t path_len);
 // Binary resp: [i32 status][u32 hlen][u32 blen][u32 elen][headers_json][body][err]
 int64_t bc_http_request(const uint8_t *req_bin, size_t req_len, uint8_t *resp_out, size_t resp_cap);
 
-// Desktop / Basecamp CLI auth helpers
+// Desktop / Basecamp CLI auth / external editor helpers
 int32_t bc_os_open_url(const uint8_t *url, size_t url_len);
+int32_t bc_os_run_editor(const uint8_t *path, size_t path_len);
 int64_t bc_os_basecamp_cli_token(uint8_t *out, size_t out_cap);
 
 #ifdef __cplusplus

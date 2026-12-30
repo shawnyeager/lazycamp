@@ -6,7 +6,7 @@ namespace lazycamp
 @derive(Copy, Eq) pub enum ScreenMode { Normal, Half, Full }
 @derive(Copy, Eq) pub enum Scope { Assignments, Notifications, Calendar, Pings, Activity, People, Search, Project }
 @derive(Copy, Eq) pub enum ProjectTool { Todos, CardTable, Messages, Campfire, Schedule, Checkins, Docs, HillChart }
-@derive(Copy, Eq) pub enum InlineMode { None, Filter, ProjectFilter, DetailSearch, GlobalSearch, AddTodo, EditTodo, AddCard, EditCard, AddMessage, EditMessage, EditComment, EditDue, AddSchedule, EditSchedule, Chat, PingChat, Comment, CheckinReply, BoostPick }
+@derive(Copy, Eq) pub enum InlineMode { None, Filter, ProjectFilter, DetailSearch, GlobalSearch, AddTodo, EditTodo, AddCard, EditCard, AddMessage, EditMessage, AddDocument, EditDocument, EditComment, EditDue, AddSchedule, EditSchedule, Chat, PingChat, Comment, CheckinReply, BoostPick }
 @derive(Copy, Eq) pub enum OverlayMode { None, Palette, Help, Links, Assignees, Campfire }
 @derive(Copy, Eq) pub enum DocKind { Folder, Document, Upload }
 @derive(Copy, Eq) pub enum BodySource { Here, Todo, Card }
@@ -14,6 +14,12 @@ namespace lazycamp
 
 @derive(Copy, Eq)
 pub struct PendingJump { pub project_id: i64 = 0, pub tool: ProjectTool = .Todos, pub recording_id: i64 = 0, pub folder_id: i64 = 0 }
+
+pub struct EditorReq {
+    pub mode: InlineMode = .None, pub target_id: i64 = 0, pub parent_id: i64 = 0
+    pub vault_id: i64 = 0, pub is_root_vault: bool = true
+    pub seed: str = "", pub is_edit: bool = false
+}
 
 @derive(Copy, Eq)
 pub enum UiMsg {
@@ -85,6 +91,12 @@ pub struct UiState {
     pub pending_jump: Option<PendingJump> = .None
     pub compose_input: tui.TextInputState = tui.TextInputState.single_line(), pub compose_target_id: i64 = 0
     pub compose_parent_id: i64 = 0, pub compose_target_kind: TrashKind = .Todo
+    pub compose_vault_id: i64 = 0, pub compose_is_root_vault: bool = true
+    pub mention_sel: u64 = 0, pub mention_picked: bool = false, pub mention_dismissed: bool = false
+    pub saved_editor_draft: str = "", pub saved_editor_mode: InlineMode = .None
+    pub saved_editor_target_id: i64 = 0, pub saved_editor_parent_id: i64 = 0
+    pub saved_editor_vault_id: i64 = 0, pub saved_editor_is_root: bool = true
+    pub editor_seq: u64 = 0
     pub overlay: OverlayMode = .None
     pub palette_input: tui.TextInputState = tui.TextInputState.single_line(), pub palette_sel: u64 = 0
     pub help_input: tui.TextInputState = tui.TextInputState.single_line(), pub help_sel: u64 = 0, pub links_sel: u64 = 0
@@ -725,7 +737,8 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
             HelpEntry { key: "j / k", label: "Scroll details down / up", section: "Panel" },
             HelpEntry { key: "J / K", label: "Page down / up in details", section: "Panel" },
             HelpEntry { key: "/ · n / N", label: "Search inside document / next & previous match", section: "Panel" },
-            HelpEntry { key: "c", label: "Add inline comment", section: "Panel" },
+            HelpEntry { key: "c", label: "Add inline comment (Ctrl+E for $$EDITOR)", section: "Panel" },
+            HelpEntry { key: "Ctrl+E", label: "Open $$VISUAL/$$EDITOR for multi-line Markdown + @mentions", section: "Panel" },
             HelpEntry { key: "e / E", label: "Edit selected item · edit your latest comment", section: "Panel" },
             HelpEntry { key: "d / A / D", label: "Due date · assignees · trash selected item", section: "Panel" },
             HelpEntry { key: "f", label: "Jump to selected item in its project & tool", section: "Panel" },
@@ -739,12 +752,11 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
             HelpEntry { key: "Enter / l", label: "Focus details [4] or open folder", section: "Panel" },
             HelpEntry { key: "Space / x", label: "Complete or reopen to-do / card assignment", section: "Panel" },
             HelpEntry { key: "u", label: "Undo last completion or trash", section: "Panel" },
-            HelpEntry { key: "a / i / r", label: "Add item/event · Campfire/Ping · Check-in reply", section: "Panel" },
-            HelpEntry { key: "e / d / A", label: "Edit title · due date · assignees", section: "Panel" },
+            HelpEntry { key: "a / i / r", label: "Add item/doc/event · Campfire/Ping · Check-in reply", section: "Panel" },
+            HelpEntry { key: "e / d / A", label: "Edit title/doc · due date · assignees", section: "Panel" },
             HelpEntry { key: "D", label: "Trash selected to-do, card, message, or event", section: "Panel" },
             HelpEntry { key: "h/l · j/k", label: "Move list, Card cols, or Calendar days", section: "Panel" },
-            HelpEntry { key: "< > · t · v", label: "Calendar month · Today · Grid/Agenda", section: "Panel" },
-            HelpEntry { key: "n / p", label: "Next / previous item on selected calendar day", section: "Panel" },
+            HelpEntry { key: "< > · t · v · n/p", label: "Calendar month · Today · Grid/Agenda · day items", section: "Panel" },
             HelpEntry { key: "H / L", label: "Move card left/right or nudge Hill ±5%", section: "Panel" },
             HelpEntry { key: "c / b", label: "Comment / Add emoji boost on selected item", section: "Panel" },
             HelpEntry { key: "e / E", label: "Mark notification read / mark all read", section: "Panel" },
@@ -757,6 +769,7 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
         HelpEntry { key: "+ / _", label: "Zoom focused panel (Normal / Half / Full)", section: "Global" },
         HelpEntry { key: "Ctrl+B", label: "Toggle left navigation panels", section: "Global" },
         HelpEntry { key: "Ctrl+K", label: "Jump to any project, view, or action", section: "Global" },
+        HelpEntry { key: "Ctrl+E", label: "Compose or edit in $$VISUAL/$$EDITOR (Markdown + @mentions)", section: "Global" },
         HelpEntry { key: "S", label: "Global Search across Basecamp", section: "Global" },
         HelpEntry { key: "o / O", label: "Open in Basecamp / external link in browser", section: "Global" },
         HelpEntry { key: "R", label: "Sync with Basecamp now", section: "Global" },
@@ -792,3 +805,115 @@ pub fn format_due_detail(due_on: str, done: bool, today: Today) -> str {
 }
 
 pub fn plural(n: i64, noun: str) -> str { if n == 1 { "1 $noun" } else { "$n ${noun}s" } }
+
+pub fn supports_mentions(mode: InlineMode) -> bool {
+    match mode {
+        .AddMessage | .EditMessage | .AddDocument | .EditDocument | .Comment | .EditComment | .Chat | .PingChat | .CheckinReply => true
+        _ => false
+    }
+}
+
+pub fn supports_editor(mode: InlineMode) -> bool { supports_mentions(mode) }
+
+/// Detects an active `@query` immediately before `caret` (byte offset) in an inline composer.
+/// Returns `(at_byte_pos, query)` when preceded by a word boundary and within 36 bytes / 1 space.
+pub fn active_mention_query(text: str, caret: u64) -> Option<(u64, str)> {
+    let c = std.num.min(caret, text.len())
+    if c == 0 { return .None }
+    let i = c
+    let spaces = 0u64
+    let steps = 0u64
+    while i > 0 && steps < 40 {
+        i -= 1; steps += 1
+        let b = text.byte(i)
+        if b == '@' {
+            if i > 0 {
+                let prev = text.byte(i - 1)
+                if std.text.is_ascii_alnum(prev) || prev == '_' || prev == '.' || prev == '-' || prev == '@' { return .None }
+            }
+            let q = "${text[(i + 1)..c]}"
+            if q.ends_with("  ") { return .None }
+            return .Some((i, move q))
+        }
+        if b == '\n' || b == '\r' || b == '|' { return .None }
+        if b == ' ' {
+            spaces += 1
+            if spaces > 1 { return .None }
+        }
+    }
+    .None
+}
+
+/// Filters cached `store.people` with non-empty `attachable_sgid` for `@Name` autocomplete.
+pub fn mention_candidates(store: WorkspaceStore, query: str) -> Vec<BcPerson> {
+    let q = std.text.ascii_lower_str(query.trim())
+    let trailing_sp = query.ends_with(" ")
+    let prefix: Vec<BcPerson> = []
+    let sub: Vec<BcPerson> = []
+    let seen: Vec<i64> = []
+    for p in store.people {
+        if p.attachable_sgid.is_empty() || p.name.trim().is_empty() || (p.id > 0 && seen.contains(p.id)) { continue }
+        let nl = std.text.ascii_lower_str(p.name.trim())
+        if trailing_sp && nl == q { return [] }
+        if q.is_empty() || nl.starts_with(q) {
+            if p.id > 0 { seen.push(p.id) }
+            prefix.push(p.clone())
+        } else if nl.contains(q) || std.text.ascii_lower_str(p.email).contains(q) {
+            if p.id > 0 { seen.push(p.id) }
+            sub.push(p.clone())
+        }
+    }
+    if !store.me.attachable_sgid.is_empty() && !store.me.name.trim().is_empty() && (store.me.id == 0 || !seen.contains(store.me.id)) {
+        let nl = std.text.ascii_lower_str(store.me.name.trim())
+        if trailing_sp && nl == q { return [] }
+        if q.is_empty() || nl.starts_with(q) { prefix.push(store.me.clone()) }
+        else if nl.contains(q) { sub.push(store.me.clone()) }
+    }
+    prefix.append_move(move sub)
+    if prefix.len() > 8 { prefix.truncate(8) }
+    prefix
+}
+
+/// Strips `<!-- lazycamp: ... -->` helper comment lines from an `$$EDITOR` temp file.
+pub fn strip_editor_comments(raw: str) -> str {
+    let norm = raw.replace("\r\n", "\n").replace("\r", "\n")
+    let kept: Vec<str> = []
+    for line in norm.split("\n") {
+        let tr = line.trim()
+        if tr.starts_with("<!-- lazycamp:") && tr.ends_with("-->") { continue }
+        kept.push(line.clone())
+    }
+    std.text.join(kept, "\n").trim()
+}
+
+/// Parses a titled `$$EDITOR` document (`Subject: ...` / `Title: ...` / `# Heading` / first line) into `(title, body_md)`.
+pub fn parse_titled_editor_doc(raw: str) -> (str, str) {
+    let clean = strip_editor_comments(raw)
+    if clean.is_empty() { return ("", "") }
+    let lines = clean.split("\n")
+    let idx = 0u64
+    while idx < lines.len() && lines[idx].trim().is_empty() { idx += 1 }
+    if idx >= lines.len() { return ("", "") }
+    let first = lines[idx].trim()
+    let lo = std.text.ascii_lower_str(first)
+    let title = if lo.starts_with("subject:") { "${first[8..first.len()]}".trim() }
+        else if lo.starts_with("title:") { "${first[6..first.len()]}".trim() }
+        else if first.starts_with("# ") { "${first[2..first.len()]}".trim() }
+        else { first }
+    let body_idx = idx + 1
+    while body_idx < lines.len() && lines[body_idx].trim().is_empty() { body_idx += 1 }
+    if body_idx >= lines.len() { return (move title, "") }
+    let body_lines = lines.slice(body_idx, lines.len())
+    (move title, std.text.join(body_lines, "\n").trim())
+}
+
+/// Flattens a multi-line Markdown draft into a compact single-line preview for the inline bar.
+pub fn flatten_draft_preview(draft: str) -> str {
+    let norm = strip_editor_comments(draft)
+    let parts: Vec<str> = []
+    for line in norm.split("\n") {
+        let t = line.trim()
+        if !t.is_empty() { parts.push(move t) }
+    }
+    std.text.join(parts, " · ")
+}

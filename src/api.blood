@@ -341,13 +341,13 @@ pub fn ApiClient.columns_beside(mut cli: ApiClient, col_id: i64) -> Option<Vec<B
 }
 
 pub fn ApiClient.list_chat_lines(mut cli: ApiClient, chat_id: i64) -> Option<Vec<BcChatLine>> needs { HostBridge } { cli.list_chat_at("/chats/${chat_id}/lines.json") }
-pub fn ApiClient.post_chat_line(mut cli: ApiClient, chat_id: i64, content: str) -> Option<BcChatLine> needs { HostBridge } {
-    cli.post_one("/chats/${chat_id}/lines.json", encode_post_chat_line(content, false), decode_chat_line)
+pub fn ApiClient.post_chat_line(mut cli: ApiClient, chat_id: i64, content: str, is_html: bool) -> Option<BcChatLine> needs { HostBridge } {
+    cli.post_one("/chats/${chat_id}/lines.json", encode_post_chat_line(content, is_html), decode_chat_line)
 }
 pub fn ApiClient.list_pings(mut cli: ApiClient) -> Option<Vec<BcPing>> needs { HostBridge } { cli.list_all("/circles.json", 1, decode_pings) }
 pub fn ApiClient.list_ping_lines(mut cli: ApiClient, url: str) -> Option<Vec<BcChatLine>> needs { HostBridge } { cli.list_chat_at(url) }
-pub fn ApiClient.post_ping_line(mut cli: ApiClient, url: str, content: str) -> Option<BcChatLine> needs { HostBridge } {
-    cli.post_one(url, encode_post_chat_line(content, false), decode_chat_line)
+pub fn ApiClient.post_ping_line(mut cli: ApiClient, url: str, content: str, is_html: bool) -> Option<BcChatLine> needs { HostBridge } {
+    cli.post_one(url, encode_post_chat_line(content, is_html), decode_chat_line)
 }
 
 pub fn ApiClient.list_messages(mut cli: ApiClient, board_id: i64) -> Option<Vec<BcMessage>> needs { HostBridge } { cli.list_all("/message_boards/${board_id}/messages.json", MAX_PAGES, decode_messages) }
@@ -380,6 +380,12 @@ pub fn ApiClient.post_question_answer(mut cli: ApiClient, qid: i64, content: str
 }
 pub fn ApiClient.list_vaults(mut cli: ApiClient, vid: i64) -> Option<Vec<BcVault>> needs { HostBridge } { cli.list_all("/vaults/${vid}/vaults.json", MAX_PAGES, decode_vaults) }
 pub fn ApiClient.list_documents(mut cli: ApiClient, vid: i64) -> Option<Vec<BcDocument>> needs { HostBridge } { cli.list_all("/vaults/${vid}/documents.json", MAX_PAGES, decode_documents) }
+pub fn ApiClient.create_document(mut cli: ApiClient, vid: i64, title: str, content: str) -> Option<BcDocument> needs { HostBridge } {
+    cli.post_one("/vaults/${vid}/documents.json", encode_create_document(title, content), decode_document)
+}
+pub fn ApiClient.update_document(mut cli: ApiClient, id: i64, title: str, content: Option<str>) -> Option<BcDocument> needs { HostBridge } {
+    cli.put_one("/documents/${id}.json", encode_update_document(title, content), decode_document)
+}
 pub fn ApiClient.list_uploads(mut cli: ApiClient, vid: i64) -> Option<Vec<BcUpload>> needs { HostBridge } { cli.list_all("/vaults/${vid}/uploads.json", MAX_PAGES, decode_uploads) }
 pub fn ApiClient.list_comments(mut cli: ApiClient, rid: i64) -> Option<Vec<BcComment>> needs { HostBridge } { cli.list_all("/recordings/${rid}/comments.json", MAX_PAGES, decode_comments) }
 pub fn ApiClient.create_comment(mut cli: ApiClient, rid: i64, content: str) -> Option<BcComment> needs { HostBridge } {

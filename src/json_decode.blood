@@ -372,6 +372,7 @@ priv fn read_document(n: std.json.DocNode) -> BcDocument {
         boosts_count: jd_int(n, "boosts_count"), updated_at: jd_str(n, "updated_at"), app_url: jd_str(n, "app_url"),
     }
 }
+pub fn decode_document(json: str) -> BcDocument { jd_one(json, read_document) }
 pub fn decode_documents(json: str) -> Vec<BcDocument> { jd_list(json, read_document) }
 
 priv fn read_upload(n: std.json.DocNode) -> BcUpload {
@@ -588,6 +589,19 @@ pub fn encode_update_message(subject: str, content: Option<str>) -> str {
     b.done()
 }
 
+pub fn encode_create_document(title: str, content: str) -> str {
+    let b = JsonBody {}
+    b.raw("title", json_str(title)); b.text("content", content); b.raw("status", "\"active\"")
+    b.done()
+}
+
+pub fn encode_update_document(title: str, content: Option<str>) -> str {
+    let b = JsonBody {}
+    b.raw("title", json_str(title))
+    if content is .Some(c) { b.raw("content", json_str(c)) }
+    b.done()
+}
+
 pub fn encode_create_comment(content: str) -> str { "{\"content\":${json_str(content)}}" }
 pub fn encode_create_boost(content: str) -> str { "{\"content\":${json_str(content)}}" }
 pub fn encode_mark_read(sgids: Vec<str>) -> str { "{\"readables\":${std.json.encode(sgids)}}" }
@@ -616,6 +630,9 @@ test "update encoders omit untouched fields and encode explicit clears" {
     assert encode_update_card("SSO Card", .None, .None, .Some([2i64])) == "{\"title\":\"SSO Card\",\"assignee_ids\":[2],\"notify\":true}"
     assert encode_update_message("Kickoff", .None) == "{\"subject\":\"Kickoff\"}"
     assert encode_update_message("Kickoff", .Some("<p>Hi</p>")) == "{\"subject\":\"Kickoff\",\"content\":\"<p>Hi</p>\"}"
+    assert encode_create_document("Runbook", "<div>Steps</div>") == "{\"title\":\"Runbook\",\"content\":\"<div>Steps</div>\",\"status\":\"active\"}"
+    assert encode_update_document("Runbook", .None) == "{\"title\":\"Runbook\"}"
+    assert encode_update_document("Runbook", .Some("<h1>v2</h1>")) == "{\"title\":\"Runbook\",\"content\":\"<h1>v2</h1>\"}"
 }
 
 test "search decoder handles array and wrapped payloads with bucket fallback" {

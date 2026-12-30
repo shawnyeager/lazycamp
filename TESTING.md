@@ -80,7 +80,7 @@ Please try these flows and let us know what felt great, slow, confusing, or brok
 
 These are already tracked in [ROADMAP.md](ROADMAP.md)—no need to re-report unless you hit a crash:
 
-- **Single-line inline composer** for quick comments, to-dos, cards, events, and chat (full multi-line `$EDITOR` authoring is planned).
+- **Multi-line `$EDITOR` authoring & `@mentions` (`Ctrl+E` / `@` + `Tab`)**: Press `Ctrl+E` directly (or inside an inline composer) to compose/edit messages, docs, comments, Campfire, Pings, and Check-ins in `$VISUAL`/`$EDITOR` as Markdown with `@Name` completion (`<bc-attachment sgid="...">`); drafts are preserved if submission fails and blocked in `--read-only`.
 - **Read-only attachments**: Files and uploads open via browser (`o`); direct TUI file downloads and uploads are not wired yet.
 - **Global server search (`S` / `Ctrl+K`)**: Press `S` (or type an unmatched query in `Ctrl+K`) to query `GET /search.json` across projects with type (`[ ]`) and project (`p`) filters, then press `Enter` (or `f` from Assignments/Notifications/Calendar/Activity) to jump straight into the recording's project & tool.
 

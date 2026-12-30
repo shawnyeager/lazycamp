@@ -57,11 +57,13 @@ pub enum MutationReq {
     MarkRead { notif_id: i64, marked_ids: Vec<i64>, sgids: Vec<str> }
     CreateTodo { project_id: i64, todolist_id: i64, path: str, content: str }
     CreateCard { project_id: i64, col_id: i64, title: str }
-    PostChat { project_id: i64, chat_id: i64, content: str }
-    PostPing { ping_id: i64, lines_url: str, content: str }
-    CreateMessage { project_id: i64, board_id: i64, subject: str, content: str }
-    AddComment { recording_id: i64, content: str }
-    PostCheckinAnswer { question_id: i64, content: str, group_on: str }
+    PostChat { project_id: i64, chat_id: i64, content: str, is_html: bool, draft: str }
+    PostPing { ping_id: i64, lines_url: str, content: str, is_html: bool, draft: str }
+    CreateMessage { project_id: i64, board_id: i64, subject: str, content: str, draft: str }
+    AddComment { recording_id: i64, content: str, draft: str }
+    PostCheckinAnswer { question_id: i64, content: str, group_on: str, draft: str }
+    CreateDocument { project_id: i64, vault_id: i64, is_root_vault: bool, title: str, content: str, draft: str }
+    UpdateDocument { project_id: i64, vault_id: i64, doc_id: i64, title: str, content: Option<str>, prev_title: str, prev_content: str, draft: str }
     AddBoost { recording_id: i64, emoji: str }
     CreateScheduleEntry { project_id: i64, schedule_id: i64, summary: str, starts_at: str, ends_at: str, all_day: bool, draft: str }
     UpdateScheduleEntry { project_id: i64, entry_id: i64, prev: BcScheduleEntry, summary: str, starts_at: str, ends_at: str, all_day: bool, draft: str }
@@ -89,9 +91,11 @@ pub enum MutationOutcome {
     CreatedCard { project_id: i64, col_id: i64, draft: str, card: Option<BcCard> }
     PostedChat { project_id: i64, draft: str, line: Option<BcChatLine> }
     PostedPing { ping_id: i64, draft: str, line: Option<BcChatLine> }
-    CreatedMessage { project_id: i64, draft: str, message: Option<BcMessage> }
+    CreatedMessage { project_id: i64, board_id: i64, draft: str, message: Option<BcMessage> }
     AddedComment { recording_id: i64, draft: str, comment: Option<BcComment> }
     PostedCheckin { question_id: i64, draft: str, answer: Option<BcQuestionAnswer> }
+    CreatedDocument { project_id: i64, vault_id: i64, is_root_vault: bool, draft: str, doc: Option<BcDocument> }
+    UpdatedDocument { project_id: i64, vault_id: i64, doc_id: i64, prev_title: str, prev_content: str, draft: str, doc: Option<BcDocument> }
     AddedBoost { recording_id: i64, emoji: str, boost: Option<BcBoost> }
     CreatedSchedule { project_id: i64, schedule_id: i64, draft: str, entry: Option<BcScheduleEntry> }
     UpdatedSchedule { project_id: i64, prev: BcScheduleEntry, draft: str, entry: Option<BcScheduleEntry> }
@@ -470,11 +474,19 @@ pub fn execute_mutation(mut api: ApiClient, mut card_origins: Map<i64, i64>, mov
         .MarkRead { marked_ids, sgids, .. } => mut_rep(api, sgids.is_empty() || api.mark_read(sgids), .MarkedRead { marked_ids })
         .CreateTodo { project_id, todolist_id, path, content } => { let r = api.create_todo(path, content, "", ""); mut_rep(api, r.is_some(), .CreatedTodo { project_id, todolist_id, draft: content, todo: move r }) }
         .CreateCard { project_id, col_id, title } => { let r = api.create_card(col_id, title, "", ""); mut_rep(api, r.is_some(), .CreatedCard { project_id, col_id, draft: title, card: move r }) }
-        .PostChat { project_id, chat_id, content } => { let r = api.post_chat_line(chat_id, content); mut_rep(api, r.is_some(), .PostedChat { project_id, draft: content, line: move r }) }
-        .PostPing { ping_id, lines_url, content } => { let r = api.post_ping_line(lines_url, content); mut_rep(api, r.is_some(), .PostedPing { ping_id, draft: content, line: move r }) }
-        .CreateMessage { project_id, board_id, subject, content } => { let r = api.create_message(board_id, subject, content, 0); mut_rep(api, r.is_some(), .CreatedMessage { project_id, draft: subject, message: move r }) }
-        .AddComment { recording_id, content } => { let r = api.create_comment(recording_id, content); mut_rep(api, r.is_some(), .AddedComment { recording_id, draft: content, comment: move r }) }
-        .PostCheckinAnswer { question_id, content, group_on } => { let r = api.post_question_answer(question_id, content, group_on); mut_rep(api, r.is_some(), .PostedCheckin { question_id, draft: content, answer: move r }) }
+        .PostChat { project_id, chat_id, content, is_html, draft } => { let r = api.post_chat_line(chat_id, content, is_html); mut_rep(api, r.is_some(), .PostedChat { project_id, draft, line: move r }) }
+        .PostPing { ping_id, lines_url, content, is_html, draft } => { let r = api.post_ping_line(lines_url, content, is_html); mut_rep(api, r.is_some(), .PostedPing { ping_id, draft, line: move r }) }
+        .CreateMessage { project_id, board_id, subject, content, draft } => { let r = api.create_message(board_id, subject, content, 0); mut_rep(api, r.is_some(), .CreatedMessage { project_id, board_id, draft, message: move r }) }
+        .AddComment { recording_id, content, draft } => { let r = api.create_comment(recording_id, content); mut_rep(api, r.is_some(), .AddedComment { recording_id, draft, comment: move r }) }
+        .PostCheckinAnswer { question_id, content, group_on, draft } => { let r = api.post_question_answer(question_id, content, group_on); mut_rep(api, r.is_some(), .PostedCheckin { question_id, draft, answer: move r }) }
+        .CreateDocument { project_id, vault_id, is_root_vault, title, content, draft } => {
+            let r = api.create_document(vault_id, title, content)
+            mut_rep(api, r.is_some(), .CreatedDocument { project_id, vault_id, is_root_vault, draft, doc: move r })
+        }
+        .UpdateDocument { project_id, vault_id, doc_id, title, content, prev_title, prev_content, draft } => {
+            let r = api.update_document(doc_id, title, content)
+            mut_rep(api, r.is_some(), .UpdatedDocument { project_id, vault_id, doc_id, prev_title, prev_content, draft, doc: move r })
+        }
         .AddBoost { recording_id, emoji } => { let r = api.create_boost(recording_id, emoji); mut_rep(api, r.is_some(), .AddedBoost { recording_id, emoji, boost: move r }) }
         .CreateScheduleEntry { project_id, schedule_id, summary, starts_at, ends_at, all_day, draft } => {
             let r = api.create_schedule_entry(schedule_id, summary, starts_at, ends_at, all_day, "")
@@ -726,6 +738,45 @@ pub fn WorkspaceStore.find_card(s: WorkspaceStore, id: i64) -> Option<BcCard> {
 
 pub fn WorkspaceStore.find_message(s: WorkspaceStore, id: i64) -> Option<BcMessage> {
     for m in s.cur_messages { if m.id == id { return .Some(m.clone()) } }; .None
+}
+
+pub fn WorkspaceStore.find_document(s: WorkspaceStore, id: i64, folder_id: i64) -> Option<BcDocument> {
+    if folder_id > 0 && s.folders.get_cloned(folder_id) is .Some(fc) {
+        for d in fc.documents { if d.id == id { return .Some(d.clone()) } }
+    }
+    for d in s.cur_documents { if d.id == id { return .Some(d.clone()) } }
+    .None
+}
+
+pub fn WorkspaceStore.append_document_local(mut s: WorkspaceStore, project_id: i64, vault_id: i64, is_root_vault: bool, move doc: BcDocument) needs { HostBridge } {
+    if !is_root_vault && vault_id > 0 {
+        let fc = s.folders.get_cloned(vault_id) ?? FolderContents {}
+        fc.documents.push(move doc)
+        s.folders.insert(vault_id, move fc)
+    } else if s.loaded_project_id == project_id {
+        s.cur_documents.push(move doc)
+        s.sync_cur_into_cache()
+    }
+}
+
+pub fn WorkspaceStore.patch_document_local(mut s: WorkspaceStore, doc_id: i64, vault_id: i64, title: str, content: Option<str>) {
+    if vault_id > 0 && s.folders.get_cloned(vault_id) is .Some(fc) {
+        let changed = false
+        for d in mut fc.documents {
+            if d.id == doc_id {
+                d.title = title.clone()
+                if content is .Some(c) { d.content = c.clone() }
+                changed = true
+            }
+        }
+        if changed { s.folders.insert(vault_id, move fc) }
+    }
+    for d in mut s.cur_documents {
+        if d.id == doc_id {
+            d.title = title.clone()
+            if content is .Some(c) { d.content = c.clone() }
+        }
+    }
 }
 
 pub fn WorkspaceStore.people_by_ids(s: WorkspaceStore, ids: Vec<i64>) -> Vec<BcPerson> {

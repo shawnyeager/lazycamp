@@ -12,7 +12,12 @@ pub enum SyncRep {
     Ping { payload: PingSyncPayload }, Question { payload: QuestionSyncPayload }, Detail { rep: DetailRep }, Search { rep: SearchRep }, Mutation { rep: MutationRep }
 }
 
-pub struct UiEffect { pub sync: Option<SyncReq> = .None, pub sync_extra: Option<SyncReq> = .None, pub mutation: Option<MutationReq> = .None }
+pub struct UiEffect {
+    pub sync: Option<SyncReq> = .None
+    pub sync_extra: Option<SyncReq> = .None
+    pub mutation: Option<MutationReq> = .None
+    pub editor: Option<EditorReq> = .None
+}
 
 priv fn SyncReq.key(req: SyncReq) -> i64 {
     match req {
@@ -44,9 +49,28 @@ priv fn block_read_only(mut ui: UiState, now_ms: i64) -> bool {
 priv fn start_compose(mut ui: UiState, mode: InlineMode, target_id: i64, now_ms: i64) {
     if block_read_only(mut ui, now_ms) { return }
     ui.compose_target_id = target_id; ui.compose_input.clear(); ui.inline_mode = mode
+    ui.mention_sel = 0; ui.mention_picked = false; ui.mention_dismissed = false
+}
+priv fn clear_saved_editor_draft(mut ui: UiState) {
+    ui.saved_editor_draft = ""; ui.saved_editor_mode = .None; ui.saved_editor_target_id = 0
+    ui.saved_editor_parent_id = 0; ui.saved_editor_vault_id = 0; ui.saved_editor_is_root = true
 }
 priv fn restore_draft(mut ui: UiState, mode: InlineMode, target_id: i64, draft: str, err: str, now_ms: i64) {
-    ui.inline_mode = mode; ui.compose_target_id = target_id; ui.compose_input.set_text(draft.clone()); ui.set_toast(.Danger, err, now_ms)
+    ui.inline_mode = mode; ui.compose_target_id = target_id
+    ui.mention_sel = 0; ui.mention_picked = false; ui.mention_dismissed = false
+    if mode == .Comment || mode == .EditComment || mode == .PingChat || mode == .CheckinReply { ui.detail_open = true }
+    if draft.contains("\n") && supports_editor(mode) {
+        ui.saved_editor_draft = draft.clone(); ui.saved_editor_mode = mode; ui.saved_editor_target_id = target_id
+        ui.saved_editor_parent_id = ui.compose_parent_id; ui.saved_editor_vault_id = ui.compose_vault_id; ui.saved_editor_is_root = ui.compose_is_root_vault
+        let preview = if mode == .AddMessage || mode == .EditMessage || mode == .AddDocument || mode == .EditDocument {
+            let (t, b) = parse_titled_editor_doc(draft)
+            if b.is_empty() { t } else { "${t} | ${flatten_draft_preview(b)}" }
+        } else { flatten_draft_preview(draft) }
+        ui.compose_input.set_text(move preview)
+        ui.set_toast(.Danger, "${err} — Ctrl+E to reopen draft", now_ms)
+    } else {
+        ui.compose_input.set_text(draft.clone()); ui.set_toast(.Danger, err, now_ms)
+    }
 }
 
 /// Open `url` in the system browser (detached) and report accurate toast feedback.
@@ -274,7 +298,166 @@ priv fn begin_edit_message(mut ui: UiState, store: WorkspaceStore, msg_id: i64, 
     if msg_id <= 0 || block_read_only(mut ui, now_ms) { return }
     let .Some(m) = store.find_message(msg_id) else { return }
     ui.compose_target_id = m.id; ui.compose_target_kind = .Message; ui.compose_input.set_text(m.subject)
+    ui.mention_sel = 0; ui.mention_picked = false; ui.mention_dismissed = false
     ui.inline_mode = .EditMessage
+}
+
+priv fn active_vault_target(ui: UiState, store: WorkspaceStore) -> (i64, bool) {
+    let fid = open_folder_id(ui)
+    if fid > 0 { return (fid, false) }
+    if active_project(ui, store) is .Some(p) && p.find_tool("vault") is .Some(vt) { return (vt.id, true) }
+    (0, true)
+}
+
+priv fn selected_doc_entry(ui: UiState, store: WorkspaceStore) -> Option<DocEntry> {
+    if ui.scope != .Project || active_project_tool(ui, store) != .Docs { return .None }
+    let entries = visible_doc_entries(ui, store)
+    if entries.is_empty() { return .None }
+    .Some(entries[clamp_sel(ui.sel(.Docs), entries.len())].clone())
+}
+
+priv fn begin_add_document(mut ui: UiState, store: WorkspaceStore, now_ms: i64) {
+    let (vid, is_root) = active_vault_target(ui, store)
+    if vid <= 0 { ui.set_toast(.Warn, "Docs & Files vault unavailable for this project", now_ms); return }
+    if block_read_only(mut ui, now_ms) { return }
+    ui.compose_vault_id = vid; ui.compose_is_root_vault = is_root
+    start_compose(mut ui, .AddDocument, vid, now_ms)
+}
+
+priv fn begin_edit_document(mut ui: UiState, store: WorkspaceStore, doc_id: i64, now_ms: i64) {
+    if doc_id <= 0 || block_read_only(mut ui, now_ms) { return }
+    let fid = open_folder_id(ui)
+    let .Some(doc) = store.find_document(doc_id, fid) else { return }
+    ui.compose_target_id = doc.id; ui.compose_vault_id = fid; ui.compose_is_root_vault = fid == 0
+    ui.compose_input.set_text(doc.title)
+    ui.mention_sel = 0; ui.mention_picked = false; ui.mention_dismissed = false
+    ui.inline_mode = .EditDocument
+}
+
+priv fn mention_hint_footer(store: WorkspaceStore) -> str {
+    let names: Vec<str> = []
+    for p in store.people {
+        if !p.attachable_sgid.is_empty() && !p.name.trim().is_empty() {
+            names.push("@${p.name.trim()}")
+            if names.len() >= 3 { break }
+        }
+    }
+    let mhint = if names.is_empty() { "@Name mentions" } else { "e.g. ${std.text.join(names, ", ")}" }
+    "\n\n<!-- lazycamp: Markdown + ${mhint}. Save & quit to submit; empty file cancels. -->\n"
+}
+
+priv fn split_inline_title_body(text: str) -> (str, Option<str>) {
+    let parts = text.split("|")
+    if parts.len() > 1 {
+        let rest = std.text.join(parts.slice(1, parts.len()), "|").trim()
+        (parts[0].trim(), .Some(move rest))
+    } else {
+        (text.trim(), .None)
+    }
+}
+
+priv fn prepare_editor_req(
+    mut ui: UiState, store: WorkspaceStore, mode: InlineMode,
+    target_id: i64, parent_id: i64, vault_id: i64, is_root_vault: bool, inline_text: str, now_ms: i64
+) -> Option<EditorReq> {
+    if !supports_editor(mode) || block_read_only(mut ui, now_ms) { return .None }
+    let footer = mention_hint_footer(store)
+    let is_edit = mode == .EditMessage || mode == .EditDocument || mode == .EditComment
+    if !ui.saved_editor_draft.is_empty() && ui.saved_editor_mode == mode && ui.saved_editor_target_id == target_id {
+        let seed = "${ui.saved_editor_draft}${footer}"
+        return .Some(EditorReq { mode, target_id, parent_id, vault_id, is_root_vault, seed, is_edit: false })
+    }
+    let seed = match mode {
+        .AddMessage => {
+            let (subj, body_opt) = split_inline_title_body(inline_text)
+            "Subject: ${subj}\n\n${body_opt ?? ""}${footer}"
+        }
+        .EditMessage => {
+            let .Some(m) = store.find_message(target_id) else { return .None }
+            let (t, b_opt) = split_inline_title_body(inline_text)
+            let subj = if !t.is_empty() { t } else { m.subject.clone() }
+            let body = if b_opt is .Some(b) { b } else { html_to_markdown(m.content) }
+            "Subject: ${subj}\n\n${body}${footer}"
+        }
+        .AddDocument => {
+            let (title, body_opt) = split_inline_title_body(inline_text)
+            "Title: ${title}\n\n${body_opt ?? ""}${footer}"
+        }
+        .EditDocument => {
+            let .Some(doc) = store.find_document(target_id, vault_id) else { return .None }
+            let (t, b_opt) = split_inline_title_body(inline_text)
+            let title = if !t.is_empty() { t } else { doc.title.clone() }
+            let body = if b_opt is .Some(b) { b } else { html_to_markdown(doc.content) }
+            "Title: ${title}\n\n${body}${footer}"
+        }
+        .EditComment => {
+            let existing = if store.details.get_cloned(parent_id) is .Some(det) {
+                for c in det.comments ?? [] { if c.id == target_id { break c.content.clone() } } else { "" }
+            } else { "" }
+            let body = if !inline_text.trim().is_empty() && inline_text.trim() != html_to_plain(existing).trim() { inline_text.clone() }
+                       else { html_to_markdown(existing) }
+            "${body}${footer}"
+        }
+        _ => "${inline_text}${footer}"
+    }
+    .Some(EditorReq { mode, target_id, parent_id, vault_id, is_root_vault, seed, is_edit })
+}
+
+priv fn open_direct_editor(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) -> UiEffect {
+    if block_read_only(mut ui, now_ms) { return UiEffect {} }
+    if ui.scope == .Project {
+        match active_project_tool(ui, store) {
+            .Messages => {
+                let mid = selected_id(ui, store, today)
+                if mid > 0 {
+                    return UiEffect { editor: prepare_editor_req(mut ui, store, .EditMessage, mid, 0, 0, true, "", now_ms) }
+                }
+                if active_project(ui, store) is .Some(p) && p.find_tool("message_board") is .Some(mb) {
+                    return UiEffect { editor: prepare_editor_req(mut ui, store, .AddMessage, mb.id, 0, 0, true, "", now_ms) }
+                }
+            }
+            .Docs => {
+                if selected_doc_entry(ui, store) is .Some(de) && de.kind == .Document {
+                    let fid = open_folder_id(ui)
+                    return UiEffect { editor: prepare_editor_req(mut ui, store, .EditDocument, de.id, 0, fid, fid == 0, "", now_ms) }
+                }
+                let (vid, is_root) = active_vault_target(ui, store)
+                if vid > 0 {
+                    return UiEffect { editor: prepare_editor_req(mut ui, store, .AddDocument, vid, 0, vid, is_root, "", now_ms) }
+                }
+            }
+            .Campfire => {
+                return UiEffect { editor: prepare_editor_req(mut ui, store, .Chat, 0, 0, 0, true, "", now_ms) }
+            }
+            .Checkins => {
+                if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 {
+                    return UiEffect { editor: prepare_editor_req(mut ui, store, .CheckinReply, it.recording_id, 0, 0, true, "", now_ms) }
+                }
+            }
+            _ => ()
+        }
+    } else if ui.scope == .Pings {
+        if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 {
+            return UiEffect { editor: prepare_editor_req(mut ui, store, .PingChat, it.recording_id, 0, 0, true, "", now_ms) }
+        }
+    }
+    if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person {
+        return UiEffect { editor: prepare_editor_req(mut ui, store, .Comment, it.recording_id, 0, 0, true, "", now_ms) }
+    }
+    ui.set_toast(.Info, "Select a message, doc, chat, or commentable item to open $$EDITOR", now_ms)
+    UiEffect {}
+}
+
+priv fn accept_mention_completion(mut ui: UiState, store: WorkspaceStore) -> bool {
+    let text = ui.compose_input.text(); let caret = ui.compose_input.caret()
+    let .Some((at_pos, mq)) = active_mention_query(text, caret) else { return false }
+    let cands = mention_candidates(store, mq)
+    if cands.is_empty() { return false }
+    let p = cands[clamp_sel(ui.mention_sel, cands.len())]
+    let _ = ui.compose_input.replace_range(at_pos, caret, "@${p.name.trim()} ")
+    ui.mention_sel = 0; ui.mention_picked = false; ui.mention_dismissed = false
+    clear_saved_editor_draft(mut ui)
+    true
 }
 
 priv fn begin_edit_own_comment(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) {
@@ -527,7 +710,10 @@ pub fn handle_paste(mut ui: UiState, store: WorkspaceStore, text: str) {
     else if ui.inline_mode == .ProjectFilter { let _ = ui.proj_filter_input.paste(text); apply_proj_filter_input(mut ui) }
     else if ui.inline_mode == .DetailSearch { let _ = ui.detail_search_input.paste(text); apply_detail_search_input(mut ui) }
     else if ui.inline_mode == .GlobalSearch { let _ = ui.search_input.paste(text); ui.search_query = ui.search_input.text(); schedule_search(mut ui, 0) }
-    else if ui.inline_mode != .None && ui.inline_mode != .BoostPick { let _ = ui.compose_input.paste(text) }
+    else if ui.inline_mode != .None && ui.inline_mode != .BoostPick {
+        let _ = ui.compose_input.paste(text)
+        ui.mention_sel = 0; ui.mention_picked = false; ui.mention_dismissed = false; clear_saved_editor_draft(mut ui)
+    }
 }
 
 priv const CHORD_MODS: u8 = terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER | terminal.MOD_HYPER | terminal.MOD_META
@@ -619,11 +805,61 @@ priv fn handle_inline_key(mut ui: UiState, mut store: WorkspaceStore, code: u32,
         }
         return UiEffect {}
     }
-    if code == terminal.KEY_ESCAPE { ui.inline_mode = .None }
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    if ctrl && (code == 'e' || code == 'E') && supports_editor(ui.inline_mode) {
+        let req = prepare_editor_req(mut ui, store, ui.inline_mode, ui.compose_target_id, ui.compose_parent_id, ui.compose_vault_id, ui.compose_is_root_vault, ui.compose_input.text(), now_ms)
+        return UiEffect { editor: move req }
+    }
+    let has_mentions = supports_mentions(ui.inline_mode) && !ui.mention_dismissed
+    let mention_cands: Vec<BcPerson> = if has_mentions {
+        if active_mention_query(ui.compose_input.text(), ui.compose_input.caret()) is .Some((_, mq)) { mention_candidates(store, mq) } else { [] }
+    } else { [] }
+    if !mention_cands.is_empty() {
+        if code == terminal.KEY_TAB {
+            let _ = accept_mention_completion(mut ui, store)
+            return UiEffect {}
+        }
+        if code == terminal.KEY_DOWN || (ctrl && (code == 'n' || code == 'N')) {
+            ui.mention_sel = (clamp_sel(ui.mention_sel, mention_cands.len()) + 1) % mention_cands.len()
+            ui.mention_picked = true
+            return UiEffect {}
+        }
+        if code == terminal.KEY_UP || (ctrl && (code == 'p' || code == 'P')) {
+            let n = mention_cands.len()
+            ui.mention_sel = (clamp_sel(ui.mention_sel, n) + n - 1) % n
+            ui.mention_picked = true
+            return UiEffect {}
+        }
+        if code == terminal.KEY_ESCAPE {
+            ui.mention_dismissed = true; ui.mention_picked = false
+            return UiEffect {}
+        }
+        if code == terminal.KEY_ENTER && ui.mention_picked {
+            let _ = accept_mention_completion(mut ui, store)
+            return UiEffect {}
+        }
+    }
+    if code == terminal.KEY_ESCAPE { ui.inline_mode = .None; ui.mention_picked = false; ui.mention_dismissed = false }
     else if code == terminal.KEY_ENTER {
-        let text = ui.compose_input.text().trim(); let mode = ui.inline_mode; let tid = ui.compose_target_id; ui.inline_mode = .None
-        if !text.is_empty() || mode == .EditDue { return build_compose_mutation(mut ui, mut store, mode, tid, text, today, now_ms) }
-    } else { let _ = ui.compose_input.handle_key(tui.KeyEvent { code, mods }) }
+        let text = ui.compose_input.text().trim(); let mode = ui.inline_mode; let tid = ui.compose_target_id
+        if !ui.saved_editor_draft.is_empty() && ui.saved_editor_mode == mode && ui.saved_editor_target_id == tid {
+            let saved = ui.saved_editor_draft.clone()
+            let req = EditorReq {
+                mode, target_id: tid, parent_id: ui.saved_editor_parent_id,
+                vault_id: ui.saved_editor_vault_id, is_root_vault: ui.saved_editor_is_root,
+            }
+            ui.mention_picked = false; ui.mention_dismissed = false
+            return apply_editor_result(mut ui, mut store, req, 0, .Some(move saved), today, now_ms)
+        }
+        ui.inline_mode = .None; ui.mention_picked = false; ui.mention_dismissed = false
+        if !text.is_empty() || mode == .EditDue {
+            clear_saved_editor_draft(mut ui)
+            return build_compose_mutation(mut ui, mut store, mode, tid, text, today, now_ms)
+        }
+    } else if ui.compose_input.handle_key(tui.KeyEvent { code, mods }) == .Changed {
+        ui.mention_sel = 0; ui.mention_picked = false; ui.mention_dismissed = false
+        clear_saved_editor_draft(mut ui)
+    }
     UiEffect {}
 }
 
@@ -683,6 +919,7 @@ priv fn handle_side_panel_key(mut ui: UiState, mut store: WorkspaceStore, code: 
         if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person { start_compose(mut ui, .Comment, it.recording_id, now_ms) }
     } else if code == 'e' {
         if in_schedule_view(ui, store) { return handle_schedule_key(mut ui, mut store, 'e', 0, today, now_ms) }
+        if selected_doc_entry(ui, store) is .Some(de) && de.kind == .Document { begin_edit_document(mut ui, store, de.id, now_ms); return UiEffect {} }
         if selected_editable_kind(ui, store, today) is .Some((id, kind)) {
             if kind == .Message { begin_edit_message(mut ui, store, id, now_ms) } else { begin_edit_item(mut ui, store, id, kind, now_ms) }
         }
@@ -775,7 +1012,13 @@ priv fn handle_project_tool_key(mut ui: UiState, mut store: WorkspaceStore, open
             store.set_hill_dot_local(dot.id, next_pos); ui.set_toast(.Ok, "${dot.label} → ${next_pos}%", now_ms)
             return UiEffect { mutation: .Some(.UpdateHillDot { project_id: proj.id, todoset_id: ts_id, dot_id: dot.id, label: dot.label.clone(), prev_pos, next_pos, dots: store.cur_hill_chart.dots.clone() }) }
         }
-        .Schedule | .Docs => ()
+        .Docs => {
+            if code == 'a' { begin_add_document(mut ui, store, now_ms) }
+            else if code == 'e' {
+                if selected_doc_entry(ui, store) is .Some(de) && de.kind == .Document { begin_edit_document(mut ui, store, de.id, now_ms) }
+            }
+        }
+        .Schedule => ()
     }
     UiEffect {}
 }
@@ -1004,6 +1247,8 @@ pub fn handle_key_event(mut ui: UiState, mut store: WorkspaceStore, code: u32, m
         if ctrl && (code == 'b' || code == 'B') {
             ui.screen_mode = if ui.screen_mode == .Normal { .Half } else { .Normal }
             if ui.screen_mode == .Half && (ui.focus == .Workspace || ui.focus == .Projects) { ui.focus = .Main }
+        } else if ctrl && (code == 'e' || code == 'E') {
+            return open_direct_editor(mut ui, store, today, now_ms)
         }
         return UiEffect {}
     }
@@ -1090,27 +1335,44 @@ priv fn build_compose_mutation(mut ui: UiState, mut store: WorkspaceStore, mode:
             }
         }
         .AddMessage => {
-            let parts = text.split("|")
-            let subject = if !parts.is_empty() { parts[0].trim() } else { text.clone() }
-            let body = if parts.len() > 1 { plain_to_html(parts[1].trim()) } else { "" }
-            ui.set_toast(.Info, "Posting message…", now_ms); UiEffect { mutation: .Some(.CreateMessage { project_id: pid, board_id: target_id, subject, content: body }) }
+            let (subject, body_opt) = split_inline_title_body(text)
+            if subject.is_empty() { return UiEffect {} }
+            let body = if body_opt is .Some(b) && !b.is_empty() { markdown_to_html(b, store.people) } else { "" }
+            ui.set_toast(.Info, "Posting message…", now_ms)
+            UiEffect { mutation: .Some(.CreateMessage { project_id: pid, board_id: target_id, subject, content: body, draft: text.clone() }) }
         }
         .EditMessage => {
             let .Some(prev) = store.find_message(target_id) else { return UiEffect {} }
-            let parts = text.split("|")
-            let subject = if !parts.is_empty() { parts[0].trim() } else { text.clone() }
+            let (subject, body_opt) = split_inline_title_body(text)
             if subject.is_empty() { return UiEffect {} }
-            let body_opt: Option<str> = if parts.len() > 1 { .Some(plain_to_html(parts[1].trim())) } else { .None }
-            store.patch_message_local(target_id, subject, body_opt)
+            let html_opt: Option<str> = if body_opt is .Some(b) { .Some(markdown_to_html(b, store.people)) } else { .None }
+            store.patch_message_local(target_id, subject, html_opt)
             ui.set_toast(.Ok, "Updated message", now_ms)
-            UiEffect { mutation: .Some(.UpdateMessage { project_id: pid, msg_id: target_id, subject, content: move body_opt, prev_subject: prev.subject, prev_content: prev.content, draft: text.clone() }) }
+            UiEffect { mutation: .Some(.UpdateMessage { project_id: pid, msg_id: target_id, subject, content: move html_opt, prev_subject: prev.subject, prev_content: prev.content, draft: text.clone() }) }
+        }
+        .AddDocument => {
+            let (title, body_opt) = split_inline_title_body(text)
+            if title.is_empty() || target_id <= 0 { return UiEffect {} }
+            let body = if body_opt is .Some(b) && !b.is_empty() { markdown_to_html(b, store.people) } else { "" }
+            ui.set_toast(.Info, "Creating document…", now_ms)
+            UiEffect { mutation: .Some(.CreateDocument { project_id: pid, vault_id: target_id, is_root_vault: ui.compose_is_root_vault, title, content: body, draft: text.clone() }) }
+        }
+        .EditDocument => {
+            let vid = ui.compose_vault_id
+            let .Some(prev) = store.find_document(target_id, vid) else { return UiEffect {} }
+            let (title, body_opt) = split_inline_title_body(text)
+            if title.is_empty() { return UiEffect {} }
+            let html_opt: Option<str> = if body_opt is .Some(b) { .Some(markdown_to_html(b, store.people)) } else { .None }
+            store.patch_document_local(target_id, vid, title, html_opt)
+            ui.set_toast(.Ok, "Updated document", now_ms)
+            UiEffect { mutation: .Some(.UpdateDocument { project_id: pid, vault_id: vid, doc_id: target_id, title, content: move html_opt, prev_title: prev.title, prev_content: prev.content, draft: text.clone() }) }
         }
         .EditComment => {
             let rid = ui.compose_parent_id
             let prev_content = if store.details.get_cloned(rid) is .Some(det) {
                 for c in det.comments ?? [] { if c.id == target_id { break c.content.clone() } } else { "" }
             } else { "" }
-            let html = plain_to_html(text)
+            let html = markdown_to_html(text, store.people)
             store.patch_comment_local(rid, target_id, html)
             ui.set_toast(.Ok, "Updated comment", now_ms)
             UiEffect { mutation: .Some(.UpdateComment { recording_id: rid, comment_id: target_id, content: move html, prev_content, draft: text.clone() }) }
@@ -1118,17 +1380,28 @@ priv fn build_compose_mutation(mut ui: UiState, mut store: WorkspaceStore, mode:
         .Chat => {
             let .Some(p) = store.find_project(pid) else { return UiEffect {} }
             let .Some(ch) = p.find_tool("chat") else { return UiEffect {} }
-            ui.set_toast(.Info, "Sending…", now_ms); UiEffect { mutation: .Some(.PostChat { project_id: pid, chat_id: ch.id, content: text.clone() }) }
+            let (html, rich) = markdown_to_html_info(text, store.people)
+            let payload = if rich { move html } else { text.clone() }
+            ui.set_toast(.Info, "Sending…", now_ms)
+            UiEffect { mutation: .Some(.PostChat { project_id: pid, chat_id: ch.id, content: move payload, is_html: rich, draft: text.clone() }) }
         }
         .PingChat => {
             let url = for p in store.pings { if p.id == target_id { break p.lines_url.clone() } } else { "" }
-            if url.is_empty() { UiEffect {} } else { ui.set_toast(.Info, "Sending Ping…", now_ms); UiEffect { mutation: .Some(.PostPing { ping_id: target_id, lines_url: url, content: text.clone() }) } }
+            if url.is_empty() { return UiEffect {} }
+            let (html, rich) = markdown_to_html_info(text, store.people)
+            let payload = if rich { move html } else { text.clone() }
+            ui.set_toast(.Info, "Sending Ping…", now_ms)
+            UiEffect { mutation: .Some(.PostPing { ping_id: target_id, lines_url: url, content: move payload, is_html: rich, draft: text.clone() }) }
         }
-        .Comment => { ui.set_toast(.Info, "Posting comment…", now_ms); UiEffect { mutation: .Some(.AddComment { recording_id: target_id, content: plain_to_html(text) }) } }
+        .Comment => {
+            ui.set_toast(.Info, "Posting comment…", now_ms)
+            UiEffect { mutation: .Some(.AddComment { recording_id: target_id, content: markdown_to_html(text, store.people), draft: text.clone() }) }
+        }
         .CheckinReply => {
             let d = today.date
             let group_on = "${d.year}-${if d.month < 10 { "0" } else { "" }}${d.month}-${if d.day < 10 { "0" } else { "" }}${d.day}"
-            ui.set_toast(.Info, "Posting answer…", now_ms); UiEffect { mutation: .Some(.PostCheckinAnswer { question_id: target_id, content: plain_to_html(text), group_on }) }
+            ui.set_toast(.Info, "Posting answer…", now_ms)
+            UiEffect { mutation: .Some(.PostCheckinAnswer { question_id: target_id, content: markdown_to_html(text, store.people), group_on, draft: text.clone() }) }
         }
         .AddSchedule => {
             let (proj_id, sid) = target_schedule_tool(ui, store)
@@ -1153,7 +1426,98 @@ priv fn build_compose_mutation(mut ui: UiState, mut store: WorkspaceStore, mode:
     }
 }
 
-priv fn apply_mutation_rep(mut ui: UiState, mut store: WorkspaceStore, move rep: MutationRep, now_ms: i64) needs { HostBridge } {
+/// Pure handler for `$$EDITOR` exit: validates edits, converts Markdown + `@mentions` to Basecamp HTML, and builds the mutation.
+pub fn apply_editor_result(
+    mut ui: UiState, mut store: WorkspaceStore, req: EditorReq, exit_code: i32,
+    edited: Option<str>, today: Today, now_ms: i64
+) -> UiEffect {
+    if exit_code != 0 {
+        ui.set_toast(.Warn, "Editor exited with status ${exit_code} — draft kept", now_ms)
+        return UiEffect {}
+    }
+    let clean = strip_editor_comments(edited ?? "")
+    if clean.is_empty() {
+        ui.inline_mode = .None; ui.set_toast(.Info, "Editor cancelled (empty draft)", now_ms)
+        return UiEffect {}
+    }
+    if req.is_edit && clean == strip_editor_comments(req.seed) {
+        ui.inline_mode = .None; ui.set_toast(.Info, "No changes made", now_ms)
+        return UiEffect {}
+    }
+    ui.inline_mode = .None
+    ui.compose_target_id = req.target_id; ui.compose_parent_id = req.parent_id
+    ui.compose_vault_id = req.vault_id; ui.compose_is_root_vault = req.is_root_vault
+    clear_saved_editor_draft(mut ui)
+    let pid = ui.active_project_id
+    match req.mode {
+        .AddMessage => {
+            let (subject, body_md) = parse_titled_editor_doc(clean)
+            if subject.is_empty() { ui.set_toast(.Warn, "Message subject is empty — cancelled", now_ms); return UiEffect {} }
+            let html = if body_md.is_empty() { "" } else { markdown_to_html(body_md, store.people) }
+            let draft = if body_md.is_empty() { subject.clone() } else { "Subject: ${subject}\n\n${body_md}" }
+            ui.set_toast(.Info, "Posting message…", now_ms)
+            UiEffect { mutation: .Some(.CreateMessage { project_id: pid, board_id: req.target_id, subject, content: move html, draft: move draft }) }
+        }
+        .EditMessage => {
+            let .Some(prev) = store.find_message(req.target_id) else { return UiEffect {} }
+            let (subject, body_md) = parse_titled_editor_doc(clean)
+            if subject.is_empty() { ui.set_toast(.Warn, "Message subject is empty — cancelled", now_ms); return UiEffect {} }
+            let html = markdown_to_html(body_md, store.people)
+            let draft = if body_md.is_empty() { subject.clone() } else { "Subject: ${subject}\n\n${body_md}" }
+            store.patch_message_local(req.target_id, subject, .Some(html.clone()))
+            ui.set_toast(.Ok, "Updated message", now_ms)
+            UiEffect { mutation: .Some(.UpdateMessage { project_id: pid, msg_id: req.target_id, subject, content: .Some(move html), prev_subject: prev.subject, prev_content: prev.content, draft: move draft }) }
+        }
+        .AddDocument => {
+            let (title, body_md) = parse_titled_editor_doc(clean)
+            if title.is_empty() || req.vault_id <= 0 { ui.set_toast(.Warn, "Document title is empty — cancelled", now_ms); return UiEffect {} }
+            let html = if body_md.is_empty() { "" } else { markdown_to_html(body_md, store.people) }
+            let draft = if body_md.is_empty() { title.clone() } else { "Title: ${title}\n\n${body_md}" }
+            ui.set_toast(.Info, "Creating document…", now_ms)
+            UiEffect { mutation: .Some(.CreateDocument { project_id: pid, vault_id: req.vault_id, is_root_vault: req.is_root_vault, title, content: move html, draft: move draft }) }
+        }
+        .EditDocument => {
+            let .Some(prev) = store.find_document(req.target_id, req.vault_id) else { return UiEffect {} }
+            let (title, body_md) = parse_titled_editor_doc(clean)
+            if title.is_empty() { ui.set_toast(.Warn, "Document title is empty — cancelled", now_ms); return UiEffect {} }
+            let html = markdown_to_html(body_md, store.people)
+            let draft = if body_md.is_empty() { title.clone() } else { "Title: ${title}\n\n${body_md}" }
+            store.patch_document_local(req.target_id, req.vault_id, title, .Some(html.clone()))
+            ui.set_toast(.Ok, "Updated document", now_ms)
+            UiEffect { mutation: .Some(.UpdateDocument { project_id: pid, vault_id: req.vault_id, doc_id: req.target_id, title, content: .Some(move html), prev_title: prev.title, prev_content: prev.content, draft: move draft }) }
+        }
+        .Comment | .EditComment | .Chat | .PingChat | .CheckinReply =>
+            build_compose_mutation(mut ui, mut store, req.mode, req.target_id, clean, today, now_ms)
+        _ => UiEffect {}
+    }
+}
+
+priv fn run_external_editor(
+    mut ui: UiState, mut store: WorkspaceStore, mut rt: tui.Runtime<UiMsg>,
+    caps: terminal.Caps, req: EditorReq, now_ms: i64
+) -> UiEffect needs { HostBridge } {
+    if block_read_only(mut ui, now_ms) { return UiEffect {} }
+    ui.editor_seq += 1
+    let dir = if store.platform.cache_dir.is_empty() { "/tmp/lazycamp" } else { store.platform.cache_dir }
+    let tmp_path = "${dir}/drafts/lazycamp-${now_ms}-${ui.editor_seq}.md"
+    if !host_write_file_text(tmp_path, req.seed, 0x180i32) {
+        ui.set_toast(.Danger, "Could not create temp draft file", now_ms)
+        return UiEffect {}
+    }
+    HostBridge.term_leave_raw()
+    let rc = HostBridge.os_run_editor(tmp_path)
+    let edited = host_read_file_text(tmp_path)
+    let _ = host_delete_file(tmp_path)
+    let _ = HostBridge.term_enter_raw()
+    let (nc, nr) = host_term_size()
+    ui.term_cols = nc.to_u16(); ui.term_rows = nr.to_u16()
+    rt = tui.Runtime.new<UiMsg>(ui.term_cols, ui.term_rows, ui.palette.tui_theme.mode, caps, tui.RunConfig { title: "lazycamp" })
+    rt.set_theme(ui.palette.tui_theme.clone())
+    let finish_ms = host_wall_ms()
+    apply_editor_result(mut ui, mut store, req, rc, edited, today_in(ui.zone, finish_ms), finish_ms)
+}
+
+pub fn apply_mutation_rep(mut ui: UiState, mut store: WorkspaceStore, move rep: MutationRep, now_ms: i64) needs { HostBridge } {
     match move rep.outcome {
         .None => ()
         .Completed { todo_id, done, origin_col, title } => {
@@ -1207,11 +1571,37 @@ priv fn apply_mutation_rep(mut ui: UiState, mut store: WorkspaceStore, move rep:
                 ui.chat_scroll = 0; ui.set_toast(.Ok, "Sent Ping", now_ms)
             } else { restore_draft(mut ui, .PingChat, ping_id, draft, "Ping failed: ${rep.error}", now_ms) }
         }
-        .CreatedMessage { project_id, draft, message } => {
+        .CreatedMessage { project_id, board_id, draft, message } => {
             if rep.ok && message is .Some(m) {
                 store.cur_messages.push(move m); if store.loaded_project_id == project_id { store.sync_cur_into_cache() }
                 ui.set_toast(.Ok, "Message posted", now_ms)
-            } else { restore_draft(mut ui, .AddMessage, ui.compose_target_id, draft, "Message failed: ${rep.error}", now_ms) }
+            } else { restore_draft(mut ui, .AddMessage, board_id, draft, "Message failed: ${rep.error}", now_ms) }
+        }
+        .CreatedDocument { project_id, vault_id, is_root_vault, draft, doc } => {
+            if rep.ok && doc is .Some(d) {
+                let new_id = d.id
+                store.append_document_local(project_id, vault_id, is_root_vault, move d)
+                if ui.scope == .Project && ui.active_project_id == project_id && active_project_tool(ui, store) == .Docs {
+                    let cur_fid = open_folder_id(ui)
+                    if (is_root_vault && cur_fid == 0) || (!is_root_vault && cur_fid == vault_id) {
+                        ui.select_id(store, today_in(ui.zone, now_ms), new_id)
+                    }
+                }
+                ui.set_toast(.Ok, "Document created", now_ms)
+            } else {
+                ui.compose_vault_id = vault_id; ui.compose_is_root_vault = is_root_vault
+                restore_draft(mut ui, .AddDocument, vault_id, draft, "Document failed: ${rep.error}", now_ms)
+            }
+        }
+        .UpdatedDocument { project_id, vault_id, doc_id, prev_title, prev_content, draft, doc } => {
+            if rep.ok {
+                if doc is .Some(d) { store.patch_document_local(doc_id, vault_id, d.title, .Some(d.content)) }
+                if vault_id == 0 && store.loaded_project_id == project_id { store.sync_cur_into_cache() }
+            } else {
+                store.patch_document_local(doc_id, vault_id, prev_title, .Some(prev_content))
+                ui.compose_vault_id = vault_id; ui.compose_is_root_vault = vault_id == 0
+                restore_draft(mut ui, .EditDocument, doc_id, draft, "Could not update document: ${rep.error}", now_ms)
+            }
         }
         .AddedComment { recording_id, draft, comment } => {
             if rep.ok && comment is .Some(c) { store.append_comment_local(recording_id, move c); ui.set_toast(.Ok, "Comment posted", now_ms) }
@@ -1273,15 +1663,19 @@ priv fn apply_mutation_rep(mut ui: UiState, mut store: WorkspaceStore, move rep:
                 }
             }
         }
-        .UpdatedMessage { msg_id, prev_subject, prev_content, draft, .. } => {
-            if rep.ok { store.sync_cur_into_cache() }
-            else {
+        .UpdatedMessage { msg_id, prev_subject, prev_content, draft, message, .. } => {
+            if rep.ok {
+                if message is .Some(m) { store.patch_message_local(msg_id, m.subject, .Some(m.content)) }
+                store.sync_cur_into_cache()
+            } else {
                 store.patch_message_local(msg_id, prev_subject, .Some(prev_content))
                 restore_draft(mut ui, .EditMessage, msg_id, draft, "Could not update message: ${rep.error}", now_ms)
             }
         }
-        .UpdatedComment { recording_id, comment_id, prev_content, draft, .. } => {
-            if !rep.ok {
+        .UpdatedComment { recording_id, comment_id, prev_content, draft, comment } => {
+            if rep.ok {
+                if comment is .Some(c) { store.patch_comment_local(recording_id, comment_id, c.content) }
+            } else {
                 store.patch_comment_local(recording_id, comment_id, prev_content)
                 ui.compose_parent_id = recording_id
                 restore_draft(mut ui, .EditComment, comment_id, draft, "Could not update comment: ${rep.error}", now_ms)
@@ -1555,7 +1949,13 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                 if !ui.running { break }
                 if ev is .Key { code, mods, kind, .. } {
                     if kind == terminal.KEY_RELEASE { continue }
-                    queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, handle_key_event(mut ui, mut store, code, mods, now_ms)); dirty = true; continue
+                    let eff = handle_key_event(mut ui, mut store, code, mods, now_ms)
+                    if eff.editor is .Some(ed_req) {
+                        let after = run_external_editor(mut ui, mut store, mut rt, caps, ed_req, host_wall_ms())
+                        queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, move after)
+                        dirty = true; break
+                    }
+                    queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, move eff); dirty = true; continue
                 }
                 if ev is .Paste { span } {
                     let f = span.off.to_u64()
