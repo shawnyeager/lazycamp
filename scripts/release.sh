@@ -43,12 +43,17 @@ done
 (cd dist && sha256sum lazycamp-omarchy-linux-x86_64.tar.gz lazycamp.com > SHA256SUMS.txt)
 cat dist/SHA256SUMS.txt
 
+NATIVE_SIZE="$(du -h dist/lazycamp-omarchy-linux-x86_64 | awk '{print $1}')"
+APE_SIZE="$(du -h dist/lazycamp.com | awk '{print $1}')"
+
 NOTES_FILE="$(mktemp)"
 trap 'rm -f "$NOTES_FILE"' EXIT
 cat > "$NOTES_FILE" <<EOF
 ## lazycamp $TAG
 
-Unofficial open-source, lazygit-style terminal cockpit for Basecamp 5 — written in [Blood 0.0.28](https://blood.so) (\`3.7 MB\` native / \`9.8 MB\` fat dual-arch Cosmopolitan APE).
+Unofficial open-source, lazygit-style terminal cockpit for Basecamp 5 — written in [Blood 0.0.28](https://blood.so) (\`$NATIVE_SIZE\` native / \`$APE_SIZE\` fat dual-arch Cosmopolitan APE).
+
+See [CHANGELOG.md](https://github.com/shawnyeager/lazycamp/blob/master/CHANGELOG.md) for full release notes.
 
 ### Quick Install
 

@@ -2,6 +2,23 @@
 
 All notable changes to **lazycamp** will be documented in this file.
 
+## [0.2.0-alpha.1] - 2026-12-30
+
+### Added
+- **In-TUI Global Search & Jump-to-Context** ([#1](https://github.com/shawnyeager/lazycamp/issues/1), [#8](https://github.com/shawnyeager/lazycamp/pull/8)):
+  - Dedicated `[1]─Workspace → Search` view (`S` or unmatched query in `Ctrl+K`) querying Basecamp's `GET /search.json` with debounced typing, stale-response rejection, type filters (`All`, `To-dos`, `Cards`, `Messages`, `Docs` including files & folders, `Schedule`), and project scope toggle (`p`).
+  - `Enter` from Search and `f` from Assignments, Notifications, Calendar, Activity, and `[4]─Details` jump straight into the item's project, tool, nested folder, and selected row (with automatic parent project sync on first-open nested Docs).
+- **Editing, Due Dates, Fuzzy Assignees & Undoable Trash** ([#2](https://github.com/shawnyeager/lazycamp/issues/2), [#7](https://github.com/shawnyeager/lazycamp/pull/7)):
+  - Inline title/subject editing (`e`), edit-your-latest-comment (`E` in `[4]─Details`), quick due-date shorthand (`d`: `today`, `tmrw`, `+3d`, `+1w`, `YYYY-MM-DD`, or `clear`), fuzzy multi-select assignee picker (`A`, `Space` toggle, `Enter` save), and undoable trash/restore (`D` / `u` via `PUT /recordings/{id}/status/active.json`) with rollback on failure and `--read-only` guards.
+- **Multi-Line `$EDITOR` Authoring, Docs & `@mentions`** ([#3](https://github.com/shawnyeager/lazycamp/issues/3), [#9](https://github.com/shawnyeager/lazycamp/pull/9)):
+  - `Ctrl+E` cleanly suspends raw terminal mode, launches `$VISUAL` / `$EDITOR` on a `0600` temp Markdown file, converts Markdown (headings, lists, blockquotes, fenced/inline code, safe links, file attachment `sgid` round-trips) to Basecamp HTML, and repaints cleanly on exit.
+  - `@Name` completion (`Tab`, `↑`/`↓`, `Esc`) backed by cached `store.people`, expanding to Basecamp `<bc-attachment sgid="..."></bc-attachment>` mentions (including `content_type: "text/html"` in Campfire & Pings).
+  - Create (`a` / `Ctrl+E`) and edit (`e` / `Ctrl+E`) Basecamp Docs in root and nested vaults, plus safe multi-line draft preservation on non-zero editor exit, blank title/subject, or failed submission.
+
+### Changed
+- Recolored static fallback app icons (`assets/icon.svg`, `assets/icon-logo.svg`, and 256px PNGs) to Basecamp's live blue-green OKLCH palette (Omarchy live theme-adaptable icon templates unchanged).
+- Centered the bottom-right Braille sync spinner (`⠋⠙⠹⠸⠼⠴⠦⠧`) for clean vertical alignment and refreshed README screenshots.
+
 ## [0.1.0-alpha.1] - 2026-12-30
 
 First alpha release of **lazycamp** — an unofficial open-source, lazygit-style terminal cockpit for Basecamp 5 built with [Blood `0.0.28`](https://blood.so).
