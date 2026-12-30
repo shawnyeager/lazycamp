@@ -532,7 +532,15 @@ pub fn WorkspaceStore.apply_question_sync(mut s: WorkspaceStore, move p: Questio
 pub fn WorkspaceStore.apply_global_sync_partial(mut s: WorkspaceStore, move p: GlobalSyncPayload) {
     if move p.me is .Some(me) { s.me = move me; if !s.me.company.is_empty() && s.config.account_name.is_empty() { s.account_name = s.me.company.clone() } }
     if move p.projects is .Some(v) { s.projects = move v }
-    if move p.assignments is .Some(v) { s.assignments = move v }
+    if move p.assignments is .Some(v) {
+        for a in v {
+            if a.assignees_known && s.details.get_cloned(a.id) is .Some(det) {
+                det.assignees = .Some(a.assignees.clone())
+                s.details.insert(a.id, move det)
+            }
+        }
+        s.assignments = move v
+    }
     if move p.notifications is .Some(v) { s.notifications = move v; s.recount_unreads() }
     if move p.schedule is .Some(v) { s.global_schedule = move v }
     if move p.people is .Some(v) { s.people = move v }

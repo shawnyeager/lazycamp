@@ -785,6 +785,45 @@ test "pkg/tui edit, due-date, assignee picker, trash/undo, and read-only guard p
         let _ = handle_key_event(mut cold_ui, mut cold, terminal.KEY_ENTER, 0, NOW_MS)
         assert cold_ui.assign_tab == 3 && selected_id(cold_ui, cold, today_in(cold_ui.zone, NOW_MS)) == 701
 
+        // 5b. Fresh Assignments poll beats stale cur_todos & stale details; failed edits never clobber assignees_known or tab
+        cold.cur_todos = [BcTodo { id: 701, content: "Stale project copy", due_on: "2026-12-30", assignees: [BcPerson { id: 1, name: "Shawn Yeager" }] }]
+        cold.details.insert(701, ItemDetail { assignees: .Some([BcPerson { id: 1, name: "Shawn Yeager" }]) })
+        let carol = BcPerson { id: 3, name: "Carol Rivera" }
+        cold.people.push(carol.clone())
+        cold.apply_global_sync_partial(GlobalSyncPayload {
+            assignments: .Some([
+                BcAssignment { id: 701, title: "Renamed by teammate", kind: "todo", due_on: "2026-12-30", assignees: [BcPerson { id: 1, name: "Shawn Yeager" }, BcPerson { id: 2, name: "Maya Chen" }, carol], assignees_known: true },
+                BcAssignment { id: 702, title: "Unknown assignees", kind: "todo", due_on: "2026-12-30", assignees_known: false },
+            ]),
+        })
+        cold_ui.assign_tab = 2; cold_ui.set_sel(.Assignments, 0)
+        // Pressing 'A' on Assignments uses the fresh 3-person list, NOT stale cur_todos/details!
+        let _ = handle_key_event(mut cold_ui, mut cold, 'A', 0, NOW_MS)
+        assert cold_ui.overlay == .Assignees && cold_ui.assignee_picked == [1i64, 2, 3]
+        let eff_3 = handle_key_event(mut cold_ui, mut cold, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_3.mutation is .Some(.UpdateTodo { todo_id: 701, content: "Renamed by teammate", assignee_ids: .Some(ids3), .. }) && ids3 == [1i64, 2, 3]
+        // Failed due-date rollback returns from Upcoming (3) back to Today (2) with cursor still on 701
+        let _ = handle_key_event(mut cold_ui, mut cold, 'd', 0, NOW_MS)
+        cold_ui.compose_input.set_text("tmrw")
+        let _ = handle_key_event(mut cold_ui, mut cold, terminal.KEY_ENTER, 0, NOW_MS)
+        assert cold_ui.assign_tab == 3
+        apply_mutation_rep(mut cold_ui, mut cold, MutationRep {
+            ok: false, error: "HTTP 500",
+            outcome: .UpdatedTodo { project_id: 0, todo_id: 701, changed_due: true, changed_assignees: false, prev_title: "Renamed by teammate", prev_due: "2026-12-30", prev_assignees: [], draft: "tmrw", todo: .None },
+        }, NOW_MS)
+        assert cold_ui.assign_tab == 2 && selected_id(cold_ui, cold, today_in(cold_ui.zone, NOW_MS)) == 701
+        let _ = handle_key_event(mut cold_ui, mut cold, terminal.KEY_ESCAPE, 0, NOW_MS)
+        // Failed title rollback on 702 (assignees_known=false) does NOT mark assignees known as []
+        apply_mutation_rep(mut cold_ui, mut cold, MutationRep {
+            ok: false, error: "HTTP 500",
+            outcome: .UpdatedTodo { project_id: 0, todo_id: 702, changed_due: false, changed_assignees: false, prev_title: "Unknown assignees", prev_due: "2026-12-30", prev_assignees: [], draft: "bad", todo: .None },
+        }, NOW_MS)
+        let _ = handle_key_event(mut cold_ui, mut cold, terminal.KEY_ESCAPE, 0, NOW_MS)
+        assert !(cold.find_assignment(702) ?? BcAssignment {}).assignees_known
+        let _ = handle_key_event(mut cold_ui, mut cold, 'j', 0, NOW_MS)
+        let _ = handle_key_event(mut cold_ui, mut cold, 'A', 0, NOW_MS)
+        assert cold_ui.overlay == .None && cold_ui.toast_msg.contains("Loading current assignees")
+
         // 6. Read-only mode blocks e, d, A, and D cleanly
         let ro = UiState { scope: .Assignments, active_project_id: 49254752, read_only: true }
         let ro_keys: Vec<u32> = ['e', 'd', 'A', 'D']

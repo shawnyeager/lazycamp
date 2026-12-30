@@ -175,17 +175,31 @@ priv fn toggle_picked_assignee(mut ui: UiState, person_id: i64) {
     else if person_id > 0 { ui.assignee_picked.push(person_id) }
 }
 
-priv fn item_snapshot(store: WorkspaceStore, id: i64, kind: TrashKind) -> (str, str, Vec<BcPerson>, bool) {
+priv fn item_snapshot(scope: Scope, store: WorkspaceStore, id: i64, kind: TrashKind) -> (str, str, Vec<BcPerson>, bool) {
+    if scope == .Assignments {
+        if store.find_assignment(id) is .Some(a) {
+            if a.assignees_known { return (a.title, a.due_on, a.assignees, true) }
+            if store.details.get_cloned(id) is .Some(det) && det.assignees is .Some(ps) {
+                return (a.title, a.due_on, move ps, true)
+            }
+            if kind == .Card {
+                if store.find_card(id) is .Some(c) { return (a.title, a.due_on, c.assignees, true) }
+            } else if store.find_todo(id) is .Some(td) {
+                return (a.title, a.due_on, td.assignees, true)
+            }
+            return (a.title, a.due_on, [], false)
+        }
+    }
     if kind == .Card {
         if store.find_card(id) is .Some(c) { return (c.title, c.due_on, c.assignees, true) }
     } else if store.find_todo(id) is .Some(td) {
         return (td.content, td.due_on, td.assignees, true)
     }
     if store.find_assignment(id) is .Some(a) {
+        if a.assignees_known { return (a.title, a.due_on, a.assignees, true) }
         if store.details.get_cloned(id) is .Some(det) && det.assignees is .Some(ps) {
             return (a.title, a.due_on, move ps, true)
         }
-        if a.assignees_known { return (a.title, a.due_on, a.assignees, true) }
         return (a.title, a.due_on, [], false)
     }
     ("", "", [], false)
@@ -193,7 +207,7 @@ priv fn item_snapshot(store: WorkspaceStore, id: i64, kind: TrashKind) -> (str, 
 
 priv fn begin_edit_item(mut ui: UiState, store: WorkspaceStore, id: i64, kind: TrashKind, now_ms: i64) {
     if id <= 0 || block_read_only(mut ui, now_ms) { return }
-    let (title, _, _, _) = item_snapshot(store, id, kind)
+    let (title, _, _, _) = item_snapshot(ui.scope, store, id, kind)
     if title.is_empty() { return }
     ui.compose_target_id = id; ui.compose_target_kind = kind; ui.compose_input.set_text(move title)
     ui.inline_mode = if kind == .Card { .EditCard } else { .EditTodo }
@@ -201,14 +215,14 @@ priv fn begin_edit_item(mut ui: UiState, store: WorkspaceStore, id: i64, kind: T
 
 priv fn begin_edit_due(mut ui: UiState, store: WorkspaceStore, id: i64, kind: TrashKind, now_ms: i64) {
     if id <= 0 || block_read_only(mut ui, now_ms) { return }
-    let (_, due_on, _, _) = item_snapshot(store, id, kind)
+    let (_, due_on, _, _) = item_snapshot(ui.scope, store, id, kind)
     ui.compose_target_id = id; ui.compose_target_kind = kind; ui.compose_input.set_text(move due_on)
     ui.inline_mode = .EditDue
 }
 
 priv fn begin_assignee_picker(mut ui: UiState, store: WorkspaceStore, id: i64, kind: TrashKind, now_ms: i64) {
     if id <= 0 || block_read_only(mut ui, now_ms) { return }
-    let (title, _, cur_assignees, known) = item_snapshot(store, id, kind)
+    let (title, _, cur_assignees, known) = item_snapshot(ui.scope, store, id, kind)
     if title.is_empty() { return }
     if !known {
         ui.detail_open = true
@@ -229,7 +243,7 @@ priv fn commit_assignees(mut ui: UiState, mut store: WorkspaceStore, now_ms: i64
     let id = ui.assignee_target_id; let kind = ui.assignee_target_kind; let ids = ui.assignee_picked.clone()
     ui.overlay = .None; ui.assignee_input.clear(); ui.assignee_sel = 0; ui.assignee_scroll = 0
     if id <= 0 { return UiEffect {} }
-    let (title, prev_due, prev_assignees, _) = item_snapshot(store, id, kind)
+    let (title, prev_due, prev_assignees, _) = item_snapshot(ui.scope, store, id, kind)
     if title.is_empty() { return UiEffect {} }
     let people = store.people_by_ids(ids)
     let pid = ui.active_project_id
@@ -848,7 +862,7 @@ priv fn build_compose_mutation(mut ui: UiState, mut store: WorkspaceStore, mode:
     match mode {
         .AddTodo => { ui.set_toast(.Info, "Adding to-do…", now_ms); UiEffect { mutation: .Some(.CreateTodo { project_id: pid, todolist_id: target_id, path: store.todo_create_path(pid, target_id), content: text.clone() }) } }
         .EditTodo => {
-            let (prev_title, prev_due, prev_assignees, _) = item_snapshot(store, target_id, .Todo)
+            let (prev_title, prev_due, prev_assignees, _) = item_snapshot(ui.scope, store, target_id, .Todo)
             store.patch_todo_local(target_id, text, .None, .None)
             ui.set_toast(.Ok, "Updated to-do", now_ms)
             UiEffect { mutation: .Some(.UpdateTodo { project_id: pid, todo_id: target_id, content: text.clone(), due_on: .None, assignee_ids: .None, prev_title, prev_due, prev_assignees, draft: text.clone() }) }
@@ -858,7 +872,7 @@ priv fn build_compose_mutation(mut ui: UiState, mut store: WorkspaceStore, mode:
             if cid <= 0 { UiEffect {} } else { ui.set_toast(.Info, "Adding card…", now_ms); UiEffect { mutation: .Some(.CreateCard { project_id: pid, col_id: cid, title: text.clone() }) } }
         }
         .EditCard => {
-            let (prev_title, prev_due, prev_assignees, _) = item_snapshot(store, target_id, .Card)
+            let (prev_title, prev_due, prev_assignees, _) = item_snapshot(ui.scope, store, target_id, .Card)
             store.patch_card_local(target_id, text, .None, .None)
             ui.set_toast(.Ok, "Updated card", now_ms)
             UiEffect { mutation: .Some(.UpdateCard { project_id: pid, card_id: target_id, title: text.clone(), due_on: .None, assignee_ids: .None, prev_title, prev_due, prev_assignees, draft: text.clone() }) }
@@ -870,7 +884,7 @@ priv fn build_compose_mutation(mut ui: UiState, mut store: WorkspaceStore, mode:
                 return UiEffect {}
             }
             let kind = ui.compose_target_kind
-            let (prev_title, prev_due, prev_assignees, _) = item_snapshot(store, target_id, kind)
+            let (prev_title, prev_due, prev_assignees, _) = item_snapshot(ui.scope, store, target_id, kind)
             if prev_title.is_empty() { return UiEffect {} }
             let msg = if iso.is_empty() { "Cleared due date" } else { "Due date → ${iso}" }
             ui.set_toast(.Ok, msg, now_ms)
@@ -1039,7 +1053,12 @@ priv fn apply_mutation_rep(mut ui: UiState, mut store: WorkspaceStore, move rep:
         .UpdatedTodo { todo_id, changed_due, changed_assignees, prev_title, prev_due, prev_assignees, draft, .. } => {
             if rep.ok { store.persist_assignments(); store.sync_cur_into_cache() }
             else {
-                store.patch_todo_local(todo_id, prev_title, .Some(prev_due), .Some(move prev_assignees))
+                store.patch_todo_local(
+                    todo_id, prev_title,
+                    if changed_due { .Some(prev_due) } else { .None },
+                    if changed_assignees { .Some(move prev_assignees) } else { .None },
+                )
+                if changed_due { follow_assignment_due_tab(mut ui, store, today_in(ui.zone, now_ms), todo_id) }
                 if changed_assignees { ui.set_toast(.Danger, "Could not update assignees: ${rep.error}", now_ms) }
                 else {
                     ui.compose_target_kind = .Todo
@@ -1050,7 +1069,12 @@ priv fn apply_mutation_rep(mut ui: UiState, mut store: WorkspaceStore, move rep:
         .UpdatedCard { card_id, changed_due, changed_assignees, prev_title, prev_due, prev_assignees, draft, .. } => {
             if rep.ok { store.persist_assignments(); store.sync_cur_into_cache() }
             else {
-                store.patch_card_local(card_id, prev_title, .Some(prev_due), .Some(move prev_assignees))
+                store.patch_card_local(
+                    card_id, prev_title,
+                    if changed_due { .Some(prev_due) } else { .None },
+                    if changed_assignees { .Some(move prev_assignees) } else { .None },
+                )
+                if changed_due { follow_assignment_due_tab(mut ui, store, today_in(ui.zone, now_ms), card_id) }
                 if changed_assignees { ui.set_toast(.Danger, "Could not update assignees: ${rep.error}", now_ms) }
                 else {
                     ui.compose_target_kind = .Card

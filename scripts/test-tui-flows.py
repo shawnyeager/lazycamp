@@ -699,6 +699,7 @@ def edit_due_assign_trash_and_undo(t, api):
     t.see("Could not update to-do", 2.5)
     t.key("Escape")
     t.see("Task 00 renamed")
+    assert "doomed" not in t.screen(), "rolled-back title suffix remained on screen"
     t.key("D")
     t.see("Could not trash", 2.5)
     t.see("Task 00 renamed")
