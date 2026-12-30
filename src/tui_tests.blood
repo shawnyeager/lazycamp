@@ -836,13 +836,16 @@ test "pkg/tui edit, due-date, assignee picker, trash/undo, and read-only guard p
 
 test "pkg/tui global search, debounce/seq, jump-to-context, and read-only pass craft gates" {
     provide { HostBridge, std.sys.Host } {
-        // 1. Target inference covers all recording kinds + comment parent resolution
+        // 1. Target inference covers all recording kinds, Kanban::Step, Activity URLs, and Comment parent resolution
         assert infer_jump_target("Todo", "", "https://app.basecamp.com/1/buckets/10/todos/501", 501, 0) == (.Todos, 501)
         assert infer_jump_target("Kanban::Card", "", "https://app.basecamp.com/1/buckets/10/card_tables/cards/650", 650, 0) == (.CardTable, 650)
+        assert infer_jump_target("Kanban::Step", "Todo", "https://app.basecamp.com/1/buckets/10/todos/501", 777, 501) == (.Todos, 501)
         assert infer_jump_target("Message", "", "", 700, 0) == (.Messages, 700)
         assert infer_jump_target("Document", "", "", 400, 0) == (.Docs, 400)
         assert infer_jump_target("Schedule::Entry", "", "", 500, 0) == (.Schedule, 500)
         assert infer_jump_target("Comment", "Message", "https://app.basecamp.com/1/buckets/10/messages/700#__recording_9", 9, 700) == (.Messages, 700)
+        assert infer_jump_target("", "", "https://app.basecamp.com/1/buckets/10/todos/504", 0, 0) == (.Todos, 504)
+        assert search_tab_types(4) == ["Document", "Attachment", "Vault"]
 
         let store = make_fixture_store()
         store.loaded_project_id = 49254752
@@ -874,9 +877,14 @@ test "pkg/tui global search, debounce/seq, jump-to-context, and read-only pass c
         let _ = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
         assert ui.inline_mode == .None && ui.search_dirty && ui.search_typed_ms == 0
 
+        // Stale SearchRep (older seq) is rejected without replacing current results
+        let cur_seq = ui.search_seq
+        assert !apply_search_rep(mut ui, mut store, SearchRep { req: SearchReq { query: "old", seq: cur_seq - 1 }, results: [] })
+        assert store.search_results.len() == 2
+
         // Tabs cycle search_tab and 'p' toggles project bucket scope
         let _ = handle_key_event(mut ui, mut store, ']', 0, NOW_MS)
-        assert ui.search_tab == 1 && search_tab_type(ui.search_tab) == "Todo"
+        assert ui.search_tab == 1 && search_tab_types(ui.search_tab) == ["Todo"]
         let _ = handle_key_event(mut ui, mut store, 'p', 0, NOW_MS)
         assert ui.search_bucket_id == 49254752
         let _ = handle_key_event(mut ui, mut store, 'p', 0, NOW_MS)
@@ -887,10 +895,21 @@ test "pkg/tui global search, debounce/seq, jump-to-context, and read-only pass c
         assert ui.scope == .Project && ui.active_project_id == 49254752
         assert active_project_tool(ui, store) == .CardTable && ui.card_col == 1
         assert selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 802
-        assert eff_jump.sync is .Some(.Project { .. }) && ui.pending_jump is .Some(PendingJump { project_id: 49254752, tool: .CardTable, recording_id: 802 })
+        assert eff_jump.sync is .Some(.Project { .. }) && ui.pending_jump is .Some(PendingJump { project_id: 49254752, tool: .CardTable, recording_id: 802, folder_id: 0 })
         // Applying pending jump after async project sync preserves exact selection and clears pending_jump
         assert apply_pending_jump(mut ui, store, today_in(ui.zone, NOW_MS))
         assert ui.pending_jump.is_none() && selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 802
+
+        // 4b. Nested Document jump pushes parent folder, syncs Folder, and selects nested doc when folder arrives
+        ui.scope = .Search; ui.set_sel(.Search, 0)
+        store.search_results = [
+            BcSearchResult { id: 499, title: "Nested doc", kind: "Document", project_id: 49254752, project_name: "Northstar", parent_id: 41, parent_title: "Strategy", parent_type: "Vault", app_url: "https://3.basecamp.com/1/buckets/49254752/documents/499" },
+        ]
+        let eff_nested = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert eff_nested.sync is .Some(.Folder { folder_id: 41 }) && open_folder_id(ui) == 41
+        store.apply_folder_sync(FolderSyncPayload { folder_id: 41, documents: .Some([BcDocument { id: 498, title: "Other" }, BcDocument { id: 499, title: "Nested doc" }]) })
+        assert apply_pending_jump(mut ui, store, today_in(ui.zone, NOW_MS))
+        assert selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 499
 
         // 5. Ctrl+K with non-matching query jumps straight into Search Basecamp
         let _ = handle_key_event(mut ui, mut store, 'k', terminal.MOD_CTRL, NOW_MS)
@@ -899,12 +918,16 @@ test "pkg/tui global search, debounce/seq, jump-to-context, and read-only pass c
         let _ = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
         assert ui.overlay == .None && ui.scope == .Search && ui.search_query == "webhook" && ui.search_dirty && ui.search_typed_ms == 0
 
-        // 6. 'f' jumps from Assignments, Notifications, Calendar, and Activity into Northstar
+        // 6. 'f' jumps from Assignments, Calendar, and Activity (using recording URL id, NOT event id!) into Northstar
         ui.scope = .Assignments; ui.set_sel(.Assignments, 0)
         let eff_a = handle_key_event(mut ui, mut store, 'f', 0, NOW_MS)
         assert ui.scope == .Project && ui.active_project_id == 49254752 && eff_a.sync.is_some()
         ui.scope = .Calendar
         let eff_c = handle_key_event(mut ui, mut store, 'f', 0, NOW_MS)
         assert ui.scope == .Project && ui.active_project_id == 49254752 && active_project_tool(ui, store) == .Schedule && eff_c.sync.is_some()
+        store.activity = [BcActivityEvent { id: 99999, kind: "Todo", action: "completed", target: "Send release notes", project_id: 49254752, project_name: "Northstar", app_url: "https://3.basecamp.com/1/buckets/49254752/todos/504" }]
+        ui.scope = .Activity; ui.set_sel(.Activity, 0)
+        let eff_act = handle_key_event(mut ui, mut store, 'f', 0, NOW_MS)
+        assert ui.scope == .Project && eff_act.sync.is_some() && selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 504
     }
 }

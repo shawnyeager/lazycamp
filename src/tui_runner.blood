@@ -429,16 +429,26 @@ priv fn apply_jump_selection(mut ui: UiState, store: WorkspaceStore, proj: BcPro
     }
 }
 
+pub fn apply_search_rep(mut ui: UiState, mut store: WorkspaceStore, move rep: SearchRep) -> bool {
+    if rep.req.seq != ui.search_seq { return false }
+    ui.search_loading = false
+    store.apply_search(move rep)
+    ui.set_sel(.Search, 0)
+    ui.list_scroll = 0
+    true
+}
+
 pub fn apply_pending_jump(mut ui: UiState, store: WorkspaceStore, today: Today) -> bool {
     let .Some(pj) = ui.pending_jump else { return false }
     if ui.scope != .Project || ui.active_project_id != pj.project_id { ui.pending_jump = .None; return false }
+    if pj.folder_id > 0 && open_folder_id(ui) != pj.folder_id { ui.pending_jump = .None; return false }
     let .Some(proj) = store.find_project(pj.project_id) else { ui.pending_jump = .None; return false }
     apply_jump_selection(mut ui, store, proj, pj.tool, pj.recording_id, today)
     ui.pending_jump = .None
     true
 }
 
-priv fn jump_to_context(mut ui: UiState, mut store: WorkspaceStore, project_id: i64, tool: ProjectTool, recording_id: i64, today: Today, now_ms: i64) -> UiEffect {
+priv fn jump_to_context(mut ui: UiState, mut store: WorkspaceStore, project_id: i64, tool: ProjectTool, recording_id: i64, folder_id: i64, folder_title: str, today: Today, now_ms: i64) -> UiEffect {
     if project_id <= 0 {
         ui.set_toast(.Info, "No project linked to this item (press o for Basecamp)", now_ms)
         return UiEffect {}
@@ -451,10 +461,20 @@ priv fn jump_to_context(mut ui: UiState, mut store: WorkspaceStore, project_id: 
     if (store.projects.find_index { p => p.id == project_id }) is .Some(pi) { ui.project_sel = pi }
     ui.folder_path.clear(); ui.reset_project_sels(); ui.focus = .Main
     let _ = store.activate_cached_project(project_id)
+    let root_vault_id = (proj.find_tool("vault") ?? BcDockTool {}).id
+    let nested_fid = if tool == .Docs && folder_id > 0 && folder_id != root_vault_id { folder_id } else { 0i64 }
+    if nested_fid > 0 {
+        ui.folder_path.push(Folder { id: nested_fid, title: if folder_title.is_empty() { "Folder #${nested_fid}" } else { folder_title.clone() } })
+    }
     apply_jump_selection(mut ui, store, proj, tool, recording_id, today)
-    ui.pending_jump = .Some(PendingJump { project_id, tool, recording_id })
-    ui.set_toast(.Ok, "Jumped to ${fit_str(proj.name, 26)} · ${tool_label(tool)}", now_ms)
-    UiEffect { sync: .Some(.Project { proj }) }
+    ui.pending_jump = .Some(PendingJump { project_id, tool, recording_id, folder_id: nested_fid })
+    let found_now = recording_id <= 0 || selected_id(ui, store, today) == recording_id
+    ui.set_toast(if found_now { .Ok } else { .Info }, "${if found_now { "Jumped to" } else { "Opening" }} ${fit_str(proj.name, 26)} · ${tool_label(tool)}", now_ms)
+    if nested_fid > 0 {
+        UiEffect { sync: .Some(.Folder { folder_id: nested_fid }) }
+    } else {
+        UiEffect { sync: .Some(.Project { proj }) }
+    }
 }
 
 priv fn jump_from_selected_context(mut ui: UiState, mut store: WorkspaceStore, today: Today, now_ms: i64) -> UiEffect {
@@ -463,33 +483,36 @@ priv fn jump_from_selected_context(mut ui: UiState, mut store: WorkspaceStore, t
             if store.search_results.is_empty() { return UiEffect {} }
             let r = store.search_results[clamp_sel(ui.sel(.Search), store.search_results.len())].clone()
             let (tool, tid) = infer_jump_target(r.kind, r.parent_type, r.app_url, r.id, r.parent_id)
-            jump_to_context(mut ui, mut store, r.project_id, tool, tid, today, now_ms)
+            let (fid, ftitle, target_id) = if r.kind == "Vault" { (r.id, r.title.clone(), 0i64) }
+                else if tool == .Docs && r.parent_id > 0 { (r.parent_id, r.parent_title.clone(), tid) }
+                else { (0i64, "", tid) }
+            jump_to_context(mut ui, mut store, r.project_id, tool, target_id, fid, ftitle, today, now_ms)
         }
         .Assignments => {
             let items = visible_assignments(ui, store, today)
             if items.is_empty() { return UiEffect {} }
             let a = items[clamp_sel(ui.sel(.Assignments), items.len())].clone()
             let (tool, tid) = infer_jump_target(a.kind, "", a.app_url, a.id, 0)
-            jump_to_context(mut ui, mut store, a.project_id, tool, tid, today, now_ms)
+            jump_to_context(mut ui, mut store, a.project_id, tool, tid, 0, "", today, now_ms)
         }
         .Notifications => {
             let items = visible_notifications(ui, store)
             if items.is_empty() { return UiEffect {} }
             let n = items[clamp_sel(ui.sel(.Notifications), items.len())].clone()
             let (tool, tid) = infer_jump_target(n.kind, "", n.app_url, n.recording_id, 0)
-            jump_to_context(mut ui, mut store, n.project_id, tool, tid, today, now_ms)
+            jump_to_context(mut ui, mut store, n.project_id, tool, tid, 0, "", today, now_ms)
         }
         .Calendar => {
             let .Some(ev) = selected_schedule_entry(ui, store, today) else { return UiEffect {} }
             let (tool, tid) = if ev.kind == "due" { infer_jump_target("Todo", "", ev.app_url, ev.id, 0) } else { (ProjectTool.Schedule, ev.id) }
-            jump_to_context(mut ui, mut store, ev.project_id, tool, tid, today, now_ms)
+            jump_to_context(mut ui, mut store, ev.project_id, tool, tid, 0, "", today, now_ms)
         }
         .Activity => {
             let items = visible_activity(ui, store)
             if items.is_empty() { return UiEffect {} }
             let ev = items[clamp_sel(ui.sel(.Activity), items.len())].clone()
-            let (tool, tid) = infer_jump_target(ev.kind, "", ev.app_url, ev.id, 0)
-            jump_to_context(mut ui, mut store, ev.project_id, tool, tid, today, now_ms)
+            let (tool, tid) = infer_jump_target(ev.kind, "", ev.app_url, 0, 0)
+            jump_to_context(mut ui, mut store, ev.project_id, tool, tid, 0, "", today, now_ms)
         }
         _ => UiEffect {}
     }
@@ -1457,19 +1480,18 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                     }
                     .Project { payload } => {
                         let k = payload.project_id; store.apply_project_sync(move payload)
-                        if ui.pending_jump is .Some(pj) && pj.project_id == k { jumped = apply_pending_jump(mut ui, store, today) }
+                        if ui.pending_jump is .Some(pj) && pj.project_id == k && pj.folder_id == 0 { jumped = apply_pending_jump(mut ui, store, today) }
                         .Some(k)
                     }
-                    .Folder { payload } => { let k = -payload.folder_id; store.apply_folder_sync(move payload); .Some(k) }
+                    .Folder { payload } => {
+                        let fid = payload.folder_id; store.apply_folder_sync(move payload)
+                        if ui.pending_jump is .Some(pj) && pj.folder_id == fid && fid > 0 { jumped = apply_pending_jump(mut ui, store, today) }
+                        .Some(-fid)
+                    }
                     .Ping { payload } => { let k = -10_000_000_000 - payload.ping_id; store.apply_ping_sync(move payload); .Some(k) }
                     .Question { payload } => { let k = -20_000_000_000 - payload.question_id; store.apply_question_sync(move payload); .Some(k) }
                     .Detail { rep: d } => { detail_in_flight = false; store.apply_detail(move d); .None }
-                    .Search { rep: srep } => {
-                        if srep.req.seq == ui.search_seq {
-                            ui.search_loading = false; store.apply_search(move srep); ui.set_sel(.Search, 0); ui.list_scroll = 0
-                        }
-                        .None
-                    }
+                    .Search { rep: srep } => { let _ = apply_search_rep(mut ui, mut store, move srep); .None }
                     .Mutation { rep: mrep } => {
                         if ui.pending_writes > 0 { ui.pending_writes -= 1 }
                         if !mrep.fresh_tokens.is_empty() { let _ = req_ch.try_send(.MergeFresh { tokens: mrep.fresh_tokens.clone() }) }
@@ -1490,7 +1512,7 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                     ui.search_dirty = false; ui.search_loading = false; store.search_results.clear(); store.search_error = ""
                     dirty = true
                 } else {
-                    let req = SearchReq { query: q, kind: search_tab_type(ui.search_tab), bucket_id: ui.search_bucket_id, seq: ui.search_seq }
+                    let req = SearchReq { query: q, types: search_tab_types(ui.search_tab), bucket_id: ui.search_bucket_id, seq: ui.search_seq }
                     if search_ch.try_send(move req).is_ok() { ui.search_dirty = false; ui.search_loading = true; dirty = true }
                 }
             }

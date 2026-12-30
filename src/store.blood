@@ -37,7 +37,7 @@ pub struct PingSyncPayload { pub ping_id: i64 = 0, pub error: str = "", pub line
 pub struct QuestionSyncPayload { pub question_id: i64 = 0, pub error: str = "", pub answers: Option<Vec<BcQuestionAnswer>> = .None, pub synced_ms: i64 = 0 }
 @derive(Copy) pub struct DetailReq { pub recording_id: i64 = 0, pub body_at: BodySource = .Here, pub has_comments: bool = false, pub asked_ms: i64 = 0 }
 pub struct DetailRep { pub req: DetailReq = DetailReq {}, pub error: str = "", pub body: Option<(str, Vec<BcSubtask>)> = .None, pub assignees: Option<Vec<BcPerson>> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None }
-pub struct SearchReq { pub query: str = "", pub kind: str = "", pub bucket_id: i64 = 0, pub seq: u64 = 0 }
+pub struct SearchReq { pub query: str = "", pub types: Vec<str> = [], pub bucket_id: i64 = 0, pub seq: u64 = 0 }
 pub struct SearchRep { pub req: SearchReq = SearchReq {}, pub results: Vec<BcSearchResult> = [], pub error: str = "" }
 pub struct ItemDetail { pub body: Option<(str, Vec<BcSubtask>)> = .None, pub assignees: Option<Vec<BcPerson>> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None, pub error: str = "", pub stale: bool = false, pub body_asked: bool = false, pub commented_ms: i64 = 0 }
 
@@ -427,7 +427,7 @@ pub fn fetch_detail_with(mut api: ApiClient, req: DetailReq) -> DetailRep needs 
 
 pub fn fetch_search_with(mut api: ApiClient, move req: SearchReq) -> SearchRep needs { HostBridge } {
     api.offline = false
-    let res = api.search_recordings(req.query, req.kind, req.bucket_id)
+    let res = api.search_recordings(req.query, req.types, req.bucket_id)
     if res is .Some(items) {
         SearchRep { req: move req, results: move items, error: "" }
     } else {

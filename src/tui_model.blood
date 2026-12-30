@@ -13,7 +13,7 @@ namespace lazycamp
 @derive(Copy, Eq) pub enum ListKind { None, Assignments, Notifications, Calendar, Pings, Activity, People, Search, Todos, Cards, Messages, Schedule, Checkins, Docs, HillDots }
 
 @derive(Copy, Eq)
-pub struct PendingJump { pub project_id: i64 = 0, pub tool: ProjectTool = .Todos, pub recording_id: i64 = 0 }
+pub struct PendingJump { pub project_id: i64 = 0, pub tool: ProjectTool = .Todos, pub recording_id: i64 = 0, pub folder_id: i64 = 0 }
 
 @derive(Copy, Eq)
 pub enum UiMsg {
@@ -125,25 +125,35 @@ pub fn workspace_row_from_scope(s: Scope) -> Option<u64> {
     match s { .Assignments => .Some(0), .Notifications => .Some(1), .Calendar => .Some(2), .Pings => .Some(3), .Activity => .Some(4), .People => .Some(5), .Search => .Some(6), .Project => .None }
 }
 
-pub fn search_tab_type(tab: u64) -> str {
-    match tab % 6 { 1 => "Todo", 2 => "Kanban::Card", 3 => "Message", 4 => "Document", 5 => "Schedule::Entry", _ => "" }
+pub fn search_tab_types(tab: u64) -> Vec<str> {
+    match tab % 6 {
+        1 => ["Todo"]
+        2 => ["Kanban::Card"]
+        3 => ["Message"]
+        4 => ["Document", "Attachment", "Vault"]
+        5 => ["Schedule::Entry"]
+        _ => []
+    }
 }
 
 pub fn search_kind_label(kind: str) -> str {
     match kind {
-        "Todo" | "todo" => "To-do", "Kanban::Card" | "card" => "Card", "Message" => "Message"
-        "Document" => "Doc", "Upload" => "File", "Schedule::Entry" | "event" | "occurrence" => "Event"
+        "Todo" | "todo" => "To-do", "Kanban::Card" | "card" => "Card", "Kanban::Step" => "Step", "Message" => "Message"
+        "Document" => "Doc", "Upload" | "Attachment" => "File", "Vault" => "Folder", "Schedule::Entry" | "event" | "occurrence" => "Event"
         "Comment" => "Comment", "Chat::Lines::Text" | "Chat::Line" => "Campfire", "Question" | "Question::Answer" => "Check-in"
         _ => if kind.is_empty() { "Item" } else { kind.clone() }
     }
 }
 
 pub fn infer_jump_target(kind: str, parent_type: str, app_url: str, id: i64, parent_id: i64) -> (ProjectTool, i64) {
-    let is_comment = kind == "Comment" || app_url.contains("/comments/")
-    let target_id = if is_comment {
-        if parent_id > 0 { parent_id } else { url_last_id(app_url) }
-    } else if id > 0 { id } else { url_last_id(app_url) }
-    let eff_kind = if is_comment && !parent_type.is_empty() { parent_type } else { kind }
+    let url_id = url_last_id(app_url)
+    let is_child = kind == "Comment" || kind == "Kanban::Step" || app_url.contains("/comments/")
+    let target_id = if is_child {
+        if parent_id > 0 { parent_id } else if url_id > 0 { url_id } else { id }
+    } else if url_id > 0 && parent_id > 0 && url_id == parent_id {
+        parent_id
+    } else if id > 0 { id } else { url_id }
+    let eff_kind = if is_child && !parent_type.is_empty() { parent_type } else { kind }
     if app_url.contains("/card_tables/cards/") { return (.CardTable, target_id) }
     if app_url.contains("/todos/") { return (.Todos, target_id) }
     if app_url.contains("/messages/") { return (.Messages, target_id) }
@@ -155,7 +165,7 @@ pub fn infer_jump_target(kind: str, parent_type: str, app_url: str, id: i64, par
         "Kanban::Card" | "card" => .CardTable
         "Message" => .Messages
         "Schedule::Entry" | "event" | "occurrence" => .Schedule
-        "Document" | "Upload" | "Vault" => .Docs
+        "Document" | "Upload" | "Attachment" | "Vault" => .Docs
         "Chat::Lines::Text" | "Chat::Line" => .Campfire
         "Question" | "Question::Answer" => .Checkins
         _ => .Todos

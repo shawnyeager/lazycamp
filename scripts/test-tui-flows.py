@@ -93,7 +93,8 @@ def routes(base):
         "/chats/800/lines.json": [{"id": 801, "content": "Hey Ada ping hello", "type": "Chat::Lines::Text",
                                    "creator": BOB, "created_at": "2026-01-10T03:00:00Z"}],
         "/reports/progress.json": [{"id": 850, "action": "completed", "target": "Launch checklist",
-                                    "creator": BOB, "bucket": BUCKET, "created_at": "2026-01-10T03:00:00Z"}],
+                                    "creator": BOB, "bucket": BUCKET, "created_at": "2026-01-10T03:00:00Z",
+                                    "app_url": f"{APP}/todos/3002"}],
         "/projects.json": [{"id": 100, "name": "Harbor", "status": "active", "dock": dock}],
         "/my/assignments.json": {"priorities": [], "non_priorities": list(ASSIGN)},
         "/my/readings.json": {"unreads": [note(1, "Unread note", unread=True)],
@@ -136,6 +137,7 @@ def routes(base):
             for c, n, k in [(61, "Triage", "Kanban::Triage"), (62, "Doing", "Kanban::Column"), (63, "Done", "Kanban::DoneColumn")]]},
         "/card_tables/lists/61/cards.json": [card(600 + i, f"Card {i:02d}", 61) for i in range(20)],
         "/card_tables/lists/62/cards.json": [card(650, "Existing card", 62)],
+        "/card_tables/cards/650.json": card(650, "Existing card", 62),
         "/card_tables/cards/2000.json": card(2000, "Shauna lead", 61),
         "/card_tables/columns/61.json": {"id": 61, "parent": {"id": 60, "type": "Kanban::Board"}},
         "/questionnaires/90/questions.json": [{"id": 901, "title": "What did you ship today?", "paused": False,
@@ -189,26 +191,29 @@ class Api:
                     return self.send(200, [todo(4000 + pg, f"Page {pg:02d} todo")], hdrs)
                 if p == "/search.json":
                     query = (q.get("q", [""])[0]).lower()
-                    kind = q.get("type", [""])[0]
-                    bid = int(q.get("bucket_id", ["0"])[0] or "0")
+                    kinds = q.get("type_names[]", []) + q.get("type", [])
+                    bids = [int(x) for x in (q.get("bucket_ids[]", []) + q.get("bucket_id", [])) if x.isdigit()]
                     corpus = [
-                        {"id": 3002, "type": "Todo", "title": "Direct todo", "description": "<p>Direct todo body</p>",
+                        {"id": 3002, "type": "Todo", "title": "Direct todo", "plain_text_content": "Direct <em>todo</em> body",
                          "bucket": BUCKET, "parent": {"id": 20, "title": "Launch", "type": "Todolist"},
                          "creator": ME, "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/todos/3002", "comments_count": 1},
-                        {"id": 650, "type": "Kanban::Card", "title": "Existing card", "description": "<p>Card body 650</p>",
+                        {"id": 777, "type": "Kanban::Step", "title": "Step inside direct", "plain_text_content": "Sub-step detail",
+                         "bucket": BUCKET, "parent": {"id": 3002, "title": "Direct todo", "type": "Todo"},
+                         "creator": BOB, "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/todos/3002", "comments_count": 0},
+                        {"id": 650, "type": "Kanban::Card", "title": "Existing card", "plain_text_content": "Card body 650",
                          "bucket": BUCKET, "parent": {"id": 62, "title": "Doing", "type": "Kanban::Column"},
                          "creator": BOB, "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/card_tables/cards/650", "comments_count": 0},
-                        {"id": 400, "type": "Document", "title": "Root doc 00", "content_excerpt": "First needle appears here.",
-                         "bucket": BUCKET, "parent": {"id": 40, "title": "Docs & Files", "type": "Vault"},
-                         "creator": BOB, "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/documents/400", "comments_count": 0},
-                        {"id": 500, "type": "Schedule::Entry", "title": "Breakfast", "description": "<p>Morning sync</p>",
+                        {"id": 499, "type": "Document", "title": "Nested doc", "plain_text_content": "Deep <em>strategy</em> note",
+                         "bucket": BUCKET, "parent": {"id": 41, "title": "Strategy", "type": "Vault"},
+                         "creator": BOB, "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/documents/499", "comments_count": 0},
+                        {"id": 500, "type": "Schedule::Entry", "title": "Breakfast", "plain_text_content": "Morning sync",
                          "bucket": BUCKET, "parent": {"id": 50, "title": "Schedule", "type": "Schedule"},
                          "creator": ME, "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/schedule_entries/500", "comments_count": 0},
                     ]
                     out = [r for r in corpus
-                           if (not query or query in r["title"].lower() or query in r.get("description", "").lower() or query in r.get("content_excerpt", "").lower())
-                           and (not kind or r["type"] == kind)
-                           and (not bid or r["bucket"]["id"] == bid)]
+                           if (not query or query in r["title"].lower() or query in r.get("plain_text_content", "").lower())
+                           and (not kinds or r["type"] in kinds)
+                           and (not bids or r["bucket"]["id"] in bids)]
                     return self.send(200, out)
                 if p in api.routes:
                     return self.send(200, api.routes[p])
@@ -761,28 +766,39 @@ def global_search_and_jump_to_context(t, api):
     # 2. Switch type filter tab to Cards (All -> To-dos -> Cards) and jump with Enter straight to Harbor Card Table -> Doing -> Existing card
     t.key("]", "]")
     t.see("Existing card")
+    t.see("Card body 650")
     t.key("Enter")
-    t.see("Jumped to Harbor")
     t.see("Doing")
     t.see("Existing card")
     assert "Existing card" in t.selected(), f"expected Existing card selected after jump: {t.selected()}"
 
-    # 3. Ctrl+K with a non-matching query ("needle") jumps straight into Global Search and finds Root doc 00
+    # 3. Ctrl+K with a non-matching query ("strategy") finds Nested doc (via plain_text_content with <em> stripped),
+    #    and Enter opens Harbor -> Docs › Strategy -> Nested doc selected!
     t.key("C-k")
-    t.type("needle")
+    t.type("strategy")
     t.key("Enter")
-    t.see("Root doc 00")
-    t.see("[Doc]")
-    # Enter jumps to Harbor Docs with Root doc 00 selected
+    t.see("Nested doc")
+    t.see("Deep strategy note")
     t.key("Enter")
-    t.see("Jumped to Harbor")
-    t.see("Root doc 00")
+    t.see("Docs › Strategy")
+    t.see("Nested doc")
+    assert "Nested doc" in t.selected(), f"expected Nested doc selected after nested folder jump: {t.selected()}"
 
-    # 4. Jump-to-context ('f') from Notifications straight into Harbor
-    t.workspace_row(1)
-    t.see("Unread note")
+    # 4. Kanban::Step search hit jumps cleanly to its parent todo (Direct todo, NOT Loose todo)
+    t.key("C-k")
+    t.type("Sub-step")
+    t.key("Enter")
+    t.see("Step inside direct")
+    t.key("Enter")
+    t.see("Direct todo")
+    assert "Direct todo" in t.selected(), f"expected parent Direct todo selected for Kanban::Step: {t.selected()}"
+
+    # 5. Jump-to-context ('f') from Activity uses recording URL id (3002 -> Direct todo, NOT event id 850 -> Loose todo)
+    t.workspace_row(4)
+    t.see("Launch checklist")
     t.key("f")
-    t.see("Jumped to Harbor")
+    t.see("Direct todo")
+    assert "Direct todo" in t.selected(), f"expected Direct todo selected after Activity jump: {t.selected()}"
 
 
 def run_custom_env_checks(api):
