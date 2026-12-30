@@ -32,10 +32,11 @@ def day(n):
     return (TODAY + dt.timedelta(days=n)).isoformat()
 
 
-def todo(i, title, parent=20, due=None, body=None):
+def todo(i, title, parent=20, due=None, body=None, assignees=None):
     return {"id": i, "content": title, "title": title, "type": "todo", "completed": False, "due_on": due,
             "description": f"<p>{body or f'Body of {title}'} <a href='https://example.com/ext/{i}'>Zone of genius</a></p>",
             "has_description": True, "comments_count": 1,
+            "assignees": [ME, BOB] if assignees is None else assignees,
             "bucket": BUCKET, "parent": {"id": parent, "title": "Launch"}, "app_url": f"{APP}/todos/{i}"}
 
 
@@ -209,7 +210,7 @@ class Api:
                 api.writes.append((self.command, p, body))
                 if api.wfail:
                     return self.send(500, {})
-                if re.search(r"completion|moves|unreads|status/trashed", p):
+                if re.search(r"completion|moves|unreads|status/trashed|status/active", p):
                     return self.send(204, None)
                 self.send(201, dict(body, id=9999, creator=ME, created_at="2026-02-01T00:00:00Z"))
 
@@ -636,6 +637,90 @@ def universal_slash_search_in_documents_and_panes(t, api):
     t.type("Harb")
     t.see("Harbor")
     t.key("Escape")
+
+
+@check
+def edit_due_assign_trash_and_undo(t, api):
+    t.see("Task 00")
+    t.wait("Syncing", gone=True)
+    # 1. Edit Task 00 title inline via 'e'
+    t.key("e")
+    t.type(" renamed")
+    t.key("Enter")
+    t.see("Task 00 renamed")
+    end = time.time() + 3.0
+    while not any(w[0] == "PUT" and w[1] == "/todos/1000.json" for w in api.writes) and time.time() < end:
+        time.sleep(0.05)
+    assert any(w[0] == "PUT" and w[1] == "/todos/1000.json" and w[2].get("content") == "Task 00 renamed" for w in api.writes), api.writes
+
+    # 2. Quick due-date shorthand via 'd' -> clear + 'tmrw'
+    t.key("d")
+    t.key("C-u")
+    t.type("tmrw")
+    t.key("Enter")
+    t.see("Tmrw")
+    end = time.time() + 3.0
+    while not any(w[0] == "PUT" and w[1] == "/todos/1000.json" and w[2].get("due_on") == day(1) for w in api.writes) and time.time() < end:
+        time.sleep(0.05)
+    assert any(w[0] == "PUT" and w[1] == "/todos/1000.json" and w[2].get("due_on") == day(1) for w in api.writes), api.writes
+
+    # 3. Cold-start Assignments assignee picker preserves BOTH Ada (1) and Bob (2) and sends notify=true
+    t.key("A")
+    t.see("Assignees (2 selected)")
+    t.key("Enter")
+    t.see("Assigned")
+    end = time.time() + 3.0
+    while not any(w[0] == "PUT" and w[1] == "/todos/1000.json" and w[2].get("assignee_ids") == [1, 2] and w[2].get("notify") is True for w in api.writes) and time.time() < end:
+        time.sleep(0.05)
+    assert any(w[0] == "PUT" and w[1] == "/todos/1000.json" and w[2].get("assignee_ids") == [1, 2] and w[2].get("notify") is True for w in api.writes), api.writes
+
+    # 4. Trash via 'D' + Undo restore via 'u'
+    t.key("D")
+    t.see("Trashed")
+    assert "Task 00 renamed" not in t.selected()
+    end = time.time() + 3.0
+    while not any(w[0] == "PUT" and w[1] == "/recordings/1000/status/trashed.json" for w in api.writes) and time.time() < end:
+        time.sleep(0.05)
+    assert any(w[0] == "PUT" and w[1] == "/recordings/1000/status/trashed.json" for w in api.writes), api.writes
+
+    t.key("u")
+    t.see("Restored")
+    t.see("Task 00 renamed")
+    end = time.time() + 3.0
+    while not any(w[0] == "PUT" and w[1] == "/recordings/1000/status/active.json" for w in api.writes) and time.time() < end:
+        time.sleep(0.05)
+    assert any(w[0] == "PUT" and w[1] == "/recordings/1000/status/active.json" for w in api.writes), api.writes
+
+    # 4b. HTTP 500 write rollback on edit (restores draft & original title) and trash (restores item)
+    api.wfail = True
+    t.key("e")
+    t.type(" doomed")
+    t.key("Enter")
+    t.see("Could not update to-do", 2.5)
+    t.key("Escape")
+    t.see("Task 00 renamed")
+    assert "doomed" not in t.screen(), "rolled-back title suffix remained on screen"
+    t.key("D")
+    t.see("Could not trash", 2.5)
+    t.see("Task 00 renamed")
+    api.wfail = False
+
+    # 5. Edit Card 00 title and clear due date in Harbor -> Card Table (tab 4)
+    t.project(4)
+    t.see("Card 00")
+    t.key("e")
+    t.type(" edited")
+    t.key("Enter")
+    t.see("Card 00 edited")
+    t.key("d")
+    t.key("C-u")
+    t.type("clear")
+    t.key("Enter")
+    t.see("Cleared due date")
+    end = time.time() + 3.0
+    while not any(w[0] == "PUT" and w[1] == "/card_tables/cards/600.json" and "due_on" in w[2] and w[2]["due_on"] is None for w in api.writes) and time.time() < end:
+        time.sleep(0.05)
+    assert any(w[0] == "PUT" and w[1] == "/card_tables/cards/600.json" and "due_on" in w[2] and w[2]["due_on"] is None for w in api.writes), api.writes
 
 
 def run_custom_env_checks(api):

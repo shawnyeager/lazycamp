@@ -118,6 +118,7 @@ pub fn draw_lazycamp(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceSt
             .Palette => draw_palette_overlay(mut v, mut ui, store)
             .Help => draw_help_overlay(mut v, mut ui)
             .Links => draw_links_overlay(mut v, mut ui, store, today)
+            .Assignees => draw_assignees_overlay(mut v, mut ui, store)
             .Campfire => draw_campfire_overlay(mut v)
             .None => ()
         }
@@ -370,6 +371,13 @@ priv fn draw_empty_list(mut v: tui.View<UiMsg>, ui: UiState, store: WorkspaceSto
 
 priv fn draw_assignments_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
     let th = v.theme(); let items = visible_assignments(ui, store, today); let sel = clamp_sel(ui.sel(.Assignments), items.len())
+    if ui.focus != .Detail && (ui.inline_mode == .EditTodo || ui.inline_mode == .EditCard) {
+        draw_inline_input(mut v, "edit_assign", "Edit title", mut ui.compose_input, "Updated title")
+        v.spacer(.fixed(1), .fixed(1))
+    } else if ui.focus != .Detail && ui.inline_mode == .EditDue {
+        draw_inline_input(mut v, "edit_due", "Due date", mut ui.compose_input, "today, tmrw, +3d, +1w, YYYY-MM-DD, clear")
+        v.spacer(.fixed(1), .fixed(1))
+    }
     if items.is_empty() {
         let title = match ui.assign_tab % 5 { 1 => "Nothing overdue", 2 => "Nothing due today", 3 => "Nothing upcoming", 4 => "No completed items", _ => "All caught up" }
         draw_empty_list(mut v, ui, store, "assignments", title, "Press [ or ] to switch tab, or R to sync"); return
@@ -485,6 +493,12 @@ priv fn draw_project_todos(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
         let list = if (store.cur_todolists.find_index { tl => tl.id == ui.compose_target_id }) is .Some(at) { list_title(store.cur_todolists[at]) } else { "To-dos" }
         draw_inline_input(mut v, "add_todo", "Add to ${fit_str(list, 22)}", mut ui.compose_input, "What needs to be done?")
         v.spacer(.fixed(1), .fixed(1))
+    } else if ui.focus != .Detail && ui.inline_mode == .EditTodo {
+        draw_inline_input(mut v, "edit_todo", "Edit to-do", mut ui.compose_input, "Updated to-do title")
+        v.spacer(.fixed(1), .fixed(1))
+    } else if ui.focus != .Detail && ui.inline_mode == .EditDue {
+        draw_inline_input(mut v, "edit_due", "Due date", mut ui.compose_input, "today, tmrw, +3d, +1w, YYYY-MM-DD, clear")
+        v.spacer(.fixed(1), .fixed(1))
     }
     if items.is_empty() { draw_empty_list(mut v, ui, store, "to-dos", "No open to-dos", "Press a to add a to-do"); return }
     v.scroll("todos_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
@@ -527,6 +541,12 @@ priv fn draw_project_cards(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
 
     if ui.inline_mode == .AddCard {
         draw_inline_input(mut v, "add_card", "Add to ${cols[csel].title}", mut ui.compose_input, "Card title")
+        v.spacer(.fixed(1), .fixed(1))
+    } else if ui.focus != .Detail && ui.inline_mode == .EditCard {
+        draw_inline_input(mut v, "edit_card", "Edit card", mut ui.compose_input, "Updated card title")
+        v.spacer(.fixed(1), .fixed(1))
+    } else if ui.focus != .Detail && ui.inline_mode == .EditDue {
+        draw_inline_input(mut v, "edit_due", "Due date", mut ui.compose_input, "today, tmrw, +3d, +1w, YYYY-MM-DD, clear")
         v.spacer(.fixed(1), .fixed(1))
     }
     if cols.len() > vis {
@@ -586,6 +606,9 @@ priv fn draw_project_messages(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wo
     if ui.inline_mode == .AddMessage {
         draw_inline_input(mut v, "add_msg", "New message", mut ui.compose_input, "Subject (or Subject | Body)")
         v.spacer(.fixed(1), .fixed(1))
+    } else if ui.focus != .Detail && ui.inline_mode == .EditMessage {
+        draw_inline_input(mut v, "edit_msg", "Edit message", mut ui.compose_input, "Subject (or Subject | New body)")
+        v.spacer(.fixed(1), .fixed(1))
     }
     let msgs = visible_messages(ui, store)
     if msgs.is_empty() { draw_empty_list(mut v, ui, store, "messages", "No messages on this board", "Press a to post a message or [ or ] to switch tools"); return }
@@ -626,7 +649,7 @@ priv fn draw_schedule_view(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
         let sel_d = format_iso_date(effective_cal_date(ui, today))
         draw_inline_input(mut v, "add_sched", "New event (${sel_d})", mut ui.compose_input, "Summary (or Summary | 09:30-10:30)")
         v.spacer(.fixed(1), .fixed(1))
-    } else if ui.inline_mode == .EditSchedule {
+    } else if ui.focus != .Detail && ui.inline_mode == .EditSchedule {
         draw_inline_input(mut v, "edit_sched", "Edit event", mut ui.compose_input, "Summary | YYYY-MM-DD HH:MM-HH:MM")
         v.spacer(.fixed(1), .fixed(1))
     }
@@ -1055,6 +1078,12 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
         draw_detail_search_bar(mut v, mut ui)
         if ui.inline_mode == .Comment {
             v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "comment_box", "Comment", mut ui.compose_input, "Write a comment")
+        } else if ui.inline_mode == .EditComment {
+            v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "edit_comment_box", "Edit comment", mut ui.compose_input, "Updated comment")
+        } else if ui.focus == .Detail && (ui.inline_mode == .EditTodo || ui.inline_mode == .EditCard || ui.inline_mode == .EditMessage || ui.inline_mode == .EditSchedule) {
+            v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "detail_edit_box", "Edit", mut ui.compose_input, "Updated title")
+        } else if ui.focus == .Detail && ui.inline_mode == .EditDue {
+            v.spacer(.fixed(1), .fixed(1)); draw_inline_input(mut v, "detail_due_box", "Due date", mut ui.compose_input, "today, tmrw, +3d, +1w, YYYY-MM-DD, clear")
         } else if ui.inline_mode == .BoostPick {
             v.spacer(.fixed(1), .fixed(1))
             v.row(width: .Fill, height: .fixed(1), gap: 1, background: th.raised, padding: .x(1)) { v =>
@@ -1151,51 +1180,69 @@ priv fn hints_width(hints: Vec<(str, str)>) -> u64 {
 priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
     if ui.overlay == .Campfire { return [("Any key", "return to cockpit")] }
     if ui.overlay == .Help { return [("Type", "filter"), ("↑/↓", "scroll"), ("Esc", "close")] }
+    if ui.overlay == .Assignees { return [("↑/↓", "move"), ("Space", "toggle"), ("Enter", "save"), ("Esc", "cancel")] }
     if ui.overlay == .Palette || ui.overlay == .Links { return [("↑/↓", "select"), ("Enter", "open"), ("Esc", "close")] }
     if ui.inline_mode == .BoostPick { return [("1-8", "pick boost"), ("Esc", "cancel")] }
     if ui.inline_mode != .None { return [("Enter", "confirm"), ("Esc", "cancel")] }
+    let has_undo = ui.last_completed > 0 || ui.last_trashed.is_some()
     let hints: Vec<(str, str)> = match ui.focus {
         .Workspace => [("j/k", "switch"), ("Enter", "open"), ("/", "search"), ("1-4", "panel"), ("+", "zoom")]
         .Projects => [("j/k", "project"), ("Enter", "open"), ("/", "filter"), ("1-4", "panel"), ("+", "zoom")]
         .Detail => {
             let h: Vec<(str, str)> = [("j/k", "scroll"), ("/", "search")]
             if !ui.detail_search_query.is_empty() { h.push(("n/N", "match")) }
-            h.append_move([("c", "comment"), ("b", "boost"), ("o", "Basecamp"), ("O", "links"), ("+", "zoom"), ("Esc", "back")]); h
+            h.append_move([("c", "comment"), ("e", "edit"), ("b", "boost"), ("o", "Basecamp"), ("O", "links"), ("Esc", "back")]); h
         }
         .Main => match ui.scope {
             .Assignments => {
-                let h: Vec<(str, str)> = [("j/k", "move"), ("Space", "complete")]
-                if ui.last_completed > 0 { h.push(("u", "undo")) }
-                h.append_move([("[ ]", "tab"), ("/", "filter"), ("c", "comment"), ("+", "zoom")]); h
+                let h: Vec<(str, str)> = [("j/k", "move"), ("Space", "done")]
+                if has_undo { h.push(("u", "undo")) }
+                h.append_move([("e/d/A", "edit/due/assign"), ("D", "trash"), ("[ ]", "tab"), ("/", "filter")]); h
             }
             .Notifications => [("j/k", "move"), ("e", "read"), ("[ ]", "tab"), ("/", "filter"), ("o", "browser"), ("+", "zoom")]
             .Calendar => if ui.cal_tab % 2 == 0 {
-                [("h/j/k/l", "day/wk"), ("< >", "month"), ("t", "today"), ("a", "add"), ("e/D", "edit/del"), ("[ ]", "agenda")]
+                let h: Vec<(str, str)> = [("h/j/k/l", "day/wk"), ("< >", "month"), ("t", "today"), ("a", "add"), ("e/D", "edit/del")]
+                if has_undo { h.push(("u", "undo")) }
+                h.push(("[ ]", "agenda")); h
             } else {
-                [("j/k", "move"), ("a", "add"), ("e/D", "edit/del"), ("[ ]", "calendar"), ("/", "filter")]
+                let h: Vec<(str, str)> = [("j/k", "move"), ("a", "add"), ("e/D", "edit/del")]
+                if has_undo { h.push(("u", "undo")) }
+                h.append_move([("[ ]", "calendar"), ("/", "filter")]); h
             }
             .Pings => [("j/k", "move"), ("i", "reply"), ("l", "thread"), ("/", "filter")]
             .Activity | .People => [("j/k", "move"), ("l", "details"), ("/", "filter"), ("+", "zoom")]
             .Project => match active_project_tool(ui, store) {
                 .Todos => {
-                    let h: Vec<(str, str)> = [("j/k", "move"), ("Space", "complete")]
-                    if ui.last_completed > 0 { h.push(("u", "undo")) }
-                    h.append_move([("a", "add"), ("[ ]", "tool"), ("/", "filter"), ("+", "zoom")]); h
+                    let h: Vec<(str, str)> = [("j/k", "move"), ("Space", "done")]
+                    if has_undo { h.push(("u", "undo")) }
+                    h.append_move([("a", "add"), ("e/d/A", "edit/due/assign"), ("D", "trash"), ("[ ]", "tool")]); h
                 }
-                .CardTable => [("h/l", "col"), ("j/k", "card"), ("H/L", "move"), ("a", "add"), ("/", "filter"), ("Enter", "detail"), ("[ ]", "tool")]
+                .CardTable => {
+                    let h: Vec<(str, str)> = [("h/l", "col"), ("H/L", "move"), ("a", "add"), ("e/d/A", "edit/due/assign"), ("D", "trash")]
+                    if has_undo { h.push(("u", "undo")) }
+                    h.push(("[ ]", "tool")); h
+                }
                 .Campfire => [("i", "message"), ("j/k", "scroll"), ("/", "search"), ("[ ]", "tool"), ("+", "zoom")]
                 .HillChart => [("j/k", "dot"), ("H/L", "nudge ±5%"), ("/", "filter"), ("[ ]", "tool")]
                 .Checkins => [("j/k", "question"), ("r", "answer"), ("/", "filter"), ("[ ]", "tool")]
-                .Messages => [("j/k", "move"), ("a", "new"), ("c", "comment"), ("/", "filter"), ("[ ]", "tool")]
+                .Messages => {
+                    let h: Vec<(str, str)> = [("j/k", "move"), ("a", "new"), ("e", "edit"), ("D", "trash")]
+                    if has_undo { h.push(("u", "undo")) }
+                    h.append_move([("c", "comment"), ("[ ]", "tool")]); h
+                }
                 .Docs => {
                     let h: Vec<(str, str)> = [("j/k", "move"), ("Enter", "open")]
                     if !ui.folder_path.is_empty() { h.push(("Esc", "up")) }
                     h.append_move([("[ ]", "tool"), ("/", "filter")]); h
                 }
                 .Schedule => if ui.cal_tab % 2 == 0 {
-                    [("h/j/k/l", "day/wk"), ("< >", "month"), ("t", "today"), ("v", "agenda"), ("a", "add"), ("e/D", "edit/del"), ("[ ]", "tool")]
+                    let h: Vec<(str, str)> = [("h/j/k/l", "day/wk"), ("< >", "month"), ("t", "today"), ("v", "agenda"), ("a", "add"), ("e/D", "edit/del")]
+                    if has_undo { h.push(("u", "undo")) }
+                    h.push(("[ ]", "tool")); h
                 } else {
-                    [("j/k", "move"), ("v", "calendar"), ("a", "add"), ("e/D", "edit/del"), ("/", "filter"), ("[ ]", "tool")]
+                    let h: Vec<(str, str)> = [("j/k", "move"), ("v", "calendar"), ("a", "add"), ("e/D", "edit/del")]
+                    if has_undo { h.push(("u", "undo")) }
+                    h.append_move([("/", "filter"), ("[ ]", "tool")]); h
                 }
             }
         }
@@ -1318,6 +1365,37 @@ priv fn draw_links_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
                 }
                 v.on_click(.OpenLink { idx: i })
                 if is_sel { ui.marks.link_row = v.last_node_index() }
+            }
+        }
+    }
+}
+
+priv fn draw_assignees_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore) {
+    let th = v.theme(); let people = filtered_assignee_people(ui, store); let sel = clamp_sel(ui.assignee_sel, people.len())
+    let max_rows = if v.height() > 12u16 { std.num.min((v.height() - 11u16).to_u64(), 16) } else { 5 }
+    let title = "Assignees (${ui.assignee_picked.len()} selected)"
+    tui.kit.modal(mut v, "assignees", title, .{ width: .Fixed(58), height: .Hug, anchor: .Center, padding: .xy(2, 1) }) { v =>
+        if !ui.assignee_target_title.is_empty() {
+            v.row(width: .Fill, height: .fixed(1)) { v =>
+                v.text_untrusted(fit_str(ui.assignee_target_title, 34), width: .Fill, foreground: th.quiet.foreground, cut: .Right)
+                v.text("Space toggle · Enter save", foreground: th.faint.foreground)
+            }
+        }
+        tui.text_input_themed(mut v, "assignee_in", mut ui.assignee_input, "Filter people by name…", .{ width: .Fill, background: th.raised, placeholder_color: th.faint.foreground })
+        v.divider(axis: .Horizontal, foreground: th.border)
+        if people.is_empty() { v.text("No matching people", foreground: th.faint.foreground); return }
+        v.scroll("assignee_list", width: .Fill, height: .fixed(std.num.clamp(people.len(), 1, max_rows).to_u16()), offset_y: ui.assignee_scroll, scrollbar: false) { v =>
+            for i in 0..people.len() {
+                let p = people[i]; let is_sel = i == sel; let picked = ui.assignee_picked.contains(p.id)
+                v.row_keyed("ap_${p.id}_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: if is_sel { th.selected } else { th.overlay }, hover_background: th.selected) { v =>
+                    v.text(if is_sel { "▸" } else { " " }, foreground: th.accent.foreground)
+                    v.text(if picked { "[✓]" } else { "[ ]" }, foreground: if picked { th.ok.foreground } else { th.faint.foreground }, bold: picked)
+                    v.text_untrusted(p.initials(), width: .fixed(2), foreground: th.accent.foreground, bold: is_sel || picked)
+                    v.text_untrusted(p.name, width: .Fill, foreground: if is_sel || picked { th.title.foreground } else { th.text.foreground }, bold: is_sel, cut: .Right)
+                    if !p.title.is_empty() { v.text_untrusted(p.title, width: .fixed(14), align: .End, foreground: th.faint.foreground, cut: .Right) }
+                }
+                v.on_click(.ToggleAssignee { person_id: p.id })
+                if is_sel { ui.marks.assignee_row = v.last_node_index() }
             }
         }
     }

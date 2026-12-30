@@ -437,12 +437,14 @@ pub fn decode_readings(json: str) -> Vec<BcNotification> {
 }
 
 priv fn read_assignment(n: std.json.DocNode) -> BcAssignment {
+    let assignees_known = if n.get("assignees") is .Some(v) { v.is_array() } else { false }
     BcAssignment {
         id: jd_int(n, "id"), title: jd_str2(n, "content", "title"), kind: jd_str(n, "type"),
         project_id: jd_sub_int(n, "bucket", "id"), project_name: jd_sub_str(n, "bucket", "name"),
         list_name: jd_sub_str(n, "parent", "title"), due_on: jd_str(n, "due_on"),
         priority: jd_int(n, "priority_recording_id") != 0, completed: jd_bool(n, "completed"),
         comments_count: jd_count(n, "comments_count"), app_url: jd_str(n, "app_url"),
+        assignees: jd_items(n, "assignees", read_person), assignees_known,
     }
 }
 
@@ -500,6 +502,18 @@ pub fn encode_create_todo(content: str, description: str, starts_on: str, due_on
     b.done()
 }
 
+pub fn encode_update_todo(content: str, description: Option<str>, due_on: Option<str>, assignee_ids: Option<Vec<i64>>) -> str {
+    let b = JsonBody {}
+    b.raw("content", json_str(content))
+    if description is .Some(d) { b.raw("description", json_str(d)) }
+    if due_on is .Some(due) { b.raw("due_on", if due.is_empty() { "null" } else { json_str(due) }) }
+    if assignee_ids is .Some(ids) {
+        b.raw("assignee_ids", std.json.encode(ids))
+        if !ids.is_empty() { b.raw("notify", "true") }
+    }
+    b.done()
+}
+
 pub fn encode_hill_update(dots: Vec<BcHillDot>, description: str) -> str {
     let moves = [ "{\"id\":${d.id},\"position\":${std.num.clamp(d.position, 0, 100)}}" for d in dots ]
     let b = JsonBody {}
@@ -511,6 +525,18 @@ pub fn encode_create_card(title: str, content: str, due_on: str, assignee_ids: V
     let b = JsonBody {}
     b.raw("title", json_str(title)); b.text("content", content); b.text("due_on", due_on)
     if !assignee_ids.is_empty() { b.raw("assignee_ids", std.json.encode(assignee_ids)); b.raw("notify", "true") }
+    b.done()
+}
+
+pub fn encode_update_card(title: str, content: Option<str>, due_on: Option<str>, assignee_ids: Option<Vec<i64>>) -> str {
+    let b = JsonBody {}
+    b.raw("title", json_str(title))
+    if content is .Some(c) { b.raw("content", json_str(c)) }
+    if due_on is .Some(due) { b.raw("due_on", if due.is_empty() { "null" } else { json_str(due) }) }
+    if assignee_ids is .Some(ids) {
+        b.raw("assignee_ids", std.json.encode(ids))
+        if !ids.is_empty() { b.raw("notify", "true") }
+    }
     b.done()
 }
 
@@ -532,6 +558,13 @@ pub fn encode_create_message(subject: str, content: str, category_id: i64) -> st
     b.done()
 }
 
+pub fn encode_update_message(subject: str, content: Option<str>) -> str {
+    let b = JsonBody {}
+    b.raw("subject", json_str(subject))
+    if content is .Some(c) { b.raw("content", json_str(c)) }
+    b.done()
+}
+
 pub fn encode_create_comment(content: str) -> str { "{\"content\":${json_str(content)}}" }
 pub fn encode_create_boost(content: str) -> str { "{\"content\":${json_str(content)}}" }
 pub fn encode_mark_read(sgids: Vec<str>) -> str { "{\"readables\":${std.json.encode(sgids)}}" }
@@ -550,4 +583,14 @@ pub fn encode_schedule_entry(summary: str, starts_at: str, ends_at: str, all_day
     b.raw("all_day", if all_day { "true" } else { "false" })
     b.text("description", description)
     b.done()
+}
+
+test "update encoders omit untouched fields and encode explicit clears" {
+    assert encode_update_todo("Ship v0.2", .None, .None, .None) == "{\"content\":\"Ship v0.2\"}"
+    assert encode_update_todo("Ship v0.2", .None, .Some(""), .None) == "{\"content\":\"Ship v0.2\",\"due_on\":null}"
+    assert encode_update_todo("Ship v0.2", .None, .Some("2027-01-05"), .Some([1i64, 2])) == "{\"content\":\"Ship v0.2\",\"due_on\":\"2027-01-05\",\"assignee_ids\":[1,2],\"notify\":true}"
+    assert encode_update_card("SSO Card", .None, .Some(""), .Some([])) == "{\"title\":\"SSO Card\",\"due_on\":null,\"assignee_ids\":[]}"
+    assert encode_update_card("SSO Card", .None, .None, .Some([2i64])) == "{\"title\":\"SSO Card\",\"assignee_ids\":[2],\"notify\":true}"
+    assert encode_update_message("Kickoff", .None) == "{\"subject\":\"Kickoff\"}"
+    assert encode_update_message("Kickoff", .Some("<p>Hi</p>")) == "{\"subject\":\"Kickoff\",\"content\":\"<p>Hi</p>\"}"
 }

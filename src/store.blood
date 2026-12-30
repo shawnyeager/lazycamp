@@ -36,8 +36,17 @@ pub struct FolderContents { pub vaults: Vec<BcVault> = [], pub documents: Vec<Bc
 pub struct PingSyncPayload { pub ping_id: i64 = 0, pub error: str = "", pub lines: Option<Vec<BcChatLine>> = .None, pub synced_ms: i64 = 0 }
 pub struct QuestionSyncPayload { pub question_id: i64 = 0, pub error: str = "", pub answers: Option<Vec<BcQuestionAnswer>> = .None, pub synced_ms: i64 = 0 }
 @derive(Copy) pub struct DetailReq { pub recording_id: i64 = 0, pub body_at: BodySource = .Here, pub has_comments: bool = false, pub asked_ms: i64 = 0 }
-pub struct DetailRep { pub req: DetailReq = DetailReq {}, pub error: str = "", pub body: Option<(str, Vec<BcSubtask>)> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None }
-pub struct ItemDetail { pub body: Option<(str, Vec<BcSubtask>)> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None, pub error: str = "", pub stale: bool = false, pub body_asked: bool = false, pub commented_ms: i64 = 0 }
+pub struct DetailRep { pub req: DetailReq = DetailReq {}, pub error: str = "", pub body: Option<(str, Vec<BcSubtask>)> = .None, pub assignees: Option<Vec<BcPerson>> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None }
+pub struct ItemDetail { pub body: Option<(str, Vec<BcSubtask>)> = .None, pub assignees: Option<Vec<BcPerson>> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None, pub error: str = "", pub stale: bool = false, pub body_asked: bool = false, pub commented_ms: i64 = 0 }
+
+@derive(Copy, Eq)
+pub enum TrashKind { Todo, Card, Message, Schedule }
+
+pub struct TrashBackup {
+    pub recording_id: i64 = 0, pub project_id: i64 = 0, pub kind: TrashKind = .Todo, pub title: str = ""
+    pub assignment: Option<BcAssignment> = .None, pub todo: Option<BcTodo> = .None, pub card: Option<BcCard> = .None
+    pub message: Option<BcMessage> = .None, pub schedule: Option<BcScheduleEntry> = .None
+}
 
 pub enum MutationReq {
     SetCompleted { todo_id: i64, done: bool, is_card: bool, known_origin_col: i64, title: str }
@@ -54,7 +63,18 @@ pub enum MutationReq {
     AddBoost { recording_id: i64, emoji: str }
     CreateScheduleEntry { project_id: i64, schedule_id: i64, summary: str, starts_at: str, ends_at: str, all_day: bool, draft: str }
     UpdateScheduleEntry { project_id: i64, entry_id: i64, prev: BcScheduleEntry, summary: str, starts_at: str, ends_at: str, all_day: bool, draft: str }
-    TrashScheduleEntry { project_id: i64, entry: BcScheduleEntry }
+    UpdateTodo {
+        project_id: i64, todo_id: i64, content: str, due_on: Option<str>, assignee_ids: Option<Vec<i64>>
+        prev_title: str, prev_due: str, prev_assignees: Vec<BcPerson>, draft: str
+    }
+    UpdateCard {
+        project_id: i64, card_id: i64, title: str, due_on: Option<str>, assignee_ids: Option<Vec<i64>>
+        prev_title: str, prev_due: str, prev_assignees: Vec<BcPerson>, draft: str
+    }
+    UpdateMessage { project_id: i64, msg_id: i64, subject: str, content: Option<str>, prev_subject: str, prev_content: str, draft: str }
+    UpdateComment { recording_id: i64, comment_id: i64, content: str, prev_content: str, draft: str }
+    TrashRecording { backup: TrashBackup }
+    RestoreRecording { backup: TrashBackup }
 }
 
 pub enum MutationOutcome {
@@ -73,7 +93,18 @@ pub enum MutationOutcome {
     AddedBoost { recording_id: i64, emoji: str, boost: Option<BcBoost> }
     CreatedSchedule { project_id: i64, schedule_id: i64, draft: str, entry: Option<BcScheduleEntry> }
     UpdatedSchedule { project_id: i64, prev: BcScheduleEntry, draft: str, entry: Option<BcScheduleEntry> }
-    TrashedSchedule { project_id: i64, entry: BcScheduleEntry }
+    UpdatedTodo {
+        project_id: i64, todo_id: i64, changed_due: bool, changed_assignees: bool
+        prev_title: str, prev_due: str, prev_assignees: Vec<BcPerson>, draft: str, todo: Option<BcTodo>
+    }
+    UpdatedCard {
+        project_id: i64, card_id: i64, changed_due: bool, changed_assignees: bool
+        prev_title: str, prev_due: str, prev_assignees: Vec<BcPerson>, draft: str, card: Option<BcCard>
+    }
+    UpdatedMessage { project_id: i64, msg_id: i64, prev_subject: str, prev_content: str, draft: str, message: Option<BcMessage> }
+    UpdatedComment { recording_id: i64, comment_id: i64, prev_content: str, draft: str, comment: Option<BcComment> }
+    TrashedRecording { backup: TrashBackup }
+    RestoredRecording { backup: TrashBackup }
 }
 
 pub struct MutationRep { pub ok: bool = false, pub error: str = "", pub fresh_tokens: Vec<str> = [], pub outcome: MutationOutcome = .None }
@@ -353,15 +384,16 @@ pub fn fetch_question_sync_with(mut api: ApiClient, question_id: i64) -> Questio
 pub fn fetch_detail_with(mut api: ApiClient, req: DetailReq) -> DetailRep needs { HostBridge, std.tasks.Tasks } {
     api.offline = false; let id = req.recording_id; let failed: Vec<str> = []
     let body: Option<(str, Vec<BcSubtask>)> = .None
+    let assignees: Option<Vec<BcPerson>> = .None
     let comments: Option<Vec<BcComment>> = .Some([])
     let boosts: Option<Vec<BcBoost>> = .None
     scope {
         let t_b = fork {
             let c = api.fork_child_for("/${id}.json")
-            let r: Option<(str, Vec<BcSubtask>)> = match req.body_at {
+            let r: Option<(str, Vec<BcSubtask>, Vec<BcPerson>)> = match req.body_at {
                 .Here => .None
-                .Todo => if c.get_todo(id) is .Some(td) { .Some((td.description.clone(), td.steps.clone())) } else { .None }
-                .Card => if c.get_card(id) is .Some(cd) { .Some((cd.content.clone(), cd.steps.clone())) } else { .None }
+                .Todo => if c.get_todo(id) is .Some(td) { .Some((td.description.clone(), td.steps.clone(), td.assignees.clone())) } else { .None }
+                .Card => if c.get_card(id) is .Some(cd) { .Some((cd.content.clone(), cd.steps.clone(), cd.assignees.clone())) } else { .None }
             }
             (move r, move c)
         }
@@ -378,12 +410,16 @@ pub fn fetch_detail_with(mut api: ApiClient, req: DetailReq) -> DetailRep needs 
         let (rb, ab) = std.tasks.Task.join_ok(move t_b)
         let (rc, ac) = std.tasks.Task.join_ok(move t_c)
         let (rk, ak) = std.tasks.Task.join_ok(move t_k)
-        body = if req.body_at == .Here { .None } else { check_section(move rb, "description", ab, mut failed) }
+        if req.body_at != .Here {
+            if check_section(move rb, "description", ab, mut failed) is .Some((h, st, ps)) {
+                body = .Some((move h, move st)); assignees = .Some(move ps)
+            }
+        }
         comments = if req.has_comments { check_section(move rc, "comments", ac, mut failed) } else { .Some([]) }
         boosts = move rk
         api.absorb(ab); api.absorb(ac); api.absorb(ak)
     }
-    DetailRep { req, body, comments, boosts, error: sync_error_text(failed) }
+    DetailRep { req, body, assignees, comments, boosts, error: sync_error_text(failed) }
 }
 
 /// Complete/reopen a card assignment by moving it to/from its table's `Kanban::DoneColumn`.
@@ -435,8 +471,31 @@ pub fn execute_mutation(mut api: ApiClient, mut card_origins: Map<i64, i64>, mov
             let r = api.update_schedule_entry(entry_id, summary, starts_at, ends_at, all_day, prev.description)
             mut_rep(api, r.is_some(), .UpdatedSchedule { project_id, prev, draft, entry: move r })
         }
-        .TrashScheduleEntry { project_id, entry } => {
-            mut_rep(api, api.trash_recording(entry.id), .TrashedSchedule { project_id, entry })
+        .UpdateTodo { project_id, todo_id, content, due_on, assignee_ids, prev_title, prev_due, prev_assignees, draft } => {
+            let changed_due = due_on.is_some(); let changed_assignees = assignee_ids.is_some()
+            let r = api.update_todo(todo_id, content, .None, due_on, assignee_ids)
+            mut_rep(api, r.is_some(), .UpdatedTodo { project_id, todo_id, changed_due, changed_assignees, prev_title, prev_due, prev_assignees, draft, todo: move r })
+        }
+        .UpdateCard { project_id, card_id, title, due_on, assignee_ids, prev_title, prev_due, prev_assignees, draft } => {
+            let changed_due = due_on.is_some(); let changed_assignees = assignee_ids.is_some()
+            let r = api.update_card(card_id, title, .None, due_on, assignee_ids)
+            mut_rep(api, r.is_some(), .UpdatedCard { project_id, card_id, changed_due, changed_assignees, prev_title, prev_due, prev_assignees, draft, card: move r })
+        }
+        .UpdateMessage { project_id, msg_id, subject, content, prev_subject, prev_content, draft } => {
+            let r = api.update_message(msg_id, subject, content)
+            mut_rep(api, r.is_some(), .UpdatedMessage { project_id, msg_id, prev_subject, prev_content, draft, message: move r })
+        }
+        .UpdateComment { recording_id, comment_id, content, prev_content, draft } => {
+            let r = api.update_comment(comment_id, content)
+            mut_rep(api, r.is_some(), .UpdatedComment { recording_id, comment_id, prev_content, draft, comment: move r })
+        }
+        .TrashRecording { backup } => {
+            let rid = backup.recording_id
+            mut_rep(api, api.trash_recording(rid), .TrashedRecording { backup: move backup })
+        }
+        .RestoreRecording { backup } => {
+            let rid = backup.recording_id
+            mut_rep(api, api.restore_recording(rid), .RestoredRecording { backup: move backup })
         }
     }
 }
@@ -445,6 +504,10 @@ pub fn WorkspaceStore.apply_detail(mut s: WorkspaceStore, move rep: DetailRep) {
     let id = rep.req.recording_id; let entry = s.details.get_cloned(id) ?? ItemDetail {}
     entry.error = move rep.error; entry.body_asked = rep.req.body_at != .Here
     if rep.body.is_some() { entry.body = move rep.body }
+    if rep.assignees is .Some(ps) {
+        for a in mut s.assignments { if a.id == id { a.assignees = ps.clone(); a.assignees_known = true } }
+        entry.assignees = .Some(move ps)
+    }
     if rep.boosts.is_some() { entry.boosts = move rep.boosts }
     entry.stale = entry.commented_ms > rep.req.asked_ms
     if rep.comments.is_some() && !entry.stale { entry.comments = move rep.comments }
@@ -469,7 +532,15 @@ pub fn WorkspaceStore.apply_question_sync(mut s: WorkspaceStore, move p: Questio
 pub fn WorkspaceStore.apply_global_sync_partial(mut s: WorkspaceStore, move p: GlobalSyncPayload) {
     if move p.me is .Some(me) { s.me = move me; if !s.me.company.is_empty() && s.config.account_name.is_empty() { s.account_name = s.me.company.clone() } }
     if move p.projects is .Some(v) { s.projects = move v }
-    if move p.assignments is .Some(v) { s.assignments = move v }
+    if move p.assignments is .Some(v) {
+        for a in v {
+            if a.assignees_known && s.details.get_cloned(a.id) is .Some(det) {
+                det.assignees = .Some(a.assignees.clone())
+                s.details.insert(a.id, move det)
+            }
+        }
+        s.assignments = move v
+    }
     if move p.notifications is .Some(v) { s.notifications = move v; s.recount_unreads() }
     if move p.schedule is .Some(v) { s.global_schedule = move v }
     if move p.people is .Some(v) { s.people = move v }
@@ -617,4 +688,141 @@ pub fn WorkspaceStore.append_comment_local(mut s: WorkspaceStore, rid: i64, move
 pub fn WorkspaceStore.append_boost_local(mut s: WorkspaceStore, rid: i64, move b: BcBoost) {
     let e = s.details.get_cloned(rid) ?? ItemDetail { stale: true }; let bs = std.mem.take(mut e.boosts) ?? []
     bs.push(move b); e.boosts = .Some(move bs); s.details.insert(rid, move e)
+}
+
+pub fn WorkspaceStore.find_assignment(s: WorkspaceStore, id: i64) -> Option<BcAssignment> {
+    for a in s.assignments { if a.id == id { return .Some(a.clone()) } }; .None
+}
+
+pub fn WorkspaceStore.find_todo(s: WorkspaceStore, id: i64) -> Option<BcTodo> {
+    for td in s.cur_todos { if td.id == id { return .Some(td.clone()) } }; .None
+}
+
+pub fn WorkspaceStore.find_card(s: WorkspaceStore, id: i64) -> Option<BcCard> {
+    for col in s.cur_card_table.columns {
+        for c in col.cards { if c.id == id { return .Some(c.clone()) } }
+    }
+    .None
+}
+
+pub fn WorkspaceStore.find_message(s: WorkspaceStore, id: i64) -> Option<BcMessage> {
+    for m in s.cur_messages { if m.id == id { return .Some(m.clone()) } }; .None
+}
+
+pub fn WorkspaceStore.people_by_ids(s: WorkspaceStore, ids: Vec<i64>) -> Vec<BcPerson> {
+    let out: Vec<BcPerson> = []
+    for pid in ids {
+        let matched = for p in s.people { if p.id == pid { out.push(p.clone()); break true } } else { false }
+        if !matched && s.me.id == pid && s.me.id > 0 { out.push(s.me.clone()) }
+    }
+    out
+}
+
+pub fn WorkspaceStore.patch_todo_local(mut s: WorkspaceStore, todo_id: i64, title: str, due_on: Option<str>, assignees: Option<Vec<BcPerson>>) {
+    for td in mut s.cur_todos {
+        if td.id == todo_id {
+            td.content = title.clone()
+            if due_on is .Some(d) { td.due_on = d.clone() }
+            if assignees is .Some(ps) { td.assignees = ps.clone() }
+        }
+    }
+    for a in mut s.assignments {
+        if a.id == todo_id {
+            a.title = title.clone()
+            if due_on is .Some(d) { a.due_on = d.clone() }
+            if assignees is .Some(ps) { a.assignees = ps.clone(); a.assignees_known = true }
+        }
+    }
+    if assignees is .Some(ps) && s.details.get_cloned(todo_id) is .Some(det) {
+        det.assignees = .Some(ps.clone()); s.details.insert(todo_id, move det)
+    }
+}
+
+pub fn WorkspaceStore.patch_card_local(mut s: WorkspaceStore, card_id: i64, title: str, due_on: Option<str>, assignees: Option<Vec<BcPerson>>) {
+    for col in mut s.cur_card_table.columns {
+        for c in mut col.cards {
+            if c.id == card_id {
+                c.title = title.clone()
+                if due_on is .Some(d) { c.due_on = d.clone() }
+                if assignees is .Some(ps) { c.assignees = ps.clone() }
+            }
+        }
+    }
+    for a in mut s.assignments {
+        if a.id == card_id {
+            a.title = title.clone()
+            if due_on is .Some(d) { a.due_on = d.clone() }
+            if assignees is .Some(ps) { a.assignees = ps.clone(); a.assignees_known = true }
+        }
+    }
+    if assignees is .Some(ps) && s.details.get_cloned(card_id) is .Some(det) {
+        det.assignees = .Some(ps.clone()); s.details.insert(card_id, move det)
+    }
+}
+
+pub fn WorkspaceStore.patch_message_local(mut s: WorkspaceStore, msg_id: i64, subject: str, content: Option<str>) {
+    for m in mut s.cur_messages {
+        if m.id == msg_id {
+            m.subject = subject.clone()
+            if content is .Some(c) { m.content = c.clone() }
+        }
+    }
+}
+
+pub fn WorkspaceStore.patch_comment_local(mut s: WorkspaceStore, rid: i64, comment_id: i64, content: str) {
+    let .Some(entry) = s.details.get_cloned(rid) else { return }
+    let .Some(cs) = std.mem.take(mut entry.comments) else { return }
+    for c in mut cs { if c.id == comment_id { c.content = content.clone() } }
+    entry.comments = .Some(move cs)
+    s.details.insert(rid, move entry)
+}
+
+pub fn WorkspaceStore.remove_recording_local(mut s: WorkspaceStore, backup: TrashBackup) needs { HostBridge } {
+    let id = backup.recording_id
+    match backup.kind {
+        .Todo => {
+            s.assignments.retain { a => a.id != id }
+            s.cur_todos.retain { td => td.id != id }
+        }
+        .Card => {
+            s.assignments.retain { a => a.id != id }
+            for col in mut s.cur_card_table.columns {
+                col.cards.retain { c => c.id != id }
+                col.cards_count = col.cards.len().to_i64()
+            }
+        }
+        .Message => { s.cur_messages.retain { m => m.id != id } }
+        .Schedule => { s.remove_schedule_local(backup.project_id, id) }
+    }
+}
+
+pub fn WorkspaceStore.restore_recording_local(mut s: WorkspaceStore, backup: TrashBackup) needs { HostBridge } {
+    let id = backup.recording_id
+    if backup.assignment is .Some(a) && !s.assignments.any({ x => x.id == id }) { s.assignments.push(a.clone()) }
+    if backup.todo is .Some(td) && !s.cur_todos.any({ x => x.id == id }) { s.cur_todos.push(td.clone()) }
+    if backup.card is .Some(c) {
+        let placed = for ci in 0..s.cur_card_table.columns.len() {
+            if s.cur_card_table.columns[ci].id == c.column_id {
+                if !s.cur_card_table.columns[ci].cards.any({ x => x.id == id }) {
+                    s.cur_card_table.columns[ci].cards.push(c.clone())
+                    s.cur_card_table.columns[ci].cards_count = s.cur_card_table.columns[ci].cards.len().to_i64()
+                }
+                break true
+            }
+        } else { false }
+        if !placed && !s.cur_card_table.columns.is_empty() && !s.cur_card_table.columns[0].cards.any({ x => x.id == id }) {
+            s.cur_card_table.columns[0].cards.push(c.clone())
+            s.cur_card_table.columns[0].cards_count = s.cur_card_table.columns[0].cards.len().to_i64()
+        }
+    }
+    if backup.message is .Some(m) && !s.cur_messages.any({ x => x.id == id }) { s.cur_messages.push(m.clone()) }
+    if backup.schedule is .Some(ev) { s.upsert_schedule_local(backup.project_id, ev.clone()) }
+}
+
+pub fn WorkspaceStore.persist_recording_caches(mut s: WorkspaceStore, kind: TrashKind) needs { HostBridge } {
+    match kind {
+        .Todo | .Card => { s.persist_assignments(); s.sync_cur_into_cache() }
+        .Message => { s.sync_cur_into_cache() }
+        .Schedule => { s.persist([("schedule", std.json.encode(s.global_schedule))]); s.sync_cur_into_cache() }
+    }
 }

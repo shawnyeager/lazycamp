@@ -180,6 +180,34 @@ pub fn parse_iso_date(s: str) -> Option<SimpleDate> {
     .Some(SimpleDate { year: y, month: m, day: d })
 }
 
+/// Parse a user-typed due date: `today`, `tmrw`/`tomorrow`, `+Nd`, `+Nw`, `YYYY-MM-DD`,
+/// or `""`/`none`/`clear`/`-` to clear (`Some("")`). Returns `.None` on invalid input.
+pub fn parse_due_shorthand(raw: str, today: SimpleDate) -> Option<str> {
+    let s = std.text.ascii_lower_str(raw.trim())
+    match s {
+        "" | "none" | "clear" | "-" | "off" => return .Some("")
+        "today" => return .Some(format_iso_date(today))
+        "tmrw" | "tomorrow" => return .Some(format_iso_date(add_days(today, 1)))
+        "yesterday" => return .Some(format_iso_date(add_days(today, -1)))
+        _ => ()
+    }
+    if s.len() >= 3 && (s.byte(0) == '+' || s.byte(0) == '-') {
+        let unit = s.byte(s.len() - 1)
+        if unit == 'd' || unit == 'w' {
+            if (try std.num.parse_i64(s[1..(s.len() - 1)])).ok() is .Some(n) && n >= 0 && n <= 3650 {
+                let mult = if unit == 'w' { 7i64 } else { 1i64 }
+                let delta = if s.byte(0) == '-' { -(n * mult) } else { n * mult }
+                return .Some(format_iso_date(add_days(today, delta)))
+            }
+        }
+        return .None
+    }
+    if s.len() == 10 && parse_iso_date(s) is .Some(d) {
+        if d.day <= days_in_month(d.year, d.month) { return .Some(format_iso_date(d)) }
+    }
+    .None
+}
+
 pub fn format_short_timestamp(iso: str, today: Today) -> str {
     let .Some((d, t)) = local_date_time(iso, today.zone) else { return iso.clone() }
     let diff = day_number(d) - day_number(today.date)
@@ -234,4 +262,23 @@ test "calendar grid math, span formatting, and inline compose parsing" {
     assert s2 == "Standup" && a2 == "2026-12-30T09:30:00" && b2 == "2026-12-30T10:00:00" && !ad2
     let (s3, a3, b3, ad3) = parse_schedule_compose("Offsite | 2027-01-12 14:00", d)
     assert s3 == "Offsite" && a3 == "2027-01-12T14:00:00" && b3 == "2027-01-12T15:00:00" && !ad3
+}
+
+test "due date shorthand parser handles relative, ISO, clear, and invalid inputs" {
+    let today = SimpleDate { year: 2026, month: 12, day: 30 }
+    assert parse_due_shorthand("today", today) == .Some("2026-12-30")
+    assert parse_due_shorthand("TMRW", today) == .Some("2026-12-31")
+    assert parse_due_shorthand("tomorrow", today) == .Some("2026-12-31")
+    assert parse_due_shorthand("yesterday", today) == .Some("2026-12-29")
+    assert parse_due_shorthand("+3d", today) == .Some("2027-01-02")
+    assert parse_due_shorthand("+2w", today) == .Some("2027-01-13")
+    assert parse_due_shorthand("-1d", today) == .Some("2026-12-29")
+    assert parse_due_shorthand("2027-02-28", today) == .Some("2027-02-28")
+    assert parse_due_shorthand("2028-02-29", today) == .Some("2028-02-29")
+    assert parse_due_shorthand("2027-02-29", today).is_none()
+    assert parse_due_shorthand("clear", today) == .Some("")
+    assert parse_due_shorthand("none", today) == .Some("")
+    assert parse_due_shorthand("-", today) == .Some("")
+    assert parse_due_shorthand("", today) == .Some("")
+    assert parse_due_shorthand("next tuesday", today).is_none()
 }

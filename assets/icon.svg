@@ -1,42 +1,42 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <title>lazycamp</title>
-  <desc>lazycamp seen from the front: a dark terminal cockpit split into a workspace rail and a main Basecamp hill-chart pane, in Tokyo Night colors with a hard shadow.</desc>
+  <desc>lazycamp seen from the front: a dark terminal cockpit split into a workspace rail and a main Basecamp hill-chart pane, in Basecamp's official ink, blue-green gradient, and warm yellow palette.</desc>
   <defs>
     <linearGradient id="main" x1="0" y1="0" x2="1" y2="1">
-      <stop stop-color="#7aa2f7"/>
-      <stop offset="1" stop-color="#7dcfff"/>
+      <stop stop-color="#117af3"/>
+      <stop offset="1" stop-color="#1db847"/>
     </linearGradient>
     <clipPath id="pane">
       <rect x="206" y="114" width="208" height="284" rx="14"/>
     </clipPath>
   </defs>
   <g transform="translate(256 256) scale(1.2) translate(-256 -256)">
-    <rect x="76" y="92" width="360" height="328" rx="22" fill="#0e0e14" transform="translate(0 8)"/>
-    <rect x="76" y="92" width="360" height="328" rx="22" fill="#1a1b26" stroke="#414868" stroke-width="3"/>
-    <rect x="96" y="114" width="96" height="284" rx="14" fill="none" stroke="#414868" stroke-width="5"/>
-    <rect x="110" y="138" width="68" height="20" rx="7" fill="#bb9af7"/>
-    <g fill="#565f89">
+    <rect x="76" y="92" width="360" height="328" rx="22" fill="#0b151b" transform="translate(0 8)"/>
+    <rect x="76" y="92" width="360" height="328" rx="22" fill="#131f25" stroke="#29353c" stroke-width="3"/>
+    <rect x="96" y="114" width="96" height="284" rx="14" fill="none" stroke="#29353c" stroke-width="5"/>
+    <rect x="110" y="138" width="68" height="20" rx="7" fill="#3e9af6"/>
+    <g fill="#646d72">
       <rect x="112" y="176" width="56" height="12" rx="6"/>
       <rect x="112" y="202" width="64" height="12" rx="6"/>
       <rect x="112" y="228" width="48" height="12" rx="6"/>
     </g>
-    <line x1="110" y1="264" x2="178" y2="264" stroke="#414868" stroke-width="4" stroke-linecap="round"/>
-    <g fill="#565f89" opacity=".85">
+    <line x1="110" y1="264" x2="178" y2="264" stroke="#29353c" stroke-width="4" stroke-linecap="round"/>
+    <g fill="#646d72" opacity=".85">
       <rect x="112" y="284" width="60" height="12" rx="6"/>
       <rect x="112" y="310" width="44" height="12" rx="6"/>
       <rect x="112" y="336" width="54" height="12" rx="6"/>
     </g>
-    <rect x="206" y="114" width="208" height="284" rx="14" fill="none" stroke="#414868" stroke-width="5"/>
+    <rect x="206" y="114" width="208" height="284" rx="14" fill="none" stroke="#29353c" stroke-width="5"/>
     <g clip-path="url(#pane)">
-      <rect x="224" y="134" width="52" height="12" rx="6" fill="#bb9af7"/>
-      <rect x="286" y="134" width="40" height="12" rx="6" fill="#565f89" opacity=".6"/>
-      <rect x="336" y="134" width="44" height="12" rx="6" fill="#565f89" opacity=".4"/>
+      <rect x="224" y="134" width="52" height="12" rx="6" fill="#ffdc74"/>
+      <rect x="286" y="134" width="40" height="12" rx="6" fill="#646d72" opacity=".6"/>
+      <rect x="336" y="134" width="44" height="12" rx="6" fill="#646d72" opacity=".4"/>
       <path d="M206 312C222 276 244 252 266 254C292 256 306 296 334 294C360 292 380 202 414 200V398H206Z" fill="url(#main)"/>
-      <path d="M266 254C292 256 306 296 334 294C360 292 380 202 414 200C394 248 368 332 328 336C294 338 282 284 266 254Z" fill="#0e0e14" opacity=".24"/>
-      <circle cx="368" cy="252" r="16" fill="#0e0e14" transform="translate(0 4)"/>
-      <circle cx="368" cy="252" r="16" fill="#c0caf5"/>
-      <circle cx="368" cy="252" r="8" fill="#bb9af7"/>
+      <path d="M266 254C292 256 306 296 334 294C360 292 380 202 414 200C394 248 368 332 328 336C294 338 282 284 266 254Z" fill="#0b151b" opacity=".24"/>
+      <circle cx="368" cy="252" r="16" fill="#0b151b" transform="translate(0 4)"/>
+      <circle cx="368" cy="252" r="16" fill="#e1e5e8"/>
+      <circle cx="368" cy="252" r="8" fill="#117af3"/>
     </g>
-    <rect x="206" y="114" width="208" height="284" rx="14" fill="none" stroke="#414868" stroke-width="5"/>
+    <rect x="206" y="114" width="208" height="284" rx="14" fill="none" stroke="#29353c" stroke-width="5"/>
   </g>
 </svg>

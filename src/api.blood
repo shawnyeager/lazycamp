@@ -281,6 +281,9 @@ pub fn ApiClient.get_todo(mut cli: ApiClient, id: i64) -> Option<BcTodo> needs {
 pub fn ApiClient.create_todo(mut cli: ApiClient, path: str, content: str, desc: str, due_on: str) -> Option<BcTodo> needs { HostBridge } {
     cli.post_one(path, encode_create_todo(content, desc, "", due_on, []), decode_todo)
 }
+pub fn ApiClient.update_todo(mut cli: ApiClient, id: i64, content: str, desc: Option<str>, due_on: Option<str>, assignee_ids: Option<Vec<i64>>) -> Option<BcTodo> needs { HostBridge } {
+    cli.put_one("/todos/${id}.json", encode_update_todo(content, desc, due_on, assignee_ids), decode_todo)
+}
 pub fn ApiClient.set_todo_completed(mut cli: ApiClient, id: i64, done: bool) -> bool needs { HostBridge } {
     if done { cli.post("/todos/${id}/completion.json", "").ok } else { cli.delete("/todos/${id}/completion.json").ok }
 }
@@ -320,6 +323,9 @@ pub fn ApiClient.get_card(mut cli: ApiClient, id: i64) -> Option<BcCard> needs {
 pub fn ApiClient.create_card(mut cli: ApiClient, col_id: i64, title: str, content: str, due_on: str) -> Option<BcCard> needs { HostBridge } {
     cli.post_one("/card_tables/lists/${col_id}/cards.json", encode_create_card(title, content, due_on, []), decode_card)
 }
+pub fn ApiClient.update_card(mut cli: ApiClient, id: i64, title: str, content: Option<str>, due_on: Option<str>, assignee_ids: Option<Vec<i64>>) -> Option<BcCard> needs { HostBridge } {
+    cli.put_one("/card_tables/cards/${id}.json", encode_update_card(title, content, due_on, assignee_ids), decode_card)
+}
 pub fn ApiClient.move_card(mut cli: ApiClient, card_id: i64, col_id: i64, pos: i64) -> bool needs { HostBridge } {
     cli.post("/card_tables/cards/${card_id}/moves.json", encode_move_card(col_id, pos)).ok
 }
@@ -348,6 +354,9 @@ pub fn ApiClient.list_messages(mut cli: ApiClient, board_id: i64) -> Option<Vec<
 pub fn ApiClient.create_message(mut cli: ApiClient, board_id: i64, subject: str, content: str, cat_id: i64) -> Option<BcMessage> needs { HostBridge } {
     cli.post_one("/message_boards/${board_id}/messages.json", encode_create_message(subject, content, cat_id), decode_message)
 }
+pub fn ApiClient.update_message(mut cli: ApiClient, id: i64, subject: str, content: Option<str>) -> Option<BcMessage> needs { HostBridge } {
+    cli.put_one("/messages/${id}.json", encode_update_message(subject, content), decode_message)
+}
 pub fn ApiClient.list_schedule_entries(mut cli: ApiClient, sid: i64) -> Option<Vec<BcScheduleEntry>> needs { HostBridge } { cli.list_all("/schedules/${sid}/entries.json", MAX_PAGES, decode_schedule_entries) }
 pub fn ApiClient.list_upcoming_schedule(mut cli: ApiClient, start_date: str, end_date: str) -> Option<Vec<BcScheduleEntry>> needs { HostBridge } {
     cli.get_one("/reports/schedules/upcoming.json?window_starts_on=${url_encode(start_date)}&window_ends_on=${url_encode(end_date)}", decode_upcoming_schedule)
@@ -361,6 +370,9 @@ pub fn ApiClient.update_schedule_entry(mut cli: ApiClient, eid: i64, summary: st
 pub fn ApiClient.trash_recording(mut cli: ApiClient, rid: i64) -> bool needs { HostBridge } {
     cli.put("/recordings/${rid}/status/trashed.json", "").ok
 }
+pub fn ApiClient.restore_recording(mut cli: ApiClient, rid: i64) -> bool needs { HostBridge } {
+    cli.put("/recordings/${rid}/status/active.json", "").ok
+}
 pub fn ApiClient.list_questions(mut cli: ApiClient, qid: i64) -> Option<Vec<BcQuestion>> needs { HostBridge } { cli.list_all("/questionnaires/${qid}/questions.json", MAX_PAGES, decode_questions) }
 pub fn ApiClient.list_question_answers(mut cli: ApiClient, qid: i64) -> Option<Vec<BcQuestionAnswer>> needs { HostBridge } { cli.list_all("/questions/${qid}/answers.json", 3, decode_question_answers) }
 pub fn ApiClient.post_question_answer(mut cli: ApiClient, qid: i64, content: str, group_on: str) -> Option<BcQuestionAnswer> needs { HostBridge } {
@@ -372,6 +384,9 @@ pub fn ApiClient.list_uploads(mut cli: ApiClient, vid: i64) -> Option<Vec<BcUplo
 pub fn ApiClient.list_comments(mut cli: ApiClient, rid: i64) -> Option<Vec<BcComment>> needs { HostBridge } { cli.list_all("/recordings/${rid}/comments.json", MAX_PAGES, decode_comments) }
 pub fn ApiClient.create_comment(mut cli: ApiClient, rid: i64, content: str) -> Option<BcComment> needs { HostBridge } {
     cli.post_one("/recordings/${rid}/comments.json", encode_create_comment(content), decode_comment)
+}
+pub fn ApiClient.update_comment(mut cli: ApiClient, cid: i64, content: str) -> Option<BcComment> needs { HostBridge } {
+    cli.put_one("/comments/${cid}.json", encode_create_comment(content), decode_comment)
 }
 pub fn ApiClient.list_boosts(mut cli: ApiClient, rid: i64) -> Option<Vec<BcBoost>> needs { HostBridge } { cli.list_all("/recordings/${rid}/boosts.json", 1, decode_boosts) }
 pub fn ApiClient.create_boost(mut cli: ApiClient, rid: i64, emoji: str) -> Option<BcBoost> needs { HostBridge } {
