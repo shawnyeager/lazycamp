@@ -238,7 +238,7 @@ priv fn draw_left_column(mut v: tui.View<UiMsg>, mut ui: UiState, store: Workspa
 priv fn draw_workspace_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore) {
     let th = v.theme(); let focused = ui.focus == .Workspace
     let open_n = open_assignments_count(store); let active_ws = workspace_row_from_scope(ui.scope)
-    v.col_keyed("panel_ws", width: .Fill, height: if ui.screen_mode == .Full { .Fill } else { .fixed(8) }, border: .Rounded, border_color: if focused { th.border_focus } else { th.border }, background: th.base) { v =>
+    v.col_keyed("panel_ws", width: .Fill, height: if ui.screen_mode == .Full { .Fill } else { .fixed(9) }, border: .Rounded, border_color: if focused { th.border_focus } else { th.border }, background: th.base) { v =>
         let rows: Vec<(str, str, bool, Scope)> = [
             ("Assignments", if open_n > 0 { "${open_n}" } else { "" }, false, .Assignments),
             ("Notifications", if store.unread_count > 0 { "${store.unread_count}" } else { "" }, store.unread_count > 0, .Notifications),
@@ -246,6 +246,7 @@ priv fn draw_workspace_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wor
             ("Pings", if !store.pings.is_empty() { "${store.pings.len()}" } else { "" }, false, .Pings),
             ("Activity", "", false, .Activity),
             ("People", if !store.people.is_empty() { "${store.people.len()}" } else { "" }, false, .People),
+            ("Search", if !store.search_results.is_empty() { "${store.search_results.len()}" } else { "" }, false, .Search),
         ]
         for i in 0..rows.len() {
             let r = rows[i]
@@ -261,7 +262,7 @@ priv fn draw_workspace_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wor
     }
     v.on_click(.Focus { pane: .Workspace })
     if v.last_node_index() is .Some(node) {
-        ui.panels.push(PanelChrome { node, focused, number: "1", title: "Workspace", footer: "${(if focused { ui.workspace_sel } else { active_ws ?? ui.workspace_sel }) + 1} of 6" })
+        ui.panels.push(PanelChrome { node, focused, number: "1", title: "Workspace", footer: "${(if focused { ui.workspace_sel } else { active_ws ?? ui.workspace_sel }) + 1} of 7" })
     }
 }
 
@@ -315,6 +316,7 @@ priv fn main_panel_meta(ui: UiState, store: WorkspaceStore, today: Today) -> (st
         .Assignments => ("Assignments", ["All", "Overdue", "Today", "Upcoming", "Done"], ui.assign_tab % 5, move base)
         .Notifications => ("Notifications", ["All", "Unread", "Bubble-ups"], ui.notif_tab % 3, move base)
         .Calendar => ("Calendar", ["Calendar", "Agenda"], ui.cal_tab % 2, if ui.cal_tab % 2 == 0 { "${month_short(effective_cal_date(ui, today).month)} ${effective_cal_date(ui, today).day} · ${base}" } else { move base })
+        .Search => ("Search", ["All", "To-dos", "Cards", "Messages", "Docs", "Schedule"], ui.search_tab % 6, if ui.search_loading { "Searching…" } else { move base })
         .Pings => ("Pings", [], 0, move base), .Activity => ("Activity", [], 0, move base), .People => ("People", [], 0, move base)
         .Project => {
             let .Some(proj) = active_project(ui, store) else { return ("Project", [], 0, "0 items") }
@@ -351,6 +353,7 @@ priv fn draw_main_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Workspac
             .Pings => draw_pings_body(mut v, mut ui, store, today, focused)
             .Activity => draw_activity_body(mut v, mut ui, store, today, focused)
             .People => draw_people_body(mut v, mut ui, store, focused)
+            .Search => draw_search_body(mut v, mut ui, store, today, focused)
             .Project => draw_project_body(mut v, mut ui, store, today, focused)
         }
     }
@@ -467,6 +470,58 @@ priv fn draw_people_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: Workspa
             }
             v.on_click(.SelectRow { idx: i })
             if is_sel { ui.marks.row = v.last_node_index() }
+        }
+    }
+}
+
+priv fn draw_search_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme()
+    let scope_lbl = if ui.search_bucket_id > 0 {
+        let pname = (store.find_project(ui.search_bucket_id) ?? BcProject {}).name.clone()
+        if pname.is_empty() { "Project #${ui.search_bucket_id}" } else { fit_str(pname, 16) }
+    } else { "All projects" }
+
+    if ui.inline_mode == .GlobalSearch {
+        draw_inline_input(mut v, "global_search_box", "Search", mut ui.search_input, "Search Basecamp recordings… (Enter to run)")
+    } else {
+        v.row(width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: th.raised) { v =>
+            v.text("Search:", foreground: th.accent.foreground, bold: true)
+            if ui.search_query.trim().is_empty() {
+                v.text("Press / or s to search Basecamp…", width: .Fill, foreground: th.faint.foreground, cut: .Right)
+            } else {
+                v.text_untrusted(ui.search_query, width: .Fill, foreground: th.title.foreground, bold: true, cut: .Right)
+            }
+            v.text_untrusted("Scope: ${scope_lbl} (p)", foreground: th.quiet.foreground)
+        }
+    }
+    v.divider(axis: .Horizontal, foreground: th.border)
+
+    if ui.search_loading {
+        draw_empty_state(mut v, "Searching Basecamp…", "Querying \"${ui.search_query.trim()}\"")
+        return
+    }
+    if !store.search_error.is_empty() {
+        draw_empty_state(mut v, "Search failed", "${store.search_error}. Press R to retry")
+        return
+    }
+    if ui.search_query.trim().is_empty() {
+        draw_empty_campfire_state(mut v, "Search across Basecamp", "Press / or s to search to-dos, cards, messages, docs, and events · [ ] filter type · p scope project", ui.palette)
+        return
+    }
+    let items = store.search_results
+    if items.is_empty() {
+        draw_empty_state(mut v, "No results for \"${ui.search_query.trim()}\"", "Try another query, switch type tab with [ ], or press p to change project scope")
+        return
+    }
+    let sel = clamp_sel(ui.sel(.Search), items.len())
+    v.scroll("search_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..items.len() {
+            let r = items[i]
+            let badge = "[${search_kind_label(r.kind)}]"
+            let sub_parts: Vec<str> = [r.project_name.clone(), r.parent_title.clone(), r.creator_name.clone()]
+            sub_parts.retain { p => !p.is_empty() }
+            let sub = if sub_parts.is_empty() { "    ${badge}" } else { "    ${badge} · ${std.text.join(sub_parts, " · ")}" }
+            draw_two_line_row(mut v, mut ui, "sr_${r.id}_${i}", i, i == sel, focused, "·", th.accent.foreground, r.title, i == sel, r.updated_at, today, sub)
         }
     }
 }
@@ -1142,6 +1197,7 @@ priv fn status_right_text(ui: UiState, store: WorkspaceStore, now_ms: i64) -> (s
     let th = ui.palette.tui_theme; let key = sync_key(ui, store)
     let ember_fg = pack_rgb(ui.palette.orange)
     if ui.pending_writes > 0 { return ("${campfire_sync_glyph(ui.spinner_tick)} Saving (${ui.pending_writes})", ember_fg) }
+    if ui.search_loading { return ("${campfire_sync_glyph(ui.spinner_tick)} Searching", ember_fg) }
     if ui.syncing { return ("${campfire_sync_glyph(ui.spinner_tick)} Syncing", ember_fg) }
     if !(store.sync_errors.get_cloned(key) ?? "").is_empty() { return ("Sync error · R", th.danger.foreground) }
     let synced_ms = if key < 0 { (store.folders.get_cloned(-key) ?? FolderContents {}).synced_ms } else if key > 0 { store.project_synced_ms(key) } else { store.last_sync_ms }
@@ -1191,26 +1247,28 @@ priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
         .Detail => {
             let h: Vec<(str, str)> = [("j/k", "scroll"), ("/", "search")]
             if !ui.detail_search_query.is_empty() { h.push(("n/N", "match")) }
-            h.append_move([("c", "comment"), ("e", "edit"), ("b", "boost"), ("o", "Basecamp"), ("O", "links"), ("Esc", "back")]); h
+            h.append_move([("c", "comment"), ("e", "edit"), ("f", "project"), ("o", "Basecamp"), ("Esc", "back")]); h
         }
         .Main => match ui.scope {
             .Assignments => {
                 let h: Vec<(str, str)> = [("j/k", "move"), ("Space", "done")]
                 if has_undo { h.push(("u", "undo")) }
-                h.append_move([("e/d/A", "edit/due/assign"), ("D", "trash"), ("[ ]", "tab"), ("/", "filter")]); h
+                h.append_move([("e/d/A", "edit/due/assign"), ("D", "trash"), ("f", "project"), ("[ ]", "tab"), ("/", "filter")]); h
             }
-            .Notifications => [("j/k", "move"), ("e", "read"), ("[ ]", "tab"), ("/", "filter"), ("o", "browser"), ("+", "zoom")]
+            .Notifications => [("j/k", "move"), ("e", "read"), ("f", "project"), ("[ ]", "tab"), ("/", "filter"), ("o", "browser")]
             .Calendar => if ui.cal_tab % 2 == 0 {
-                let h: Vec<(str, str)> = [("h/j/k/l", "day/wk"), ("< >", "month"), ("t", "today"), ("a", "add"), ("e/D", "edit/del")]
+                let h: Vec<(str, str)> = [("h/j/k/l", "day/wk"), ("< >", "month"), ("t", "today"), ("a", "add"), ("e/D", "edit/del"), ("f", "project")]
                 if has_undo { h.push(("u", "undo")) }
                 h.push(("[ ]", "agenda")); h
             } else {
-                let h: Vec<(str, str)> = [("j/k", "move"), ("a", "add"), ("e/D", "edit/del")]
+                let h: Vec<(str, str)> = [("j/k", "move"), ("a", "add"), ("e/D", "edit/del"), ("f", "project")]
                 if has_undo { h.push(("u", "undo")) }
                 h.append_move([("[ ]", "calendar"), ("/", "filter")]); h
             }
             .Pings => [("j/k", "move"), ("i", "reply"), ("l", "thread"), ("/", "filter")]
-            .Activity | .People => [("j/k", "move"), ("l", "details"), ("/", "filter"), ("+", "zoom")]
+            .Activity => [("j/k", "move"), ("f", "project"), ("l", "details"), ("/", "filter"), ("+", "zoom")]
+            .People => [("j/k", "move"), ("l", "details"), ("/", "filter"), ("+", "zoom")]
+            .Search => [("j/k", "move"), ("Enter", "jump"), ("/", "query"), ("[ ]", "type"), ("p", "scope"), ("l", "details")]
             .Project => match active_project_tool(ui, store) {
                 .Todos => {
                     let h: Vec<(str, str)> = [("j/k", "move"), ("Space", "done")]
@@ -1311,7 +1369,12 @@ priv fn draw_palette_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wor
     tui.kit.modal(mut v, "palette", "Jump to…", .{ width: .Fixed(58), height: .Hug, anchor: .TopCenter, offset_y: 3, padding: .xy(2, 1) }) { v =>
         tui.text_input_themed(mut v, "pal_in", mut ui.palette_input, "Type a project or view…", .{ width: .Fill, background: th.raised, placeholder_color: th.faint.foreground })
         v.divider(axis: .Horizontal, foreground: th.border)
-        if matches.is_empty() { v.text("No matching destinations", foreground: th.faint.foreground); return }
+        if matches.is_empty() {
+            let q = ui.palette_input.text().trim()
+            if !q.is_empty() { v.text_untrusted("Press Enter to search Basecamp for \"${q}\"", foreground: th.accent.foreground, bold: true) }
+            else { v.text("No matching destinations", foreground: th.faint.foreground) }
+            return
+        }
         v.scroll("pal_list", width: .Fill, height: .fixed(list_rows.to_u16()), offset_y: ui.palette_scroll, scrollbar: false) { v =>
             for i in 0..matches.len() {
                 let c = cmds[matches[i]]; let is_sel = i == sel

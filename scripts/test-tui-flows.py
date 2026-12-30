@@ -187,6 +187,29 @@ class Api:
                     if pg < api.paginate_pages:
                         hdrs["Link"] = f'<{api.base}/todolists/20/todos.json?page={pg + 1}>; rel="next"'
                     return self.send(200, [todo(4000 + pg, f"Page {pg:02d} todo")], hdrs)
+                if p == "/search.json":
+                    query = (q.get("q", [""])[0]).lower()
+                    kind = q.get("type", [""])[0]
+                    bid = int(q.get("bucket_id", ["0"])[0] or "0")
+                    corpus = [
+                        {"id": 3002, "type": "Todo", "title": "Direct todo", "description": "<p>Direct todo body</p>",
+                         "bucket": BUCKET, "parent": {"id": 20, "title": "Launch", "type": "Todolist"},
+                         "creator": ME, "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/todos/3002", "comments_count": 1},
+                        {"id": 650, "type": "Kanban::Card", "title": "Existing card", "description": "<p>Card body 650</p>",
+                         "bucket": BUCKET, "parent": {"id": 62, "title": "Doing", "type": "Kanban::Column"},
+                         "creator": BOB, "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/card_tables/cards/650", "comments_count": 0},
+                        {"id": 400, "type": "Document", "title": "Root doc 00", "content_excerpt": "First needle appears here.",
+                         "bucket": BUCKET, "parent": {"id": 40, "title": "Docs & Files", "type": "Vault"},
+                         "creator": BOB, "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/documents/400", "comments_count": 0},
+                        {"id": 500, "type": "Schedule::Entry", "title": "Breakfast", "description": "<p>Morning sync</p>",
+                         "bucket": BUCKET, "parent": {"id": 50, "title": "Schedule", "type": "Schedule"},
+                         "creator": ME, "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/schedule_entries/500", "comments_count": 0},
+                    ]
+                    out = [r for r in corpus
+                           if (not query or query in r["title"].lower() or query in r.get("description", "").lower() or query in r.get("content_excerpt", "").lower())
+                           and (not kind or r["type"] == kind)
+                           and (not bid or r["bucket"]["id"] == bid)]
+                    return self.send(200, out)
                 if p in api.routes:
                     return self.send(200, api.routes[p])
                 if m := re.fullmatch(r"/todos/(\d+)\.json", p):
@@ -721,6 +744,45 @@ def edit_due_assign_trash_and_undo(t, api):
     while not any(w[0] == "PUT" and w[1] == "/card_tables/cards/600.json" and "due_on" in w[2] and w[2]["due_on"] is None for w in api.writes) and time.time() < end:
         time.sleep(0.05)
     assert any(w[0] == "PUT" and w[1] == "/card_tables/cards/600.json" and "due_on" in w[2] and w[2]["due_on"] is None for w in api.writes), api.writes
+
+
+@check
+def global_search_and_jump_to_context(t, api):
+    t.see("Task 00")
+    t.wait("Syncing", gone=True)
+    # 1. Press 'S', search "Existing", verify /search.json called and result appears
+    t.key("S")
+    t.type("Existing")
+    t.key("Enter")
+    t.see("Existing card")
+    t.see("[Card]")
+    assert "/search.json" in api.gets, f"expected /search.json call: {api.gets}"
+
+    # 2. Switch type filter tab to Cards (All -> To-dos -> Cards) and jump with Enter straight to Harbor Card Table -> Doing -> Existing card
+    t.key("]", "]")
+    t.see("Existing card")
+    t.key("Enter")
+    t.see("Jumped to Harbor")
+    t.see("Doing")
+    t.see("Existing card")
+    assert "Existing card" in t.selected(), f"expected Existing card selected after jump: {t.selected()}"
+
+    # 3. Ctrl+K with a non-matching query ("needle") jumps straight into Global Search and finds Root doc 00
+    t.key("C-k")
+    t.type("needle")
+    t.key("Enter")
+    t.see("Root doc 00")
+    t.see("[Doc]")
+    # Enter jumps to Harbor Docs with Root doc 00 selected
+    t.key("Enter")
+    t.see("Jumped to Harbor")
+    t.see("Root doc 00")
+
+    # 4. Jump-to-context ('f') from Notifications straight into Harbor
+    t.workspace_row(1)
+    t.see("Unread note")
+    t.key("f")
+    t.see("Jumped to Harbor")
 
 
 def run_custom_env_checks(api):

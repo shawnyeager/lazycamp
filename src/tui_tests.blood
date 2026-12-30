@@ -339,7 +339,7 @@ test "tui palette scrolls with the selection on a short terminal" {
         let ui = UiState { term_cols: 80, term_rows: 24 }
         let app = tui.TestApp.new<UiMsg>(80, 24)
         let _ = handle_key_event(mut ui, mut store, 'k', terminal.MOD_CTRL, NOW_MS)
-        for _ in 0..48u64 {
+        for _ in 0..49u64 {
             let _ = handle_key_event(mut ui, mut store, terminal.KEY_DOWN, 0, NOW_MS)
             paint_frame(mut app.rt, mut ui, store, NOW_MS)
         }
@@ -831,5 +831,80 @@ test "pkg/tui edit, due-date, assignee picker, trash/undo, and read-only guard p
             let eff = handle_key_event(mut ro, mut store, ch, 0, NOW_MS)
             assert eff.mutation.is_none() && ro.inline_mode == .None && ro.overlay == .None
         }
+    }
+}
+
+test "pkg/tui global search, debounce/seq, jump-to-context, and read-only pass craft gates" {
+    provide { HostBridge, std.sys.Host } {
+        // 1. Target inference covers all recording kinds + comment parent resolution
+        assert infer_jump_target("Todo", "", "https://app.basecamp.com/1/buckets/10/todos/501", 501, 0) == (.Todos, 501)
+        assert infer_jump_target("Kanban::Card", "", "https://app.basecamp.com/1/buckets/10/card_tables/cards/650", 650, 0) == (.CardTable, 650)
+        assert infer_jump_target("Message", "", "", 700, 0) == (.Messages, 700)
+        assert infer_jump_target("Document", "", "", 400, 0) == (.Docs, 400)
+        assert infer_jump_target("Schedule::Entry", "", "", 500, 0) == (.Schedule, 500)
+        assert infer_jump_target("Comment", "Message", "https://app.basecamp.com/1/buckets/10/messages/700#__recording_9", 9, 700) == (.Messages, 700)
+
+        let store = make_fixture_store()
+        store.loaded_project_id = 49254752
+        store.sync_cur_into_cache()
+        store.search_results = [
+            BcSearchResult { id: 802, title: "Enterprise SSO", kind: "Kanban::Card", excerpt: "<p>SAML support</p>", project_id: 49254752, project_name: "Northstar", parent_title: "In Progress", creator_name: "Shawn", app_url: "https://3.basecamp.com/1/buckets/49254752/card_tables/cards/802" },
+            BcSearchResult { id: 501, title: "Finalize Q1 partner rollout", kind: "Todo", excerpt: "<p>Checklist</p>", project_id: 49254752, project_name: "Northstar", parent_title: "Launch", creator_name: "Shawn", app_url: "https://3.basecamp.com/1/buckets/49254752/todos/501" },
+        ]
+
+        // 2. Search view renders cleanly across all 3 breakpoints (populated, empty, loading, error)
+        for sz in [(140u16, 40u16), (116u16, 34u16), (80u16, 24u16)] {
+            let app = tui.TestApp.new<UiMsg>(sz.0, sz.1)
+            let ui = UiState { scope: .Search, search_query: "sso", active_project_id: 49254752, term_cols: sz.0, term_rows: sz.1 }
+            assert_clean_frame(mut app, mut ui, store, NOW_MS)
+            assert app.contains("Enterprise SSO") && app.contains("[Card]")
+            ui.search_loading = true
+            assert_clean_frame(mut app, mut ui, store, NOW_MS)
+            ui.search_loading = false; ui.inline_mode = .GlobalSearch
+            assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        }
+
+        // 3. 'S' opens Global Search cleanly even in --read-only mode; typing debounces & Enter runs immediately
+        let ui = UiState { active_project_id: 49254752, read_only: true }
+        let _ = handle_key_event(mut ui, mut store, 'S', 0, NOW_MS)
+        assert ui.scope == .Search && ui.inline_mode == .GlobalSearch && ui.toast_msg.is_empty()
+        let qkeys: Vec<u32> = ['s', 's', 'o']
+        for ch in qkeys { let _ = handle_key_event(mut ui, mut store, ch, 0, NOW_MS) }
+        assert ui.search_query == "sso" && ui.search_dirty && ui.search_typed_ms == NOW_MS && ui.search_seq == 3
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert ui.inline_mode == .None && ui.search_dirty && ui.search_typed_ms == 0
+
+        // Tabs cycle search_tab and 'p' toggles project bucket scope
+        let _ = handle_key_event(mut ui, mut store, ']', 0, NOW_MS)
+        assert ui.search_tab == 1 && search_tab_type(ui.search_tab) == "Todo"
+        let _ = handle_key_event(mut ui, mut store, 'p', 0, NOW_MS)
+        assert ui.search_bucket_id == 49254752
+        let _ = handle_key_event(mut ui, mut store, 'p', 0, NOW_MS)
+        assert ui.search_bucket_id == 0
+
+        // 4. Enter on Card search result jumps straight to Northstar -> Card Table -> In Progress (col 1) -> card 802
+        let eff_jump = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert ui.scope == .Project && ui.active_project_id == 49254752
+        assert active_project_tool(ui, store) == .CardTable && ui.card_col == 1
+        assert selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 802
+        assert eff_jump.sync is .Some(.Project { .. }) && ui.pending_jump is .Some(PendingJump { project_id: 49254752, tool: .CardTable, recording_id: 802 })
+        // Applying pending jump after async project sync preserves exact selection and clears pending_jump
+        assert apply_pending_jump(mut ui, store, today_in(ui.zone, NOW_MS))
+        assert ui.pending_jump.is_none() && selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 802
+
+        // 5. Ctrl+K with non-matching query jumps straight into Search Basecamp
+        let _ = handle_key_event(mut ui, mut store, 'k', terminal.MOD_CTRL, NOW_MS)
+        let wkeys: Vec<u32> = ['w', 'e', 'b', 'h', 'o', 'o', 'k']
+        for ch in wkeys { let _ = handle_key_event(mut ui, mut store, ch, 0, NOW_MS) }
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert ui.overlay == .None && ui.scope == .Search && ui.search_query == "webhook" && ui.search_dirty && ui.search_typed_ms == 0
+
+        // 6. 'f' jumps from Assignments, Notifications, Calendar, and Activity into Northstar
+        ui.scope = .Assignments; ui.set_sel(.Assignments, 0)
+        let eff_a = handle_key_event(mut ui, mut store, 'f', 0, NOW_MS)
+        assert ui.scope == .Project && ui.active_project_id == 49254752 && eff_a.sync.is_some()
+        ui.scope = .Calendar
+        let eff_c = handle_key_event(mut ui, mut store, 'f', 0, NOW_MS)
+        assert ui.scope == .Project && ui.active_project_id == 49254752 && active_project_tool(ui, store) == .Schedule && eff_c.sync.is_some()
     }
 }

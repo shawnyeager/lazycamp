@@ -37,6 +37,8 @@ pub struct PingSyncPayload { pub ping_id: i64 = 0, pub error: str = "", pub line
 pub struct QuestionSyncPayload { pub question_id: i64 = 0, pub error: str = "", pub answers: Option<Vec<BcQuestionAnswer>> = .None, pub synced_ms: i64 = 0 }
 @derive(Copy) pub struct DetailReq { pub recording_id: i64 = 0, pub body_at: BodySource = .Here, pub has_comments: bool = false, pub asked_ms: i64 = 0 }
 pub struct DetailRep { pub req: DetailReq = DetailReq {}, pub error: str = "", pub body: Option<(str, Vec<BcSubtask>)> = .None, pub assignees: Option<Vec<BcPerson>> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None }
+pub struct SearchReq { pub query: str = "", pub kind: str = "", pub bucket_id: i64 = 0, pub seq: u64 = 0 }
+pub struct SearchRep { pub req: SearchReq = SearchReq {}, pub results: Vec<BcSearchResult> = [], pub error: str = "" }
 pub struct ItemDetail { pub body: Option<(str, Vec<BcSubtask>)> = .None, pub assignees: Option<Vec<BcPerson>> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None, pub error: str = "", pub stale: bool = false, pub body_asked: bool = false, pub commented_ms: i64 = 0 }
 
 @derive(Copy, Eq)
@@ -125,6 +127,7 @@ pub struct WorkspaceStore {
     pub question_answers: Map<i64, Vec<BcQuestionAnswer>> = Map.new()
     pub details: Map<i64, ItemDetail> = Map.new()
     pub card_origins: Map<i64, i64> = Map.new()
+    pub search_results: Vec<BcSearchResult> = [], pub search_error: str = "", pub search_query_done: str = ""
     pub last_sync_ms: i64 = 0, pub sync_errors: Map<i64, str> = Map.new(), pub last_error: str = ""
 }
 
@@ -422,6 +425,16 @@ pub fn fetch_detail_with(mut api: ApiClient, req: DetailReq) -> DetailRep needs 
     DetailRep { req, body, assignees, comments, boosts, error: sync_error_text(failed) }
 }
 
+pub fn fetch_search_with(mut api: ApiClient, move req: SearchReq) -> SearchRep needs { HostBridge } {
+    api.offline = false
+    let res = api.search_recordings(req.query, req.kind, req.bucket_id)
+    if res is .Some(items) {
+        SearchRep { req: move req, results: move items, error: "" }
+    } else {
+        SearchRep { req: move req, results: [], error: if api.last_error.is_empty() { "Search failed" } else { api.last_error.clone() } }
+    }
+}
+
 /// Complete/reopen a card assignment by moving it to/from its table's `Kanban::DoneColumn`.
 priv fn complete_card_via_api(mut api: ApiClient, mut origins: Map<i64, i64>, card_id: i64, done: bool, known_origin: i64) -> (bool, i64) needs { HostBridge } {
     api.offline = false
@@ -515,6 +528,12 @@ pub fn WorkspaceStore.apply_detail(mut s: WorkspaceStore, move rep: DetailRep) {
 }
 
 pub fn WorkspaceStore.expire_details(mut s: WorkspaceStore) { s.details.for_each_mut { _, mut e => e.stale = true } }
+
+pub fn WorkspaceStore.apply_search(mut s: WorkspaceStore, move rep: SearchRep) {
+    s.search_query_done = rep.req.query.clone()
+    s.search_error = move rep.error
+    s.search_results = move rep.results
+}
 
 pub fn WorkspaceStore.apply_folder_sync(mut s: WorkspaceStore, move p: FolderSyncPayload) {
     let id = p.folder_id; let c = s.folders.get_cloned(id) ?? FolderContents {}
