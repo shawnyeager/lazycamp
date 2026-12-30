@@ -906,7 +906,7 @@ test "pkg/tui global search, debounce/seq, jump-to-context, and read-only pass c
             BcSearchResult { id: 499, title: "Nested doc", kind: "Document", project_id: 49254752, project_name: "Northstar", parent_id: 41, parent_title: "Strategy", parent_type: "Vault", app_url: "https://3.basecamp.com/1/buckets/49254752/documents/499" },
         ]
         let eff_nested = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
-        assert eff_nested.sync is .Some(.Folder { folder_id: 41 }) && open_folder_id(ui) == 41
+        assert eff_nested.sync is .Some(.Folder { folder_id: 41 }) && eff_nested.sync_extra is .Some(.Project { .. }) && open_folder_id(ui) == 41
         store.apply_folder_sync(FolderSyncPayload { folder_id: 41, documents: .Some([BcDocument { id: 498, title: "Other" }, BcDocument { id: 499, title: "Nested doc" }]) })
         assert apply_pending_jump(mut ui, store, today_in(ui.zone, NOW_MS))
         assert selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 499

@@ -12,7 +12,7 @@ pub enum SyncRep {
     Ping { payload: PingSyncPayload }, Question { payload: QuestionSyncPayload }, Detail { rep: DetailRep }, Search { rep: SearchRep }, Mutation { rep: MutationRep }
 }
 
-pub struct UiEffect { pub sync: Option<SyncReq> = .None, pub mutation: Option<MutationReq> = .None }
+pub struct UiEffect { pub sync: Option<SyncReq> = .None, pub sync_extra: Option<SyncReq> = .None, pub mutation: Option<MutationReq> = .None }
 
 priv fn SyncReq.key(req: SyncReq) -> i64 {
     match req {
@@ -471,7 +471,7 @@ priv fn jump_to_context(mut ui: UiState, mut store: WorkspaceStore, project_id: 
     let found_now = recording_id <= 0 || selected_id(ui, store, today) == recording_id
     ui.set_toast(if found_now { .Ok } else { .Info }, "${if found_now { "Jumped to" } else { "Opening" }} ${fit_str(proj.name, 26)} · ${tool_label(tool)}", now_ms)
     if nested_fid > 0 {
-        UiEffect { sync: .Some(.Folder { folder_id: nested_fid }) }
+        UiEffect { sync: .Some(.Folder { folder_id: nested_fid }), sync_extra: .Some(.Project { proj }) }
     } else {
         UiEffect { sync: .Some(.Project { proj }) }
     }
@@ -1419,6 +1419,7 @@ priv fn start_sync(mut ui: UiState, store: WorkspaceStore, req_ch: std.sync.Chan
 
 priv fn queue_effect(mut ui: UiState, store: WorkspaceStore, req_ch: std.sync.Channel<SyncReq>, mut_ch: std.sync.Channel<MutationReq>, mut syncs: Vec<i64>, move eff: UiEffect) {
     if move eff.sync is .Some(sreq) { start_sync(mut ui, store, req_ch, mut syncs, move sreq) }
+    if move eff.sync_extra is .Some(sreq2) { start_sync(mut ui, store, req_ch, mut syncs, move sreq2) }
     if move eff.mutation is .Some(mreq) && !ui.read_only && store.authenticated && mut_ch.try_send(move mreq).is_ok() { ui.pending_writes += 1 }
 }
 

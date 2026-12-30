@@ -82,7 +82,7 @@ These are already tracked in [ROADMAP.md](ROADMAP.md)—no need to re-report unl
 
 - **Single-line inline composer** for quick comments, to-dos, cards, events, and chat (full multi-line `$EDITOR` authoring is planned).
 - **Read-only attachments**: Files and uploads open via browser (`o`); direct TUI file downloads and uploads are not wired yet.
-- **No in-TUI global server search yet**: `/` filters the active pane/document; full cross-account server search is planned (or use `basecamp search <query>` via official `basecamp-cli`).
+- **Global server search (`S` / `Ctrl+K`)**: Press `S` (or type an unmatched query in `Ctrl+K`) to query `GET /search.json` across projects with type (`[ ]`) and project (`p`) filters, then press `Enter` (or `f` from Assignments/Notifications/Calendar/Activity) to jump straight into the recording's project & tool.
 
 ---
 

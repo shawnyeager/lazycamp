@@ -755,15 +755,30 @@ def edit_due_assign_trash_and_undo(t, api):
 def global_search_and_jump_to_context(t, api):
     t.see("Task 00")
     t.wait("Syncing", gone=True)
-    # 1. Press 'S', search "Existing", verify /search.json called and result appears
+    # 1. First-open nested Document jump (Harbor not loaded yet!): Ctrl+K -> "strategy" -> Enter
+    #    Verifies plain_text_content <em> stripping, nested folder open, AND background project sync (Esc up sees Strategy/ & Root doc 00!)
+    t.key("C-k")
+    t.type("strategy")
+    t.key("Enter")
+    t.see("Nested doc")
+    t.see("Deep strategy note")
+    assert "/search.json" in api.gets, f"expected /search.json call: {api.gets}"
+    t.key("Enter")
+    t.see("Docs › Strategy")
+    t.see("Nested doc")
+    assert "Nested doc" in t.selected(), f"expected Nested doc selected after nested folder jump: {t.selected()}"
+    t.wait("Syncing", gone=True)
+    t.key("Escape")
+    t.see("Strategy/")
+    t.see("Root doc 00")
+
+    # 2. Press 'S', search "Existing", switch type tab to Cards (All -> To-dos -> Cards), jump to Doing -> Existing card
     t.key("S")
+    t.key("C-u")
     t.type("Existing")
     t.key("Enter")
     t.see("Existing card")
     t.see("[Card]")
-    assert "/search.json" in api.gets, f"expected /search.json call: {api.gets}"
-
-    # 2. Switch type filter tab to Cards (All -> To-dos -> Cards) and jump with Enter straight to Harbor Card Table -> Doing -> Existing card
     t.key("]", "]")
     t.see("Existing card")
     t.see("Card body 650")
@@ -772,19 +787,7 @@ def global_search_and_jump_to_context(t, api):
     t.see("Existing card")
     assert "Existing card" in t.selected(), f"expected Existing card selected after jump: {t.selected()}"
 
-    # 3. Ctrl+K with a non-matching query ("strategy") finds Nested doc (via plain_text_content with <em> stripped),
-    #    and Enter opens Harbor -> Docs › Strategy -> Nested doc selected!
-    t.key("C-k")
-    t.type("strategy")
-    t.key("Enter")
-    t.see("Nested doc")
-    t.see("Deep strategy note")
-    t.key("Enter")
-    t.see("Docs › Strategy")
-    t.see("Nested doc")
-    assert "Nested doc" in t.selected(), f"expected Nested doc selected after nested folder jump: {t.selected()}"
-
-    # 4. Kanban::Step search hit jumps cleanly to its parent todo (Direct todo, NOT Loose todo)
+    # 3. Kanban::Step search hit jumps cleanly to its parent todo (Direct todo, NOT Loose todo)
     t.key("C-k")
     t.type("Sub-step")
     t.key("Enter")
@@ -793,7 +796,7 @@ def global_search_and_jump_to_context(t, api):
     t.see("Direct todo")
     assert "Direct todo" in t.selected(), f"expected parent Direct todo selected for Kanban::Step: {t.selected()}"
 
-    # 5. Jump-to-context ('f') from Activity uses recording URL id (3002 -> Direct todo, NOT event id 850 -> Loose todo)
+    # 4. Jump-to-context ('f') from Activity uses recording URL id (3002 -> Direct todo, NOT event id 850 -> Loose todo)
     t.workspace_row(4)
     t.see("Launch checklist")
     t.key("f")
