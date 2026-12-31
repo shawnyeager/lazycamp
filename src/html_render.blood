@@ -769,6 +769,19 @@ priv fn RichBuilder.attachment(mut b: RichBuilder, tag: str, inner: str) {
     b.end_line()
 }
 
+/// Files embedded in rich text, as `(filename, url)`. Mentions and link embeds carry no file.
+pub fn html_attachments(html: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let lower = std.text.ascii_lower_str(html); let i = 0u64
+    while (try lower.find_from("<bc-attachment", i)) is .Ok(at) {
+        let .Some(end) = find_tag_end(html, at) else { break }
+        let tag = "${html[(at + 1)..end]}"; i = end + 1
+        let name = clean_label(tag_attr(tag, "filename")); let url = link_target(tag_attr(tag, "href"))
+        if !name.is_empty() && !url.is_empty() && !tag_attr(tag, "content-type").starts_with("application/vnd.basecamp.") { out.push((move name, move url)) }
+    }
+    out
+}
+
 priv fn RichBuilder.open_list(mut b: RichBuilder, ordered: bool, tag: str) {
     if b.cur.is_empty() && !b.marker.is_empty() {
         b.marker = ""

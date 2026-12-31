@@ -5,10 +5,15 @@ All notable changes to **lazycamp** will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **File downloads, Docs trash, Email Forwards & Doors** ([#5](https://github.com/shawnyeager/lazycamp/issues/5)):
+  - `d` streams an upload or attachment (up to 32 MB) to `$XDG_DOWNLOAD_DIR` or `~/Downloads` in the background, including in `--read-only`. An existing file is never replaced, and a failed download leaves nothing behind. To-dos and cards keep `d` for due dates.
+  - `D` trashes a Doc and `u` restores it, in root and nested folders.
+  - Email Forwards tab with sender, text, and replies (`GET /inboxes/{id}/inbox_forwards.json`, `GET /inbox_forwards/{id}/replies.json`). Replies are read-only in the API.
+  - Doors tab (`GET /buckets/{id}/dock/doors.json`) where `Enter` or `o` opens the outside link.
 - **Personal workflow polish** ([#6](https://github.com/shawnyeager/lazycamp/issues/6)):
   - Bookmarks via Basecamp's public API (`GET /my/bookmarks.json`, `POST/DELETE /recordings/{id}/bookmark.json`) with optimistic `B` toggle, rollback, `--read-only` gate, and a `[1]─Workspace → Bookmarks` view.
   - Start or reopen a 1:1 Ping from People (`i` / `m`) or Pings (`a`) using `POST /circles.json` `{ "user_ids": [id] }`, reusing an existing direct Ping when one is already cached.
-  - In-TUI account switcher (`Ctrl+K → Switch account`) that retargets all four background workers and reloads the per-account `0600` cache.
+  - In-TUI account switcher (`Ctrl+K → Switch account`) that retargets the background workers and reloads the per-account `0600` cache.
   - OSC-52 yank (`y`) for the selected Basecamp URL or title, including tmux DCS passthrough and `--read-only`.
 
 ## [0.2.0-alpha.1] - 2026-12-30

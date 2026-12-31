@@ -24,6 +24,28 @@ pub fn join_api_url(base_url: str, path_or_url: str) -> str {
     if path_or_url.starts_with("/") { "${base_url}${path_or_url}" } else { "${base_url}/${path_or_url}" }
 }
 
+priv fn url_origin_end(url: str) -> u64 {
+    let i = if (try url.find("://")) is .Ok(at) { at + 3 } else { 0u64 }
+    while i < url.len() && url.byte(i) != '/' && url.byte(i) != '?' && url.byte(i) != '#' { i += 1 }
+    i
+}
+
+/// Moves a file URL onto the API host. Rich text links files on Basecamp's cookie-only storage host, and the bearer
+/// token must reach no host but the API.
+pub fn api_file_url(base_url: str, url: str) -> str {
+    "${base_url[0..url_origin_end(base_url)]}${url[url_origin_end(url)..url.len()]}"
+}
+
+test "file URLs always resolve to the API host" {
+    let base = "https://3.basecampapi.com/195539477"
+    let api = "https://3.basecampapi.com/195539477/blobs/f628/download/logo.png"
+    assert api_file_url(base, api) == api
+    assert api_file_url(base, "https://storage.3.basecamp.com/195539477/blobs/f628/download/logo.png") == api
+    assert api_file_url(base, "https://3.basecampapi.com@evil.test/x?y=1") == "https://3.basecampapi.com/x?y=1"
+    assert api_file_url(base, "https://evil.test?q=/a") == "https://3.basecampapi.com?q=/a"
+    assert api_file_url("http://127.0.0.1:8080", "https://storage.3.basecamp.com/1/a.bin") == "http://127.0.0.1:8080/1/a.bin"
+}
+
 test "url encode and link next" {
     assert url_encode("hello world & more!") == "hello%20world%20%26%20more%21"
     let link = "<https://3.basecampapi.com/1234567/messages.json?page=2>; rel=\"next\", <https://3.basecampapi.com/1234567/messages.json?page=1>; rel=\"prev\""

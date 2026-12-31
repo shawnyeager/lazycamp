@@ -16,8 +16,7 @@
    - Interactive **Steps / Subtasks** toggling and creation in `[4]─Details`.
    - Card Table **On-Hold** drawer, `Space` quick-Done on board cards, project **Completed** to-dos toggle, and support for multiple boards/tools of the same type per project.
 5. **Direct File Downloads, Email Forwards & Doors** ([#5](https://github.com/shawnyeager/lazycamp/issues/5))
-   - Streaming file downloads (`d` in Docs & Files / attachments).
-   - Surface project **Email Forwards** (`inbox`) and external **Doors** dock links (Basecamp Docs create/edit via `$EDITOR` shipped in `v0.2.0-alpha.1`).
+   - Done, not yet released: streaming **downloads** (`d`), Docs **trash & undo** (`D` / `u`), **Email Forwards**, and **Doors**.
 6. **Personal Workflow Polish** ([#6](https://github.com/shawnyeager/lazycamp/issues/6))
    - Shipped on `feat/6-personal-workflow-polish`: API-backed **Bookmarks**, **Start New Ping**, in-TUI **account switcher**, and OSC-52 **yank** (`y`).
 

@@ -11,6 +11,7 @@ pub enum SyncReq {
 pub enum SyncRep {
     Global { payload: GlobalSyncPayload, final_phase: bool }, Project { payload: ProjectSyncPayload }, Folder { payload: FolderSyncPayload }
     Ping { payload: PingSyncPayload }, Question { payload: QuestionSyncPayload }, Detail { rep: DetailRep }, Search { rep: SearchRep }, Mutation { rep: MutationRep }
+    Download { rep: DownloadRep }
 }
 
 pub struct TaggedRep { pub epoch: u64 = 0, pub rep: SyncRep = .Detail { rep: DetailRep {} } }
@@ -21,6 +22,7 @@ pub struct UiEffect {
     pub sync_extra: Option<SyncReq> = .None
     pub mutation: Option<MutationReq> = .None
     pub editor: Option<EditorReq> = .None
+    pub download: Option<DownloadReq> = .None
     pub switch_account_id: i64 = 0, pub switch_account_name: str = ""
 }
 
@@ -190,6 +192,7 @@ priv fn bookmark_from_selection(ui: UiState, store: WorkspaceStore, today: Today
             bm.kind = match active_project_tool(ui, store) {
                 .Todos => "Todo", .CardTable => "Kanban::Card", .Messages => "Message", .Schedule => "Schedule::Entry",
                 .Docs => "Document", .Campfire => "Chat::Line", .Checkins => "Question", .HillChart => "Todo",
+                .Forwards => "Inbox::Forward", .Doors => "Door",
             }
         }
         _ => ()
@@ -318,9 +321,12 @@ pub fn dispatch_ui_msg(mut ui: UiState, mut store: WorkspaceStore, msg: UiMsg, n
             }
         }
         .OpenLink { idx } => {
+            let saving = ui.overlay == .Downloads
+            let rows = overlay_links(ui, store, today_in(ui.zone, now_ms))
             ui.overlay = .None
-            let links = item_external_links(ui, store, today_in(ui.zone, now_ms))
-            if idx < links.len() { open_external_url(mut ui, links[idx].1, now_ms) }
+            if idx >= rows.len() { return UiEffect {} }
+            if saving { return start_download(mut ui, store, rows[idx], now_ms) }
+            open_external_url(mut ui, rows[idx].1, now_ms)
             UiEffect {}
         }
         .ToggleAssignee { person_id } => {
@@ -414,6 +420,38 @@ priv fn begin_edit_due(mut ui: UiState, store: WorkspaceStore, id: i64, kind: Tr
     let (_, due_on, _, _) = item_snapshot(ui.scope, store, id, kind)
     ui.compose_target_id = id; ui.compose_target_kind = kind; ui.compose_input.set_text(move due_on)
     ui.inline_mode = .EditDue
+}
+
+priv fn start_download(mut ui: UiState, store: WorkspaceStore, file: (str, str), now_ms: i64) -> UiEffect needs { HostBridge } {
+    ui.set_toast(.Info, "Downloading ${fit_str(file.0, 48)}…", now_ms)
+    UiEffect { download: .Some(DownloadReq { filename: file.0.clone(), url: file.1.clone(), dest_dir: host_download_dir(store.platform.home) }) }
+}
+
+/// `d` sets a due date on to-dos and cards, and saves files from everything else.
+priv fn due_or_download(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) -> UiEffect needs { HostBridge } {
+    if selected_editable_kind(ui, store, today) is .Some((id, kind)) && (kind == .Todo || kind == .Card) {
+        begin_edit_due(mut ui, store, id, kind, now_ms)
+        return UiEffect {}
+    }
+    if selected_item(ui, store, today).is_none() { return UiEffect {} }
+    let files = item_downloads(ui, store, today)
+    if files.is_empty() {
+        ui.set_toast(.Info, if ui.scope == .Project { "No files to download on this item" } else { "No files loaded here (press f to open it in its project)" }, now_ms)
+        return UiEffect {}
+    }
+    if files.len() == 1 { return start_download(mut ui, store, files[0], now_ms) }
+    ui.overlay = .Downloads; ui.links_sel = 0; ui.links_scroll = 0
+    UiEffect {}
+}
+
+pub fn apply_download_rep(mut ui: UiState, rep: DownloadRep, now_ms: i64) {
+    let asked = ui.downloads.remove(0) ?? "file"
+    if rep.ok {
+        let name = std.path.file_name(rep.path) ?? asked; let dir = std.path.parent(rep.path) ?? ""
+        ui.set_toast(.Ok, "Saved ${fit_str(name, 48)} (${format_bytes(rep.bytes)}) to $dir", now_ms)
+    } else {
+        ui.set_toast(.Danger, "Could not download ${fit_str(asked, 36)}: ${rep.error}", now_ms)
+    }
 }
 
 priv fn begin_assignee_picker(mut ui: UiState, store: WorkspaceStore, id: i64, kind: TrashKind, now_ms: i64) {
@@ -610,18 +648,41 @@ priv fn open_direct_editor(mut ui: UiState, store: WorkspaceStore, today: Today,
                     return UiEffect { editor: prepare_editor_req(mut ui, store, .CheckinReply, it.recording_id, 0, 0, true, "", false, now_ms) }
                 }
             }
-            _ => ()
+            .Todos | .CardTable | .Schedule | .HillChart | .Forwards | .Doors => ()
         }
     } else if ui.scope == .Pings {
         if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 {
             return UiEffect { editor: prepare_editor_req(mut ui, store, .PingChat, it.recording_id, 0, 0, true, "", false, now_ms) }
         }
     }
-    if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person {
+    if refuse_forward_reply(mut ui, store, today, now_ms) { return UiEffect {} }
+    if selected_item(ui, store, today) is .Some(it) && it.commentable() {
         return UiEffect { editor: prepare_editor_req(mut ui, store, .Comment, it.recording_id, 0, 0, true, "", false, now_ms) }
     }
     ui.set_toast(.Info, "Select a message, doc, chat, or commentable item to open $$EDITOR", now_ms)
     UiEffect {}
+}
+
+/// Basecamp's API lists Email Forward replies but cannot create them, so say that instead of opening a composer.
+priv fn refuse_forward_reply(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) -> bool {
+    let .Some(it) = selected_item(ui, store, today) else { return false }
+    if it.is_forward { ui.set_toast(.Info, "Email Forward replies are read-only in the API (press o to reply in Basecamp)", now_ms) }
+    it.is_forward
+}
+
+priv fn begin_comment(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) {
+    if refuse_forward_reply(mut ui, store, today, now_ms) { return }
+    if selected_item(ui, store, today) is .Some(it) && it.commentable() && !block_read_only(mut ui, now_ms) {
+        start_compose(mut ui, .Comment, it.recording_id, now_ms)
+        if !detail_shown(ui, store) { ui.detail_open = true }
+    }
+}
+
+priv fn begin_boost(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) {
+    if selected_item(ui, store, today) is .Some(it) && (it.commentable() || it.is_ping || it.is_checkin) && !block_read_only(mut ui, now_ms) {
+        ui.compose_target_id = it.recording_id; ui.inline_mode = .BoostPick
+        if !detail_shown(ui, store) { ui.detail_open = true }
+    }
 }
 
 priv fn accept_mention_completion(mut ui: UiState, store: WorkspaceStore) -> bool {
@@ -664,7 +725,7 @@ priv fn selected_editable_kind(ui: UiState, store: WorkspaceStore, today: Today)
             .Todos => .Some((id, .Todo))
             .CardTable => .Some((id, .Card))
             .Messages => .Some((id, .Message))
-            _ => .None
+            .Campfire | .Schedule | .Checkins | .Docs | .HillChart | .Forwards | .Doors => .None
         }
     }
     .None
@@ -697,6 +758,11 @@ priv fn queue_trash_recording(mut ui: UiState, mut store: WorkspaceStore, kind: 
         .Message => {
             backup.message = store.find_message(id)
             backup.title = if backup.message is .Some(m) { m.subject.clone() } else { "" }
+        }
+        .Document => {
+            backup.folder_id = open_folder_id(ui); backup.tool_id = store.active_tool_id
+            backup.document = store.find_document(id, backup.folder_id)
+            backup.title = if backup.document is .Some(d) { d.title.clone() } else { "" }
         }
         .Schedule => { return UiEffect {} }
     }
@@ -804,7 +870,7 @@ priv fn select_card_by_id(mut ui: UiState, store: WorkspaceStore, card_id: i64) 
 }
 
 priv fn apply_jump_selection(mut ui: UiState, mut store: WorkspaceStore, proj: BcProject, tool: ProjectTool, recording_id: i64, today: Today) {
-    let tabs = enabled_project_tabs(proj, !store.cur_hill_chart.dots.is_empty())
+    let tabs = enabled_project_tabs(proj, store)
     let held = store.tool_holding(tool, recording_id)
     if held > 0 && (tabs.find_index { t => t.tool_id == held }) is .Some(ti) { ui.active_tool_idx = ti; store.show_cached_tool(held) }
     else if (tabs.find_index { t => t.kind == tool }) is .Some(ti) { ui.active_tool_idx = ti; store.show_cached_tool(tabs[ti].tool_id) }
@@ -963,12 +1029,12 @@ priv fn handle_overlay_key(mut ui: UiState, mut store: WorkspaceStore, code: u32
                 if !q.is_empty() { open_global_search(mut ui, q, 0) }
             } else if ui.palette_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { ui.palette_sel = 0 }
         }
-        .Links => {
-            let links = item_external_links(ui, store, today)
+        .Links | .Downloads => {
+            let links = overlay_links(ui, store, today)
             if code == terminal.KEY_ESCAPE || code == 'q' { ui.overlay = .None }
             else if (code == 'j' || code == terminal.KEY_DOWN) && ui.links_sel + 1 < links.len() { ui.links_sel += 1 }
             else if (code == 'k' || code == terminal.KEY_UP) && ui.links_sel > 0 { ui.links_sel -= 1 }
-            else if code == terminal.KEY_ENTER && !links.is_empty() { ui.overlay = .None; open_external_url(mut ui, links[clamp_sel(ui.links_sel, links.len())].1, now_ms) }
+            else if code == terminal.KEY_ENTER { return dispatch_ui_msg(mut ui, mut store, .OpenLink { idx: clamp_sel(ui.links_sel, links.len()) }, now_ms) }
         }
         .Assignees => {
             let people = filtered_assignee_people(ui, store)
@@ -1165,28 +1231,29 @@ priv fn handle_side_panel_key(mut ui: UiState, mut store: WorkspaceStore, code: 
             if !block_read_only(mut ui, now_ms) { start_compose(mut ui, .AddStep, it.recording_id, now_ms) }
         }
     } else if code == 'c' {
-        if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person { start_compose(mut ui, .Comment, it.recording_id, now_ms) }
+        begin_comment(mut ui, store, today, now_ms)
     } else if code == 'e' {
         if in_schedule_view(ui, store) { return handle_schedule_key(mut ui, mut store, 'e', 0, today, now_ms) }
-        if selected_doc_entry(ui, store) is .Some(de) && de.kind == .Document { begin_edit_document(mut ui, store, de.id, now_ms); return UiEffect {} }
+        if selected_doc_entry(ui, store).is_some() { return handle_project_tool_key(mut ui, mut store, .Docs, code, false, today, now_ms) }
         if selected_editable_kind(ui, store, today) is .Some((id, kind)) {
             if kind == .Message { begin_edit_message(mut ui, store, id, now_ms) } else { begin_edit_item(mut ui, store, id, kind, now_ms) }
         }
     } else if code == 'E' {
         begin_edit_own_comment(mut ui, store, today, now_ms)
     } else if code == 'd' {
-        if selected_editable_kind(ui, store, today) is .Some((id, kind)) && (kind == .Todo || kind == .Card) { begin_edit_due(mut ui, store, id, kind, now_ms) }
+        return due_or_download(mut ui, store, today, now_ms)
     } else if code == 'A' {
         if selected_editable_kind(ui, store, today) is .Some((id, kind)) && (kind == .Todo || kind == .Card) { begin_assignee_picker(mut ui, store, id, kind, now_ms) }
     } else if code == 'D' {
         if in_schedule_view(ui, store) { return handle_schedule_key(mut ui, mut store, 'D', 0, today, now_ms) }
+        if selected_doc_entry(ui, store).is_some() { return handle_project_tool_key(mut ui, mut store, .Docs, code, false, today, now_ms) }
         if selected_editable_kind(ui, store, today) is .Some((id, kind)) { return queue_trash_recording(mut ui, mut store, kind, id, now_ms) }
     } else if code == 'f' {
         return jump_from_selected_context(mut ui, mut store, today, now_ms)
     } else if code == 'b' {
-        if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_person {
-            if !block_read_only(mut ui, now_ms) { ui.compose_target_id = it.recording_id; ui.inline_mode = .BoostPick }
-        }
+        begin_boost(mut ui, store, today, now_ms)
+    } else if code == terminal.KEY_ENTER {
+        if selected_item(ui, store, today) is .Some(it) && it.is_door { open_external_url(mut ui, it.app_url, now_ms) }
     } else if code == 'i' && is_ping {
         if selected_item(ui, store, today) is .Some(it) { start_compose(mut ui, .PingChat, it.recording_id, now_ms) }
     } else if code == 'r' && ui.scope == .Project && active_project_tool(ui, store) == .Checkins {
@@ -1213,8 +1280,6 @@ priv fn handle_project_tool_key(mut ui: UiState, mut store: WorkspaceStore, open
                 if !block_read_only(mut ui, now_ms) { ui.detail_open = false; start_compose(mut ui, .AddTodo, lid, now_ms) }
             } else if code == 'e' {
                 begin_edit_item(mut ui, store, selected_id(ui, store, today), .Todo, now_ms)
-            } else if code == 'd' {
-                begin_edit_due(mut ui, store, selected_id(ui, store, today), .Todo, now_ms)
             } else if code == 'A' {
                 begin_assignee_picker(mut ui, store, selected_id(ui, store, today), .Todo, now_ms)
             } else if code == 'D' {
@@ -1245,7 +1310,6 @@ priv fn handle_project_tool_key(mut ui: UiState, mut store: WorkspaceStore, open
             if is_done { let id = selected_id(ui, store, today); if id > 0 { return queue_set_todo_done(mut ui, mut store, id, !store.is_completed(id), now_ms) } }
             if code == 'a' { if !block_read_only(mut ui, now_ms) { ui.detail_open = false; start_compose(mut ui, .AddCard, store.cur_card_table.columns[ci].id, now_ms) } }
             else if code == 'e' { begin_edit_item(mut ui, store, selected_id(ui, store, today), .Card, now_ms) }
-            else if code == 'd' { begin_edit_due(mut ui, store, selected_id(ui, store, today), .Card, now_ms) }
             else if code == 'A' { begin_assignee_picker(mut ui, store, selected_id(ui, store, today), .Card, now_ms) }
             else if code == 'D' { return queue_trash_recording(mut ui, mut store, .Card, selected_id(ui, store, today), now_ms) }
             else if code == 'w' {
@@ -1275,9 +1339,12 @@ priv fn handle_project_tool_key(mut ui: UiState, mut store: WorkspaceStore, open
             if code == 'a' { begin_add_document(mut ui, store, now_ms) }
             else if code == 'e' {
                 if selected_doc_entry(ui, store) is .Some(de) && de.kind == .Document { begin_edit_document(mut ui, store, de.id, now_ms) }
+            } else if code == 'D' && selected_doc_entry(ui, store) is .Some(de) {
+                if de.kind == .Document { return queue_trash_recording(mut ui, mut store, .Document, de.id, now_ms) }
+                ui.set_toast(.Info, "Only docs can be trashed here (press o for Basecamp)", now_ms)
             }
         }
-        .Schedule => ()
+        .Schedule | .Forwards | .Doors => ()
     }
     UiEffect {}
 }
@@ -1425,18 +1492,9 @@ priv fn handle_main_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, s
             else if tool == .Some(.Docs) && (try ui.folder_path.pop()) is .Ok(f) { ui.leave_list(); ui.select_id(store, today, f.id) }
             return UiEffect {}
         }
-        'c' => {
-            if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person {
-                if !block_read_only(mut ui, now_ms) { start_compose(mut ui, .Comment, it.recording_id, now_ms); if !detail_shown(ui, store) { ui.detail_open = true } }
-            }
-            return UiEffect {}
-        }
-        'b' => {
-            if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_person {
-                if !block_read_only(mut ui, now_ms) { ui.compose_target_id = it.recording_id; ui.inline_mode = .BoostPick; if !detail_shown(ui, store) { ui.detail_open = true } }
-            }
-            return UiEffect {}
-        }
+        'd' => return due_or_download(mut ui, store, today, now_ms)
+        'c' => { begin_comment(mut ui, store, today, now_ms); return UiEffect {} }
+        'b' => { begin_boost(mut ui, store, today, now_ms); return UiEffect {} }
         k if k == terminal.KEY_ENTER => {
             if ui.scope == .Search {
                 if store.search_results.is_empty() { ui.inline_mode = .GlobalSearch; ui.search_input.set_text(ui.search_query.clone()); return UiEffect {} }
@@ -1449,6 +1507,7 @@ priv fn handle_main_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, s
                 ui.leave_list(); ui.folder_path.push(Folder { id: item.recording_id, title: item.title.clone() }); ui.set_sel(.Docs, 0)
                 return UiEffect { sync: .Some(.Folder { folder_id: item.recording_id }) }
             }
+            if item.is_door { open_external_url(mut ui, item.app_url, now_ms); return UiEffect {} }
             ui.detail_open = true; ui.detail_scroll = 0; ui.focus = .Detail; return UiEffect {}
         }
         _ => ()
@@ -1473,7 +1532,6 @@ priv fn handle_main_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, s
         let kind: TrashKind = if store.is_card_assignment(id) { .Card } else { .Todo }
         if is_done && id > 0 { return queue_set_todo_done(mut ui, mut store, id, !store.is_completed(id), now_ms) }
         if code == 'e' { begin_edit_item(mut ui, store, id, kind, now_ms) }
-        else if code == 'd' { begin_edit_due(mut ui, store, id, kind, now_ms) }
         else if code == 'A' { begin_assignee_picker(mut ui, store, id, kind, now_ms) }
         else if code == 'D' { return queue_trash_recording(mut ui, mut store, kind, id, now_ms) }
     } else if ui.scope == .Notifications && (code == 'e' || code == 'E') {
@@ -2216,20 +2274,24 @@ priv fn start_sync(mut ui: UiState, store: WorkspaceStore, req_ch: std.sync.Chan
     if req_ch.try_send(move req).is_ok() { syncs.push(key); ui.syncing = true }
 }
 
-priv fn queue_effect(mut ui: UiState, store: WorkspaceStore, req_ch: std.sync.Channel<SyncReq>, mut_ch: std.sync.Channel<MutationReq>, mut syncs: Vec<i64>, move eff: UiEffect) {
+priv fn queue_effect(mut ui: UiState, store: WorkspaceStore, req_ch: std.sync.Channel<SyncReq>, mut_ch: std.sync.Channel<MutationReq>, dl_ch: std.sync.Channel<DownloadReq>, mut syncs: Vec<i64>, move eff: UiEffect) {
     if move eff.sync is .Some(sreq) { start_sync(mut ui, store, req_ch, mut syncs, move sreq) }
     if move eff.sync_extra is .Some(sreq2) { start_sync(mut ui, store, req_ch, mut syncs, move sreq2) }
     if move eff.mutation is .Some(mreq) && !ui.read_only && store.authenticated && mut_ch.try_send(move mreq).is_ok() { ui.pending_writes += 1 }
+    if move eff.download is .Some(dreq) && store.authenticated {
+        let name = dreq.filename.clone()
+        if dl_ch.try_send(move dreq).is_ok() { ui.downloads.push(move name) }
+    }
 }
 
-priv fn apply_account_switch(mut ui: UiState, mut store: WorkspaceStore, account_id: i64, account_name: str, req_ch: std.sync.Channel<SyncReq>, detail_ch: std.sync.Channel<DetailReq>, search_ch: std.sync.Channel<SearchReq>, mut_ch: std.sync.Channel<MutationReq>, detail_rt: std.sync.Channel<WorkerTarget>, search_rt: std.sync.Channel<WorkerTarget>, mut syncs: Vec<i64>, mut detail_in_flight: bool, now_ms: i64) needs { HostBridge } {
+priv fn apply_account_switch(mut ui: UiState, mut store: WorkspaceStore, account_id: i64, account_name: str, req_ch: std.sync.Channel<SyncReq>, detail_ch: std.sync.Channel<DetailReq>, search_ch: std.sync.Channel<SearchReq>, mut_ch: std.sync.Channel<MutationReq>, detail_rt: std.sync.Channel<WorkerTarget>, search_rt: std.sync.Channel<WorkerTarget>, download_rt: std.sync.Channel<WorkerTarget>, mut syncs: Vec<i64>, mut detail_in_flight: bool, now_ms: i64) needs { HostBridge } {
     store.switch_account(account_id, account_name)
     ui.account_epoch += 1
     let url = store.api.base_url.clone(); let epoch = ui.account_epoch
     let _ = req_ch.try_send(.Retarget { base_url: url.clone(), epoch })
     let _ = mut_ch.try_send(.Retarget { base_url: url.clone(), epoch })
     let target = WorkerTarget { base_url: url.clone(), epoch }
-    let _ = detail_rt.try_send(target.clone()); let _ = search_rt.try_send(move target)
+    let _ = detail_rt.try_send(target.clone()); let _ = search_rt.try_send(target.clone()); let _ = download_rt.try_send(move target)
     let _ = detail_ch.try_send(DetailReq { recording_id: -1, body_at: .Here, has_comments: false, asked_ms: 0 })
     let _ = search_ch.try_send(SearchReq { query: "", types: [], bucket_id: 0, seq: 0 })
     ui.leave_list(); ui.scope = .Assignments; ui.workspace_sel = 0; ui.focus = .Main
@@ -2239,7 +2301,7 @@ priv fn apply_account_switch(mut ui: UiState, mut store: WorkspaceStore, account
     ui.clear_filter(); ui.clear_proj_filter()
     ui.search_query = ""; ui.search_input.clear(); ui.search_dirty = false; ui.search_loading = false; ui.search_bucket_id = 0
     ui.folder_path.clear(); ui.detail_for = 0; ui.detail_open = false; ui.inline_mode = .None
-    ui.sels = Vec.filled(16, 0); ui.card_col = 0
+    ui.sels = Vec.filled(18, 0); ui.card_col = 0
     ui.pending_writes = 0; detail_in_flight = false
     syncs.clear(); ui.syncing = false
     ui.set_toast(.Ok, "Switched to ${fit_str(store.account_name, 28)}", now_ms)
@@ -2265,8 +2327,10 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
 
     let req_ch = std.sync.Channel.new<SyncReq>(32); let detail_ch = std.sync.Channel.new<DetailReq>(1)
     let search_ch = std.sync.Channel.new<SearchReq>(4)
+    let dl_ch = std.sync.Channel.new<DownloadReq>(64)
     let mut_ch = std.sync.Channel.new<MutationReq>(64); let rep_ch = std.sync.Channel.new<TaggedRep>(64)
     let detail_rt = std.sync.Channel.new<WorkerTarget>(4); let search_rt = std.sync.Channel.new<WorkerTarget>(4)
+    let download_rt = std.sync.Channel.new<WorkerTarget>(4)
     let rep_sink = rep_ch.sink()
     let base_url = store.api.base_url.clone(); let token = store.api.token.clone(); let ua = store.api.user_agent.clone()
     let can_refresh = store.api.can_refresh_cli_token
@@ -2308,6 +2372,16 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                 if rep_sink.try_send(TaggedRep { epoch, rep: .Mutation { rep: execute_mutation(mut api, mut origins, move req) } }).is_err() { break }
             }
         }
+        let download_worker = fork {
+            let api = ApiClient.new(base_url, token, ua); api.can_refresh_cli_token = can_refresh
+            let epoch = 0u64
+            loop {
+                while download_rt.try_recv() is .Ok(t) { api.base_url = t.base_url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false; epoch = t.epoch }
+                let .Ok(req) = (try dl_ch.recv()) else { break }
+                while download_rt.try_recv() is .Ok(t) { api.base_url = t.base_url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false; epoch = t.epoch }
+                if rep_sink.try_send(TaggedRep { epoch, rep: .Download { rep: api.download(req) } }).is_err() { break }
+            }
+        }
 
         let syncs: Vec<i64> = []; let detail_in_flight = false
         start_sync(mut ui, store, req_ch, mut syncs, .Global)
@@ -2341,6 +2415,7 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                     .Question { payload } => { let k = -20_000_000_000 - payload.question_id; store.apply_question_sync(move payload); .Some(k) }
                     .Detail { rep: d } => { detail_in_flight = false; store.apply_detail(move d); .None }
                     .Search { rep: srep } => { let _ = apply_search_rep(mut ui, mut store, move srep); .None }
+                    .Download { rep: drep } => { apply_download_rep(mut ui, drep, now_ms); .None }
                     .Mutation { rep: mrep } => {
                         if ui.pending_writes > 0 { ui.pending_writes -= 1 }
                         if !mrep.fresh_tokens.is_empty() { let _ = req_ch.try_send(.MergeFresh { tokens: mrep.fresh_tokens.clone() }) }
@@ -2368,7 +2443,9 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                 }
             }
 
-            if (ui.syncing || ui.search_loading || ui.pending_writes > 0 || ui.overlay == .Campfire) && mono_ms - last_spin >= 85 { ui.spinner_tick += 1; last_spin = mono_ms; dirty = true }
+            if (ui.syncing || ui.search_loading || ui.pending_writes > 0 || !ui.downloads.is_empty() || ui.overlay == .Campfire) && mono_ms - last_spin >= 85 {
+                ui.spinner_tick += 1; ui.download_bytes = HostBridge.http_download_bytes(); last_spin = mono_ms; dirty = true
+            }
             if !ui.toast_msg.is_empty() && now_ms >= ui.toast_until_ms { ui.toast_msg = ""; dirty = true }
             if now_ms / 60_000 != last_min { last_min = now_ms / 60_000; dirty = true }
 
@@ -2407,15 +2484,15 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                     if kind == terminal.KEY_RELEASE { continue }
                     let eff = handle_key_event(mut ui, mut store, code, mods, now_ms)
                     if eff.switch_account_id > 0 {
-                        apply_account_switch(mut ui, mut store, eff.switch_account_id, eff.switch_account_name, req_ch, detail_ch, search_ch, mut_ch, detail_rt, search_rt, mut syncs, mut detail_in_flight, now_ms)
+                        apply_account_switch(mut ui, mut store, eff.switch_account_id, eff.switch_account_name, req_ch, detail_ch, search_ch, mut_ch, detail_rt, search_rt, download_rt, mut syncs, mut detail_in_flight, now_ms)
                         dirty = true; continue
                     }
                     if eff.editor is .Some(ed_req) {
                         let after = run_external_editor(mut ui, mut store, mut rt, caps, ed_req, host_wall_ms())
-                        queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, move after)
+                        queue_effect(mut ui, store, req_ch, mut_ch, dl_ch, mut syncs, move after)
                         dirty = true; break
                     }
-                    queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, move eff); dirty = true; continue
+                    queue_effect(mut ui, store, req_ch, mut_ch, dl_ch, mut syncs, move eff); dirty = true; continue
                 }
                 if ev is .Paste { span } {
                     let f = span.off.to_u64()
@@ -2428,8 +2505,8 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                 if rt.route_event(ev) is .Some(ix) && rt.msg_at(ix) is .Some(msg) {
                     let click = dispatch_ui_msg(mut ui, mut store, msg, now_ms)
                     if click.switch_account_id > 0 {
-                        apply_account_switch(mut ui, mut store, click.switch_account_id, click.switch_account_name, req_ch, detail_ch, search_ch, mut_ch, detail_rt, search_rt, mut syncs, mut detail_in_flight, now_ms)
-                    } else { queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, move click) }
+                        apply_account_switch(mut ui, mut store, click.switch_account_id, click.switch_account_name, req_ch, detail_ch, search_ch, mut_ch, detail_rt, search_rt, download_rt, mut syncs, mut detail_in_flight, now_ms)
+                    } else { queue_effect(mut ui, store, req_ch, mut_ch, dl_ch, mut syncs, move click) }
                     dirty = true; continue
                 }
                 if ev is .Resize { cols: rc, rows: rr, .. } { ui.term_cols = rc.to_u16(); ui.term_rows = rr.to_u16(); rt.resize(ui.term_cols, ui.term_rows); dirty = true }
@@ -2454,14 +2531,15 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
         }
         let _ = HostBridge.term_write_out("\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l")
         HostBridge.term_leave_raw()
+        HostBridge.http_download_abort()
         std.sys.Process.exit(0)
 
-        std.sync.Channel.close(req_ch); std.sync.Channel.close(detail_ch); std.sync.Channel.close(search_ch)
-        std.sync.Channel.close(detail_rt); std.sync.Channel.close(search_rt)
-        let _ = std.tasks.Task.join(move sync_worker); let _ = std.tasks.Task.join(move detail_worker); let _ = std.tasks.Task.join(move search_worker); let _ = std.tasks.Task.join(move mutation_worker)
+        std.sync.Channel.close(req_ch); std.sync.Channel.close(detail_ch); std.sync.Channel.close(search_ch); std.sync.Channel.close(dl_ch)
+        std.sync.Channel.close(detail_rt); std.sync.Channel.close(search_rt); std.sync.Channel.close(download_rt)
+        let _ = std.tasks.Task.join(move sync_worker); let _ = std.tasks.Task.join(move detail_worker); let _ = std.tasks.Task.join(move search_worker); let _ = std.tasks.Task.join(move mutation_worker); let _ = std.tasks.Task.join(move download_worker)
         std.sync.Sink.release(move rep_sink)
     }
-    std.sync.Channel.release(move req_ch); std.sync.Channel.release(move detail_ch); std.sync.Channel.release(move search_ch); std.sync.Channel.release(move mut_ch); std.sync.Channel.release(move rep_ch)
-    std.sync.Channel.release(move detail_rt); std.sync.Channel.release(move search_rt)
+    std.sync.Channel.release(move req_ch); std.sync.Channel.release(move detail_ch); std.sync.Channel.release(move search_ch); std.sync.Channel.release(move mut_ch); std.sync.Channel.release(move dl_ch); std.sync.Channel.release(move rep_ch)
+    std.sync.Channel.release(move detail_rt); std.sync.Channel.release(move search_rt); std.sync.Channel.release(move download_rt)
     0u8
 }

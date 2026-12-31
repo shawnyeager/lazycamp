@@ -27,6 +27,9 @@ CAROL = {"id": 3, "name": "Carol Danvers", "email_address": "carol@harbor.test",
 BUCKET = {"id": 100, "name": "Harbor"}
 APP = "https://app.basecamp.com/1/buckets/100"
 TODAY = dt.datetime.now(dt.timezone(dt.timedelta(hours=-6))).date()
+# Every byte value, embedded chunk framing, and invalid UTF-8: any text round-trip or bad framing changes it.
+BLOB = bytes(range(256)) * 700 + b"\r\n0\r\n\r\n\xff\xfe\x00tail"
+CAP = 32 * 1024 * 1024
 
 
 def day(n):
@@ -68,11 +71,22 @@ def card(i, title, col, steps=None):
 
 def doc(i, title, vault=40):
     body = f"<p>Doc body {i}</p>"
+    if i == 401:
+        body += ('<bc-attachment sgid="s1" content-type="application/pdf" filename="plan.pdf" '
+                 'href="https://storage.3.basecamp.com/1/blobs/k1/download/plan.pdf"></bc-attachment>'
+                 '<bc-attachment sgid="s2" content-type="image/png" filename="map.png" '
+                 'href="https://storage.3.basecamp.com/1/blobs/k2/download/map.png"></bc-attachment>')
     if i == 400:
         paras = "".join(f"<p>Paragraph {k} of long handbook text.</p>" for k in range(45))
         body = f"<h2>Overview</h2><p>First needle appears here.</p>{paras}<p>Second needle sits at the bottom.</p>"
     return {"id": i, "title": title, "content": body, "creator": BOB, "parent": {"id": vault},
             "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/documents/{i}"}
+
+
+def upload(base, i, filename, kind="ok"):
+    return {"id": i, "title": filename, "filename": filename, "content_type": "application/octet-stream", "byte_size": len(BLOB),
+            "creator": BOB, "parent": {"id": 41}, "created_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/uploads/{i}",
+            "download_url": f"{base}/buckets/100/uploads/{i}/download/{kind}"}
 
 
 def routes(base):
@@ -84,7 +98,8 @@ def routes(base):
             {"id": 90, "name": "questionnaire", "title": "Automatic Check-ins", "enabled": True, "position": 6},
             {"id": 11, "name": "todoset", "title": "Learning", "enabled": True, "position": 7},
             {"id": 80, "name": "message_board", "title": "Message Board", "enabled": False, "position": 8},
-            {"id": 64, "name": "kanban_board", "title": "Ops Board", "enabled": True, "position": 9}]
+            {"id": 64, "name": "kanban_board", "title": "Ops Board", "enabled": True, "position": 9},
+            {"id": 95, "name": "inbox", "title": "Email Forwards", "enabled": True, "position": 10}]
 
     def tl(i, title, ratio):
         return {"id": i, "title": title, "name": title, "completed_ratio": ratio, "bucket": BUCKET,
@@ -132,6 +147,10 @@ def routes(base):
                                     "app_url": f"{APP}/vaults/41"}],
         "/vaults/40/documents.json": [doc(400 + i, f"Root doc {i:02d}") for i in range(40)],
         "/vaults/41/documents.json": [doc(499, "Nested doc", 41)],
+        "/vaults/41/uploads.json": [upload(base, 451, "report.pdf"), upload(base, 452, "chunky.bin", "chunked"),
+                                    upload(base, 453, "../../evil/.bashrc"), upload(base, 454, "short.bin", "short"),
+                                    upload(base, 455, "huge.bin", "huge"), upload(base, 456, "hugechunks.bin", "hugechunked"),
+                                    upload(base, 457, "gone.bin", "gone"), upload(base, 458, "slow.bin", "slow")],
         "/schedules/50/entries.json": [{"id": 500, "summary": "Breakfast", "starts_at": future, "ends_at": future,
                                         "all_day": False, "join_url": "https://meet.example.com/breakfast",
                                         "participants": [ME, BOB], "app_url": f"{APP}/schedule_entries/500"}],
@@ -170,11 +189,68 @@ def routes(base):
         "/card_tables/columns/62.json": {"id": 62, "parent": {"id": 60, "type": "Kanban::Board"}},
         "/card_tables/columns/63.json": {"id": 63, "parent": {"id": 60, "type": "Kanban::Board"}},
         "/todos/3002.json": todo(3002, "Direct todo", steps=[{"id": 3301, "title": "Draft outline", "completed": False}]),
+        "/inboxes/95/inbox_forwards.json": [
+            {"id": 960, "subject": "Logo feedback", "title": "Logo feedback", "from": None, "creator": BOB, "replies_count": 1,
+             "content": '<p>Make it <strong>pop</strong></p><bc-attachment sgid="s3" content-type="image/png" filename="logo.png" '
+                        'href="https://storage.3.basecamp.com/1/blobs/k3/download/logo.png"></bc-attachment>',
+             "replies_url": f"{base}/buckets/100/inbox_forwards/960/replies.json",
+             "app_url": f"{APP}/inbox_forwards/960", "created_at": "2026-01-10T03:00:00Z"},
+            {"id": 961, "subject": "Vendor quote", "title": "Vendor quote", "from": "Henry Bowman", "creator": BOB, "replies_count": 0,
+             "content": "<p>Quote attached</p>", "app_url": f"{APP}/inbox_forwards/961", "created_at": "2026-01-10T03:00:00Z"}],
+        "/inbox_forwards/960/replies.json": [{"id": 962, "content": "<p>More rainbow, please</p>", "creator": ME, "created_at": "2026-01-10T03:00:00Z"}],
+        "/buckets/100/dock/doors.json": [
+            {"id": 970, "title": "Brand kit", "type": "Door", "url": "https://www.figma.com/file/abc", "app_url": f"{APP}/doors/970",
+             "description": "<div>Logos</div>", "service": {"name": "Figma", "code": "figma"}, "position": 1}],
         "/questionnaires/90/questions.json": [{"id": 901, "title": "What did you ship today?", "paused": False,
                                                "answers_count": 1, "schedule": {"summary": "Every weekday"}}],
         "/questions/901/answers.json": [{"id": 910, "content": "<p>Shipped Lazycamp</p>", "group_on": day(0),
                                          "creator": BOB, "created_at": "2026-01-10T03:00:00Z"}],
     }
+
+
+class Storage(http.server.BaseHTTPRequestHandler):
+    """Signed-URL file host. It runs on its own port, so it is a different origin from the API."""
+    protocol_version = "HTTP/1.1"
+    log = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        kind = self.path.rsplit("/", 1)[-1]
+        Storage.log.append((kind, self.headers.get("Authorization")))
+        chunked = "chunked" in kind
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        if chunked:
+            self.send_header("Transfer-Encoding", "chunked")
+        else:
+            size = {"huge": CAP + 1, "short": len(BLOB) + 1, "slow": 4 * len(BLOB)}.get(kind, len(BLOB))
+            self.send_header("Content-Length", str(size))
+        self.end_headers()
+        try:
+            if kind == "chunked":
+                at = 0
+                for n in [1, 2, 3, 16383, 16384, 16385, len(BLOB)]:
+                    part = BLOB[at:at + n]
+                    at += n
+                    self.wfile.write(b"%X;ext=1\r\n%s\r\n" % (len(part), part))
+                    self.wfile.flush()
+                    time.sleep(0.01)
+                self.wfile.write(b"0\r\nX-Trailer: 1\r\n\r\n")
+            elif kind == "hugechunked":
+                part = b"\0" * (1 << 20)
+                for _ in range(40):
+                    self.wfile.write(b"100000\r\n%s\r\n" % part)
+            elif kind != "huge":
+                self.wfile.write(BLOB)
+            if kind == "slow":
+                self.wfile.flush()
+                time.sleep(6)
+        except ConnectionError:
+            pass
+        if kind in ("short", "slow", "huge", "hugechunked"):
+            self.close_connection = True
 
 
 class Api:
@@ -214,7 +290,14 @@ class Api:
                 q = urllib.parse.parse_qs(parsed.query)
                 api.gets.append(p)
                 api.account = account
+                if m := re.search(r"/download/(\S+)$", p):
+                    api.download_auth.append(self.headers.get("Authorization"))
+                    if m[1] == "gone":
+                        return self.send(404, {})
+                    return self.send(302, {}, {"Location": f"{api.storage}/signed/{m[1]}"})
                 time.sleep(api.delay)
+                if p in api.missing:
+                    return self.send(404, {})
                 if api.fail and re.search(api.fail, p):
                     return self.send(500, {})
                 # Optional 12-page Link pagination test mode on todolist 20
@@ -327,12 +410,18 @@ class Api:
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.srv.daemon_threads = True
         self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        files = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Storage)
+        files.daemon_threads = True
+        self.storage = f"http://127.0.0.1:{files.server_address[1]}"
+        threading.Thread(target=files.serve_forever, daemon=True).start()
         self.reset()
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
     def reset(self):
         self.gets, self.writes, self.delay, self.wdelay, self.fail, self.wfail = [], [], 0, 0, "", False
         self.paginate_pages = 1
+        self.download_auth, self.missing = [], set()
+        Storage.log.clear()
         self.bookmarks, self.circles, self.account = [], [], 1
         if hasattr(self, "base"):
             self.routes = routes(self.base)
@@ -342,6 +431,7 @@ class Api:
 class Tui:
     def __init__(self, api, home, cols=132, rows=36, extra_env=None, extra_args=""):
         self.sock = f"bcflow{os.getpid()}"
+        self.home = home
         env = {"HOME": home, "XDG_CACHE_HOME": f"{home}/cache", "XDG_CONFIG_HOME": f"{home}/config",
                "XDG_STATE_HOME": f"{home}/state",
                "BASECAMP_TOKEN": "fake", "BASECAMP_ACCOUNT_ID": "1", "BASECAMP_API_URL": api.base,
@@ -407,6 +497,20 @@ class Tui:
         self.wait("Syncing", gone=True)
         if tabs > 0:
             self.key(*["Tab"] * tabs)
+
+
+    def pick(self, text):
+        """Filter [3]-Main down to one row."""
+        self.key("/", "C-u")
+        self.type(text)
+        self.key("Enter")
+        self.see(text)
+        assert text in self.selected(), f"{text!r} not selected: {self.selected()}"
+
+    def saved(self, dest="Downloads"):
+        """Every file in the download directory, hidden parts included."""
+        d = f"{self.home}/{dest}"
+        return {n: open(f"{d}/{n}", "rb").read() for n in os.listdir(d)} if os.path.isdir(d) else {}
 
 
 CHECKS = []
@@ -589,6 +693,145 @@ def folders_open(t, api):
     t.see("Nested doc")
     t.key("Escape")
     t.see("Root doc 00")
+
+
+@check
+def downloads_are_exact_private_and_never_clobber(t, api):
+    t.project(1)
+    t.key("Enter")
+    t.see("Nested doc")
+    t.pick("report.pdf")
+    t.key("d")
+    t.see("Saved report.pdf (175 KB)")
+    assert t.saved() == {"report.pdf": BLOB}, {k: len(v) for k, v in t.saved().items()}
+    with open(f"{t.home}/Downloads/report.pdf", "wb") as fh:
+        fh.write(b"edited by the user")
+    t.key("d")
+    t.see("Saved report (1).pdf")
+    assert t.saved() == {"report.pdf": b"edited by the user", "report (1).pdf": BLOB}
+    # The API hop is authenticated. The signed-URL host never sees the token.
+    assert api.download_auth == ["Bearer fake"] * 2, api.download_auth
+    assert Storage.log == [("ok", None)] * 2, Storage.log
+    t.pick("chunky.bin")
+    t.key("d")
+    t.see("Saved chunky.bin")
+    assert t.saved()["chunky.bin"] == BLOB, "chunked body changed on the way to disk"
+    t.pick("bashrc")
+    t.key("d")
+    t.see("Saved evil_bashrc")
+    assert t.saved()["evil_bashrc"] == BLOB
+    outside = [n for n in os.listdir(t.home) + os.listdir(os.path.dirname(t.home)) if n in ("evil", ".bashrc")]
+    assert not outside, f"download escaped its directory: {outside}"
+    assert not api.writes, api.writes
+
+
+@check
+def failed_downloads_leave_no_file(t, api):
+    t.project(1)
+    t.key("Enter")
+    t.see("Nested doc")
+    for name, why in [("short.bin", "connection closed"), ("huge.bin", "32 MB limit"), ("hugechunks.bin", "32 MB limit"), ("gone.bin", "HTTP 404")]:
+        t.pick(name)
+        t.key("d")
+        t.see(f"Could not download {name}", 8)
+        assert why in t.screen(), f"{name} failed without its reason: {t.screen().splitlines()[-1]}"
+        assert t.saved() == {}, f"{name} left {list(t.saved())}"
+
+
+@check
+def quitting_mid_download_is_prompt_and_clean(t, api):
+    t.project(1)
+    t.key("Enter")
+    t.see("Nested doc")
+    t.pick("slow.bin")
+    t.key("d")
+    t.see("Downloading slow.bin · 175 KB")
+    assert [n for n in t.saved() if n.endswith(".part")], "expected a part file while downloading"
+    t.key("Escape")
+    t.see("Nested doc")
+    t.key("k", "k")
+    assert "hugechunks.bin" in t.selected(), "keyboard blocked by a download"
+    t.key("q")
+    t.see("EXITED", 1.5)
+    assert t.saved() == {}, f"quit left {list(t.saved())}"
+
+
+@check
+def attachments_download_through_the_api_host(t, api):
+    t.project(1)
+    t.pick("Root doc 01")
+    t.see("[Attachment: map.png]")
+    t.key("d")
+    t.see("Download File")
+    t.key("j", "Enter")
+    t.see("Saved map.png")
+    assert t.saved() == {"map.png": BLOB}
+    assert "/blobs/k2/download/map.png" in api.gets, "storage link was not moved to the API host"
+    assert api.download_auth == ["Bearer fake"] and Storage.log == [("map.png", None)], (api.download_auth, Storage.log)
+
+
+@check
+def docs_trash_and_undo(t, api):
+    t.project(1)
+    t.pick("Root doc 07")
+    t.key("D")
+    t.see("Trashed Root doc 07")
+    t.key("Escape")
+    t.see("Root doc 08")
+    assert "Root doc 07" not in t.selected() and "◦ Root doc 07" not in t.screen()
+    t.key("u")
+    t.see("Restored Root doc 07")
+    assert "Root doc 07" in t.selected(), t.selected()
+    time.sleep(0.4)
+    assert [w[:2] for w in api.writes] == [("PUT", "/recordings/407/status/trashed.json"), ("PUT", "/recordings/407/status/active.json")], api.writes
+    # Nested folder, refused by the server: the doc comes back
+    t.key("g", "/", "C-u")
+    t.type("Strategy")
+    t.key("Enter", "Enter")
+    t.see("Nested doc")
+    api.wfail = True
+    t.key("D")
+    t.see("Could not trash Nested doc", 2.5)
+    assert "Nested doc" in t.selected(), t.selected()
+
+
+@check
+def email_forwards_are_readable_and_read_only(t, api):
+    t.project()
+    t.key("[", "[")
+    t.see("Logo feedback")
+    for s in ["Vendor quote", "From Bob Builder", "1 reply", "pop", "Replies (1)", "More rainbow, please"]:
+        t.see(s)
+    assert "/recordings/960/comments.json" not in api.gets, "forwards have no comments endpoint"
+    t.key("c")
+    t.see("read-only in the API")
+    t.key("4", "c")
+    t.see("read-only in the API")
+    t.key("d")
+    t.see("Saved logo.png")
+    assert t.saved() == {"logo.png": BLOB} and not api.writes, api.writes
+
+
+@check
+def forwards_fall_back_to_the_inbox_route(t, api):
+    api.routes["/inboxes/95/forwards.json"] = api.routes.pop("/inboxes/95/inbox_forwards.json")
+    api.missing.add("/inboxes/95/inbox_forwards.json")
+    t.project()
+    t.key("[", "[")
+    t.see("Vendor quote")
+
+
+@check
+def forwards_and_doors_sync_alongside_todos(t, api):
+    t.see("Task 00")
+    t.wait("Syncing", gone=True)
+    api.delay = 0.15
+    api.gets.clear()
+    t.project()
+    # To-dos need a second round trip. The new fetches must not wait for the first.
+    second = api.gets.index("/todolists/20/todos.json")
+    for p in ["/buckets/100/dock/doors.json", "/inboxes/95/inbox_forwards.json"]:
+        assert api.gets.index(p) < second, f"{p} waited for to-dos: {api.gets}"
 
 
 @check
@@ -1263,7 +1506,18 @@ def run_custom_env_checks(api):
         assert wait_count(4), f"click on Open in Basecamp did not open browser: {read_urls()}"
         assert read_urls()[3] == f"{APP}/todos/1000", read_urls()
 
-        # 5. Help uses '[ ]' instead of ambiguous '[ / ]'
+        # 5. Doors: Enter and 'o' open the destination, not Basecamp's redirector
+        t.project()
+        t.key("[")
+        t.see("Brand kit")
+        t.see("https://www.figma.com/file/abc")
+        t.key("Enter")
+        assert wait_count(5), f"Enter on a Door did not launch browser: {read_urls()}"
+        t.key("o")
+        assert wait_count(6), f"'o' on a Door did not launch browser: {read_urls()}"
+        assert read_urls()[4:] == ["https://www.figma.com/file/abc"] * 2, read_urls()
+
+        # 6. Help uses '[ ]' instead of ambiguous '[ / ]'
         t.key("?")
         t.see("Keyboard Reference")
         assert "[ / ]" not in t.screen(), "ambiguous '[ / ]' still present in Help"
@@ -1441,6 +1695,21 @@ def run_custom_env_checks(api):
         assert not api.writes, api.writes
         return t
 
+    def read_only_downloads_to_xdg_dir(home):
+        t = Tui(api, home, extra_env={"XDG_DOWNLOAD_DIR": f"{home}/new/inbox"}, extra_args="--read-only")
+        t.see("Task 00")
+        t.wait("Syncing", gone=True)
+        t.project(1)
+        t.key("Enter")
+        t.see("Nested doc")
+        t.pick("report.pdf")
+        t.key("d")
+        t.see("Saved report.pdf")
+        assert t.saved("new/inbox") == {"report.pdf": BLOB} and t.saved() == {}
+        assert not api.writes, api.writes
+        return t
+
+    run_one("read_only_downloads_to_xdg_dir", read_only_downloads_to_xdg_dir)
     run_one("auto_background_poll_timer", auto_background_poll_timer)
     run_one("omarchy_live_theme_hot_reload", omarchy_live_theme_hot_reload)
     run_one("pagination_past_ten_pages", pagination_past_ten_pages)

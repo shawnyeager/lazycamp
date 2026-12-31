@@ -35,7 +35,7 @@ A LazyGit-style terminal cockpit for Basecamp 5: native compiled speed (0 ms cac
 - Local-first atomic `0600` JSON snapshot cache in `~/.cache/lazycamp/cache-<account>.json` so every screen renders immediately from disk while parallel keep-alive background sync refreshes via Basecamp 5 REST endpoints (`ETag`, `Fresh-After`, `Link` pagination, `429 Retry-After`).
 - Core keyboard workflow first:
   1. **Workspace Panel (`[1]─Workspace`)**: Assignments (All / Overdue / Today / Upcoming / Done), Notifications (All / Unread / Bubble-ups), Calendar (Global Month Grid + Agenda), Pings (direct messages), Activity, and People.
-  2. **Projects Panel (`[2]─Projects`) & `Ctrl+K` Command Palette**: jump cleanly into any project and every enabled Basecamp 5 tool (`To-dos`, `Card Table`, `Messages`, `Campfire`, `Schedule`, `Check-ins`, `Docs & Files`, `Hill Chart`).
+  2. **Projects Panel (`[2]─Projects`) & `Ctrl+K` Command Palette**: jump cleanly into any project and every enabled Basecamp 5 tool (`To-dos`, `Card Table`, `Messages`, `Campfire`, `Schedule`, `Check-ins`, `Docs & Files`, `Hill Chart`, `Email Forwards`, `Doors`).
   3. **Framed LazyGit Cockpit (`[3]─Main` + `[4]─Details`)**: non-blocking FIFO async mutations with optimistic UI + rollback, automatic background polling with persistent ETag `304`, inline panel tabs, universal `/` search (`n`/`N`), clickable OSC-8 links (`o`/`O`), LazyGit `+`/`_` zoom, and live Omarchy theme hot-reload.
 - No embedded `--web` SPA (removed permanently — never compete with Basecamp's own browser app inside a browser).
 - Focused TUI-companion CLI (`sync`, `auth`, `doctor`, `platform`, `version`) — pairs cleanly with the official `basecamp` CLI for shell scripting & agent automation without duplicating its CRUD surface.

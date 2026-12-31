@@ -70,7 +70,7 @@
 
 - **4-Panel Cockpit** — `[1]─Workspace`, `[2]─Projects`, `[3]─Main`, and `[4]─Details` with `+`/`_` zoom, `Ctrl+K` command palette, `/` universal search, clickable OSC-8 links, and searchable `?` help.
 - **Global & Project Calendar** — interactive Month Grid + Day Agenda merging events, recurring occurrences, and due tasks, with participants, clickable `Join meeting` links, and inline `a`/`e`/`D` CRUD.
-- **Core Basecamp 5 Coverage** — Tasks, Notifications (with Bubble-ups), Calendar & Schedule, Pings, Activity, People, To-dos, Braille Hill Charts, Kanban Card Tables, Message Board, Campfire, Check-ins, Docs & Files, Comments, and Emoji Boosts.
+- **Core Basecamp 5 Coverage** — Tasks, Notifications (with Bubble-ups), Calendar & Schedule, Pings, Activity, People, To-dos, Braille Hill Charts, Kanban Card Tables, Message Board, Campfire, Check-ins, Docs & Files (with downloads), Email Forwards, Doors, Comments, and Emoji Boosts.
 - **Instant & Offline-First** — `0 ms` cached startup (`0600` local snapshot), 8-slot HTTP/1.1 keep-alive TLS pool, optimistic non-blocking writes with rollback, and automatic background sync.
 - **Clean Companion to `basecamp-cli`** — shares your `basecamp auth login` session (with auto account discovery & `401` refresh) and keeps a razor-thin CLI (`sync`, `auth`, `doctor`, `platform`, `version`) with zero command overlap.
 - **Native Omarchy Integration** — `500 ms` live `colors.toml` theme reload plus **Papercraft** & **Arcade** `*.svg.tpl` theme-adaptable icons and titlebar emblem.

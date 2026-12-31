@@ -408,6 +408,24 @@ priv fn read_upload(n: std.json.DocNode) -> BcUpload {
 }
 pub fn decode_uploads(json: str) -> Vec<BcUpload> { jd_list(json, read_upload) }
 
+priv fn read_inbox_forward(n: std.json.DocNode) -> BcInboxForward {
+    let creator = jd_person(n, "creator"); let from = jd_str(n, "from")
+    BcInboxForward {
+        id: jd_int(n, "id"), subject: jd_str2(n, "subject", "title"), title: jd_str2(n, "title", "subject"),
+        from: if from.is_empty() { creator.name.clone() } else { from }, content: jd_str(n, "content"), creator: move creator,
+        replies_count: jd_int(n, "replies_count"), replies_url: jd_str(n, "replies_url"), app_url: jd_str(n, "app_url"), created_at: jd_str(n, "created_at"),
+    }
+}
+pub fn decode_inbox_forwards(json: str) -> Vec<BcInboxForward> { jd_list(json, read_inbox_forward) }
+
+priv fn read_door(n: std.json.DocNode) -> BcDoor {
+    BcDoor {
+        id: jd_int(n, "id"), title: jd_str(n, "title"), url: jd_str(n, "url"), app_url: jd_str(n, "app_url"),
+        description: jd_str(n, "description"), service_name: jd_sub_str(n, "service", "name"), position: jd_int(n, "position"),
+    }
+}
+pub fn decode_doors(json: str) -> Vec<BcDoor> { jd_list(json, read_door) }
+
 priv fn read_comment(n: std.json.DocNode) -> BcComment {
     BcComment {
         id: jd_int(n, "id"), recording_id: jd_sub_int(n, "parent", "id"), content: jd_str(n, "content"),

@@ -135,6 +135,17 @@ namespace lazycamp
     pub description: str = "", pub download_url: str = "", pub creator: BcPerson = BcPerson {}, pub comments_count: i64 = -1, pub created_at: str = "", pub app_url: str = ""
 }
 
+/// `from` falls back to the creator's name, because Basecamp sends null when a teammate forwarded the email.
+@derive(std.Eq, std.Json) pub struct BcInboxForward {
+    pub id: i64 = 0, pub subject: str = "", pub title: str = "", pub from: str = "", pub content: str = "", pub creator: BcPerson = BcPerson {}
+    pub replies_count: i64 = 0, pub replies_url: str = "", pub app_url: str = "", pub created_at: str = ""
+}
+
+/// `url` is the outside destination. `app_url` is Basecamp's redirector to it.
+@derive(std.Eq, std.Json) pub struct BcDoor {
+    pub id: i64 = 0, pub title: str = "", pub url: str = "", pub app_url: str = "", pub description: str = "", pub service_name: str = "", pub position: i64 = 0
+}
+
 @derive(std.Eq, std.Json) pub struct BcComment {
     pub id: i64 = 0, pub recording_id: i64 = 0, pub content: str = "", pub creator: BcPerson = BcPerson {}
     pub created_at: str = "", pub updated_at: str = "", pub boosts_count: i64 = 0, pub boosts: Vec<BcBoost> = []
@@ -187,6 +198,16 @@ pub fn BcProject.find_tool(p: BcProject, name: str) -> Option<BcDockTool> {
 
 pub fn BcProject.find_tools(p: BcProject, name: str) -> Vec<BcDockTool> {
     [ tool.clone() for tool in p.enabled_tools() if tool.name == name ]
+}
+
+/// `doors` plus any `door` dock entry it lacks. A dock entry's own API URL is no use in a browser, so that case opens `app_url`.
+pub fn BcProject.with_dock_doors(p: BcProject, move doors: Vec<BcDoor>) -> Vec<BcDoor> {
+    for t in p.find_tools("door") {
+        if doors.any({ d => d.id == t.id }) { continue }
+        let url = if t.url.ends_with(".json") { t.app_url.clone() } else { t.url.clone() }
+        doors.push(BcDoor { id: t.id, title: t.title.clone(), url, app_url: t.app_url.clone(), position: t.position })
+    }
+    doors
 }
 
 pub fn BcProject.enabled_tools(p: BcProject) -> Vec<BcDockTool> {

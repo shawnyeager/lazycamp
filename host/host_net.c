@@ -10,12 +10,14 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -28,8 +30,10 @@
 #include <psa/crypto.h>
 
 #define BC_HTTP_MAX    (32u * 1024u * 1024u)
+#define BC_TOO_LARGE   "file is over the 32 MB limit"
 #define BC_HDR_MAX     64
 #define BC_URL_MAX     4096
+#define BC_PATH_MAX    4096
 #define BC_CACHE_SLOTS 8
 #define BC_POOL_MAX    8
 #define BC_POOL_TTL_MS 30000
@@ -48,6 +52,17 @@ typedef struct { char *data; size_t len, cap; } bc_buf;
 typedef struct { int status; char *hdrs, *body, *err; size_t hlen, blen, elen; } bc_resp;
 typedef struct { bool https; char host[256], port[16], path[BC_URL_MAX], origin[320]; int port_num; } bc_url;
 typedef struct { uint8_t *data; size_t len; uint64_t hash; bool valid; } bc_slot;
+typedef struct { int status; bool chunked, reuse; long long content_len; size_t body_off; } bc_head;
+
+typedef enum { BC_BODY_SIZE, BC_BODY_DATA, BC_BODY_DATA_END, BC_BODY_TRAILER } bc_body_state;
+typedef struct {
+    int fd;
+    int64_t bytes, left;
+    bool chunked, to_close, done;
+    bc_body_state state;
+    char line[32];
+    size_t line_len;
+} bc_sink;
 
 typedef struct {
     bool https, insecure;
@@ -79,6 +94,10 @@ static bc_conn *g_pool[BC_POOL_MAX];
 static pthread_mutex_t g_dns_mu = PTHREAD_MUTEX_INITIALIZER;
 static bc_dns_entry g_dns[BC_DNS_MAX];
 static int g_dns_next;
+
+static pthread_mutex_t g_part_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_part[BC_PATH_MAX];
+static _Atomic int64_t g_download_bytes;
 
 static pthread_mutex_t g_cache_mu = PTHREAD_MUTEX_INITIALIZER;
 static bc_slot g_slots[BC_CACHE_SLOTS];
@@ -633,53 +652,132 @@ static int64_t bc_pack_and_return(const uint8_t *req, size_t req_len, const bc_r
     return -(int64_t)total;
 }
 
-static bool bc_body_complete(const bc_buf *raw, const char *method, bool *can_reuse_out) {
+static bool bc_parse_head(const bc_buf *raw, bc_head *h) {
+    *h = (bc_head){.content_len = -1};
     char *hend = raw->data ? strstr(raw->data, "\r\n\r\n") : NULL;
     if (!hend) return false;
     char *lend = strstr(raw->data, "\r\n");
     if (!lend || lend > hend) return false;
 
-    int status = 0;
-    (void)sscanf(raw->data, "HTTP/%*s %d", &status);
+    (void)sscanf(raw->data, "HTTP/%*s %d", &h->status);
     bool is_h11 = strncmp(raw->data, "HTTP/1.1", 8) == 0;
-    bool chunked = false, conn_close = false, conn_ka = false;
-    long cl = -1;
+    bool conn_close = false, conn_ka = false;
 
     for (char *s = lend + 2; s < hend;) {
         char *nl = strstr(s, "\r\n"); if (!nl || nl > hend) break;
         size_t llen = (size_t)(nl - s);
-        if (llen >= 18 && strncasecmp(s, "Transfer-Encoding:", 18) == 0 && bc_memcasestr(s + 18, llen - 18, "chunked")) chunked = true;
-        else if (llen >= 15 && strncasecmp(s, "Content-Length:", 15) == 0) cl = strtol(s + 15, NULL, 10);
+        if (llen >= 18 && strncasecmp(s, "Transfer-Encoding:", 18) == 0 && bc_memcasestr(s + 18, llen - 18, "chunked")) h->chunked = true;
+        else if (llen >= 15 && strncasecmp(s, "Content-Length:", 15) == 0) h->content_len = strtoll(s + 15, NULL, 10);
         else if (llen >= 11 && strncasecmp(s, "Connection:", 11) == 0) {
             if (bc_memcasestr(s + 11, llen - 11, "close")) conn_close = true;
             if (bc_memcasestr(s + 11, llen - 11, "keep-alive")) conn_ka = true;
         }
         s = nl + 2;
     }
+    h->reuse = is_h11 ? !conn_close : conn_ka;
+    h->body_off = (size_t)(hend + 4 - raw->data);
+    return true;
+}
 
-    bool reuse = is_h11 ? !conn_close : conn_ka;
-    const char *bsrc = hend + 4;
-    size_t bavail = raw->len - (size_t)(bsrc - raw->data);
+static bool bc_body_complete(const bc_buf *raw, const char *method, bool *can_reuse_out) {
+    bc_head h;
+    if (!bc_parse_head(raw, &h)) return false;
+    size_t bavail = raw->len - h.body_off;
 
-    if (strcmp(method, "HEAD") == 0 || status == 204 || status == 304 || (status >= 100 && status < 200)) {
-        *can_reuse_out = reuse && bavail == 0;
+    if (strcmp(method, "HEAD") == 0 || h.status == 204 || h.status == 304 || (h.status >= 100 && h.status < 200)) {
+        *can_reuse_out = h.reuse && bavail == 0;
         return true;
     }
-    if (chunked) {
-        if (!bc_chunked_complete(bsrc, bavail)) return false;
-        *can_reuse_out = reuse;
+    if (h.chunked) {
+        if (!bc_chunked_complete(raw->data + h.body_off, bavail)) return false;
+        *can_reuse_out = h.reuse;
         return true;
     }
-    if (cl >= 0) {
-        if (bavail < (size_t)cl) return false;
-        *can_reuse_out = reuse && bavail == (size_t)cl;
+    if (h.content_len >= 0) {
+        if (bavail < (size_t)h.content_len) return false;
+        *can_reuse_out = h.reuse && bavail == (size_t)h.content_len;
         return true;
     }
     *can_reuse_out = false;
     return false;
 }
 
-static int bc_http_once(bc_req *req, bc_url *url, bc_resp *resp, bool strip_auth) {
+static const char *bc_sink_write(bc_sink *k, const char *p, size_t n) {
+    if (k->bytes + (int64_t)n > (int64_t)BC_HTTP_MAX) return BC_TOO_LARGE;
+    for (size_t off = 0; off < n;) {
+        ssize_t w = write(k->fd, p + off, n - off);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return strerror(errno);
+        off += (size_t)w;
+    }
+    k->bytes += (int64_t)n;
+    atomic_store(&g_download_bytes, k->bytes);
+    return NULL;
+}
+
+// Consume body bytes from *p, decoding chunk framing across reads. Leaves bytes past the body in *n.
+static const char *bc_sink_feed(bc_sink *k, const char **p, size_t *n) {
+    while (*n > 0 && !k->done) {
+        if (k->state == BC_BODY_DATA) {
+            size_t take = (uint64_t)k->left < *n ? (size_t)k->left : *n;
+            const char *err = bc_sink_write(k, *p, take);
+            if (err) return err;
+            *p += take; *n -= take; k->left -= (int64_t)take;
+            if (k->left > 0) continue;
+            if (k->chunked) k->state = BC_BODY_DATA_END; else k->done = true;
+            continue;
+        }
+        char ch = *(*p)++; (*n)--;
+        if (ch != '\n') {
+            if (ch != '\r' && k->line_len + 1 < sizeof k->line) k->line[k->line_len++] = ch;
+            continue;
+        }
+        k->line[k->line_len] = '\0';
+        bool blank = k->line_len == 0;
+        k->line_len = 0;
+        if (k->state == BC_BODY_TRAILER) { k->done = blank; continue; }
+        if (k->state == BC_BODY_DATA_END) {
+            if (!blank) return "malformed response";
+            k->state = BC_BODY_SIZE;
+            continue;
+        }
+        char *end = NULL;
+        unsigned long long size = strtoull(k->line, &end, 16);
+        if (end == k->line || (*end && *end != ';' && *end != ' ')) return "malformed response";
+        if (size > BC_HTTP_MAX) return BC_TOO_LARGE;
+        k->left = (int64_t)size;
+        k->state = size ? BC_BODY_DATA : BC_BODY_TRAILER;
+    }
+    return NULL;
+}
+
+// Write a 200 body to the sink as it arrives. A short, malformed, or oversized body is an error.
+static const char *bc_sink_body(bc_conn *c, bc_buf *raw, const bc_head *h, bc_sink *k, bool *can_reuse) {
+    if (h->content_len > (long long)BC_HTTP_MAX) return BC_TOO_LARGE;
+    k->chunked = h->chunked;
+    k->to_close = !h->chunked && h->content_len < 0;
+    k->state = h->chunked ? BC_BODY_SIZE : BC_BODY_DATA;
+    k->left = k->to_close ? INT64_MAX : h->content_len;
+    k->done = !h->chunked && h->content_len == 0;
+
+    char tmp[16384];
+    const char *p = raw->data + h->body_off;
+    size_t n = raw->len - h->body_off;
+    for (;;) {
+        const char *err = bc_sink_feed(k, &p, &n);
+        if (err) return err;
+        if (k->done) break;
+        int r = bc_io_read(c, tmp, sizeof tmp);
+        if (r == 0 && k->to_close) break;
+        if (r <= 0) return "connection closed before the file finished";
+        p = tmp; n = (size_t)r;
+    }
+    *can_reuse = h->reuse && !k->to_close && n == 0;
+    raw->len = h->body_off; raw->data[raw->len] = '\0';
+    return NULL;
+}
+
+static int bc_http_once(bc_req *req, bc_url *url, bc_resp *resp, bool strip_auth, bc_sink *sink) {
     *resp = (bc_resp){0};
     bc_buf wire = {0}, raw = {0};
 
@@ -734,6 +832,8 @@ static int bc_http_once(bc_req *req, bc_url *url, bc_resp *resp, bool strip_auth
                 break;
             }
             if (bc_buf_add(&raw, tmp, (size_t)r) != 0) { err = "response too large"; can_reuse = false; break; }
+            bc_head head;
+            if (sink && bc_parse_head(&raw, &head) && head.status == 200) { err = bc_sink_body(c, &raw, &head, sink, &can_reuse); break; }
             if (bc_body_complete(&raw, req->method, &can_reuse) || raw.len > BC_HTTP_MAX) break;
         }
 
@@ -819,6 +919,31 @@ static bool bc_hdr_lookup(const char *hj, const char *key, char *out, size_t cap
     return true;
 }
 
+// Follow up to 5 redirects. Authorization is dropped for good at the first change of origin.
+static int bc_http_follow(bc_req *req, bc_resp *resp, bc_sink *sink) {
+    char cur_url[BC_URL_MAX]; snprintf(cur_url, sizeof cur_url, "%s", req->url);
+    bool strip_auth = false;
+
+    for (int hop = 0; hop < 6; hop++) {
+        bc_url url, next_url;
+        if (bc_parse_url(cur_url, &url) != 0) return -1;
+        bc_resp_free(resp);
+        bc_http_once(req, &url, resp, strip_auth, sink);
+        int redir = resp->status == 301 || resp->status == 302 || resp->status == 303 || resp->status == 307 || resp->status == 308;
+        char loc[BC_URL_MAX], next[BC_URL_MAX];
+        if (!req->follow_redirects || !redir || hop == 5 || !bc_hdr_lookup(resp->hdrs, "location", loc, sizeof loc)) break;
+        bc_resolve_redirect(&url, loc, next, sizeof next);
+        if (bc_parse_url(next, &next_url) != 0) break;
+        if (strcmp(url.origin, next_url.origin) != 0) strip_auth = true;
+        if (resp->status == 303 || ((resp->status == 301 || resp->status == 302) && strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0)) {
+            free(req->method); req->method = bc_dup("GET", 3);
+            free(req->body); req->body = NULL; req->body_len = 0;
+        }
+        snprintf(cur_url, sizeof cur_url, "%s", next);
+    }
+    return 0;
+}
+
 int64_t bc_http_request(const uint8_t *req_bin, size_t req_len, uint8_t *resp_out, size_t resp_cap) {
     if (!req_bin || !req_len) return -1;
     uint64_t h = bc_hash(req_bin, req_len);
@@ -838,28 +963,110 @@ int64_t bc_http_request(const uint8_t *req_bin, size_t req_len, uint8_t *resp_ou
 
     bc_req req;
     if (bc_parse_req(req_bin, req_len, &req) != 0) return -1;
-    char cur_url[BC_URL_MAX]; snprintf(cur_url, sizeof cur_url, "%s", req.url);
-    bool strip_auth = false;
     bc_resp resp = {0};
-
-    for (int hop = 0; hop < 6; hop++) {
-        bc_url url, next_url;
-        if (bc_parse_url(cur_url, &url) != 0) { bc_req_free(&req); bc_resp_free(&resp); return -1; }
-        bc_resp_free(&resp);
-        bc_http_once(&req, &url, &resp, strip_auth);
-        int redir = resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308;
-        char loc[BC_URL_MAX], next[BC_URL_MAX];
-        if (!req.follow_redirects || !redir || hop == 5 || !bc_hdr_lookup(resp.hdrs, "location", loc, sizeof loc)) break;
-        bc_resolve_redirect(&url, loc, next, sizeof next);
-        if (bc_parse_url(next, &next_url) != 0) break;
-        if (strcmp(url.origin, next_url.origin) != 0) strip_auth = true;
-        if (resp.status == 303 || ((resp.status == 301 || resp.status == 302) && strcmp(req.method, "GET") != 0 && strcmp(req.method, "HEAD") != 0)) {
-            free(req.method); req.method = bc_dup("GET", 3);
-            free(req.body); req.body = NULL; req.body_len = 0;
-        }
-        snprintf(cur_url, sizeof cur_url, "%s", next);
-    }
+    if (bc_http_follow(&req, &resp, NULL) != 0) { bc_req_free(&req); bc_resp_free(&resp); return -1; }
     int64_t rc = bc_pack_and_return(req_bin, req_len, &resp, resp_out, resp_cap);
     bc_req_free(&req); bc_resp_free(&resp);
+    return rc;
+}
+
+// Call once, right before the process exits. Keeps the lock so the worker cannot create or publish a file afterwards.
+void bc_http_download_abort(void) {
+    pthread_mutex_lock(&g_part_mu);
+    if (g_part[0]) unlink(g_part);
+}
+
+static void bc_mkdirs(char *dir) {
+    for (char *s = dir + 1; *s; s++) if (*s == '/') { *s = '\0'; mkdir(dir, 0755); *s = '/'; }
+    mkdir(dir, 0755);
+}
+
+static bool bc_safe_name(const char *nm) {
+    if (!nm || !nm[0] || nm[0] == '.') return false;
+    for (const unsigned char *p = (const unsigned char *)nm; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f || *p == '/' || *p == '\\') return false;
+    }
+    return strstr(nm, "..") == NULL;
+}
+
+static int bc_part_open(const char *dir) {
+    static int seq;
+    int fd = -1;
+    pthread_mutex_lock(&g_part_mu);
+    do {
+        int n = snprintf(g_part, sizeof g_part, "%s/.lazycamp-%d-%d.part", dir, (int)getpid(), seq++);
+        if (n >= (int)sizeof g_part) { errno = ENAMETOOLONG; break; }
+        fd = open(g_part, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    } while (fd < 0 && errno == EEXIST);
+    if (fd < 0) g_part[0] = '\0';
+    pthread_mutex_unlock(&g_part_mu);
+    return fd;
+}
+
+// Move the finished part to dir/name, or dir/"stem (n).ext" when taken. O_EXCL claims the name, so no file is ever replaced.
+static int bc_part_publish(const char *dir, const char *name, char *out, size_t cap) {
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name) dot = name + strlen(name);
+    int rc = -1;
+    pthread_mutex_lock(&g_part_mu);
+    for (int i = 0; i < 10000; i++) {
+        int n = i == 0 ? snprintf(out, cap, "%s/%s", dir, name)
+                       : snprintf(out, cap, "%s/%.*s (%d)%s", dir, (int)(dot - name), name, i, dot);
+        if (n >= (int)cap) { errno = ENAMETOOLONG; break; }
+        int fd = open(out, O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (fd < 0 && errno == EEXIST) continue;
+        if (fd < 0) break;
+        close(fd);
+        rc = rename(g_part, out);
+        if (rc != 0) { int e = errno; unlink(out); errno = e; }
+        break;
+    }
+    if (rc != 0) { int e = errno; unlink(g_part); errno = e; }
+    g_part[0] = '\0';
+    pthread_mutex_unlock(&g_part_mu);
+    return rc;
+}
+
+static void bc_part_drop(void) {
+    pthread_mutex_lock(&g_part_mu);
+    unlink(g_part); g_part[0] = '\0';
+    pthread_mutex_unlock(&g_part_mu);
+}
+
+int64_t bc_http_download_bytes(void) { return atomic_load(&g_download_bytes); }
+
+int64_t bc_http_download_file(const uint8_t *req_bin, size_t req_len, const uint8_t *dir, size_t dir_len,
+                              const uint8_t *name, size_t name_len, uint8_t *out, size_t out_cap) {
+    bc_req req;
+    if (!req_bin || !out || bc_parse_req(req_bin, req_len, &req) != 0) return -1;
+    char *d = bc_dup(dir, dir_len), *nm = bc_dup(name, name_len);
+    char path[BC_PATH_MAX] = {0}, err[256] = {0};
+    bc_resp resp = {0};
+    bc_sink sink = {.fd = -1};
+
+    atomic_store(&g_download_bytes, 0);
+    if (!bc_safe_name(nm)) snprintf(err, sizeof err, "unsafe download name");
+    else if (d && nm) { bc_mkdirs(d); sink.fd = bc_part_open(d); }
+    if (!err[0] && sink.fd < 0) snprintf(err, sizeof err, "cannot write to %.180s: %s", d ? d : "", strerror(errno));
+    if (!err[0]) {
+        if (bc_http_follow(&req, &resp, &sink) != 0) snprintf(err, sizeof err, "invalid download URL");
+        else if (resp.elen) snprintf(err, sizeof err, "%s", resp.err);
+        else if (resp.status == 200 && fsync(sink.fd) != 0) snprintf(err, sizeof err, "%s", strerror(errno));
+        if (close(sink.fd) != 0 && !err[0]) snprintf(err, sizeof err, "%s", strerror(errno));
+        if (resp.status != 200 || err[0]) bc_part_drop();
+        else if (bc_part_publish(d, nm, path, sizeof path) != 0) { snprintf(err, sizeof err, "%s", strerror(errno)); path[0] = '\0'; }
+    }
+
+    size_t plen = strlen(path), elen = strlen(err), total = 16 + plen + elen;
+    int64_t rc = -1;
+    if (total <= out_cap) {
+        bc_wr_u32(out, (uint32_t)resp.status);
+        bc_wr_u32(out + 4, (uint32_t)sink.bytes);
+        bc_wr_u32(out + 8, (uint32_t)plen);
+        bc_wr_u32(out + 12, (uint32_t)elen);
+        memcpy(out + 16, path, plen); memcpy(out + 16 + plen, err, elen);
+        rc = (int64_t)total;
+    }
+    free(d); free(nm); bc_req_free(&req); bc_resp_free(&resp);
     return rc;
 }

@@ -2,6 +2,8 @@
 namespace lazycamp
 
 priv const HOST_MAX_BUF: u64 = 33_554_432
+/// Leaves room under the usual 255-byte limit for a ` (n)` suffix.
+priv const MAX_FILENAME: u64 = 200
 
 pub shareable extern service HostBridge {
     fn platform_info(mut out: [u8]) -> i64 = "bc_host_platform_info"
@@ -28,6 +30,9 @@ pub shareable extern service HostBridge {
     fn fs_file_mtime(path: [u8]) -> i64 = "bc_fs_file_mtime"
 
     fn http_request(req_bin: [u8], mut resp_out: [u8]) -> i64 = "bc_http_request"
+    fn http_download_file(req_bin: [u8], dir: [u8], name: [u8], mut resp_out: [u8]) -> i64 = "bc_http_download_file"
+    fn http_download_bytes() -> i64 = "bc_http_download_bytes"
+    fn http_download_abort() = "bc_http_download_abort"
 
     fn os_open_url(url: [u8]) -> i32 = "bc_os_open_url"
     fn os_run_editor(path: [u8]) -> i32 = "bc_os_run_editor"
@@ -52,6 +57,9 @@ pub struct HttpResponse {
     pub body: str = ""
     pub error: str = ""
 }
+
+pub struct DownloadReq { pub url: str = "", pub filename: str = "", pub dest_dir: str = "" }
+pub struct DownloadRep { pub ok: bool = false, pub status: i32 = 0, pub bytes: i64 = 0, pub path: str = "", pub error: str = "" }
 
 pub fn host_write_out(s: str) needs { HostBridge } { let _ = HostBridge.term_write_out(s) }
 pub fn host_write_err(s: str) needs { HostBridge } { let _ = HostBridge.term_write_err(s) }
@@ -191,6 +199,44 @@ pub fn host_http_call(req_bin: [u8]) -> HttpResponse needs { HostBridge } {
         body: std.text.from_utf8_lossy(r.take(blen) ?? b""),
         error: std.text.from_utf8_lossy(r.take(elen) ?? b""),
     }
+}
+
+/// Reduces a server-supplied name to one path component that is safe on every OS the APE runs on. Empty becomes `download`.
+pub fn sanitize_filename(raw: str) -> str {
+    let out = ""; let at_start = true; let joining = false
+    for c in clean_label(raw).chars() {
+        let cp: u32 = c
+        if cp == '/' || cp == '\\' { joining = !out.is_empty(); at_start = true; continue }
+        if cp == '.' && (at_start || out.ends_with(".")) { continue }
+        if joining { out.push("_"); joining = false }
+        at_start = false
+        match cp { ':' | '*' | '?' | '"' | '<' | '>' | '|' => out.push("_"), _ => out.push_scalar(cp) }
+    }
+    if out.len() > MAX_FILENAME {
+        let ext = std.path.extension(out) ?? ""
+        let suffix = if ext.is_empty() || ext.len() > 16 { "" } else { ".$ext" }
+        out = "${out[0..out.floor_char_boundary(MAX_FILENAME - suffix.len())]}$suffix"
+    }
+    while out.ends_with(".") || out.ends_with(" ") { out = "${out[0..(out.len() - 1)]}" }
+    if out.is_empty() { "download" } else { out }
+}
+
+pub fn host_download_dir(home: str) -> str needs { HostBridge } {
+    if host_env("XDG_DOWNLOAD_DIR") is .Some(dir) && !dir.is_empty() { dir } else { "$home/Downloads" }
+}
+
+pub fn host_download_file(req_bin: [u8], dest_dir: str, filename: str) -> DownloadRep needs { HostBridge } {
+    let .Some(buf) = host_buf_call(8192u64) { mut out => HostBridge.http_download_file(req_bin, dest_dir, sanitize_filename(filename), mut out) } else {
+        return DownloadRep { error: "transport error" }
+    }
+    let r = std.bytes.Reader.new(buf.view_of())
+    let status = (r.u32_le() ?? 0u32).to_i32()
+    let bytes = (r.u32_le() ?? 0u32).to_i64()
+    let plen = (r.u32_le() ?? 0u32).to_u64()
+    let elen = (r.u32_le() ?? 0u32).to_u64()
+    let path = std.text.from_utf8_lossy(r.take(plen) ?? b"")
+    let error = std.text.from_utf8_lossy(r.take(elen) ?? b"")
+    DownloadRep { ok: status == 200 && error.is_empty(), status, bytes, path, error }
 }
 
 pub fn host_basecamp_cli_token() -> Option<str> needs { HostBridge } {
