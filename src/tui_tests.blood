@@ -19,6 +19,7 @@ priv fn make_fixture_store() -> WorkspaceStore {
             BcDockTool { id: 105, name: "schedule", title: "Schedule", enabled: true },
             BcDockTool { id: 107, name: "questionnaire", title: "Automatic Check-ins", enabled: true },
             BcDockTool { id: 106, name: "vault", title: "Docs & Files", enabled: true },
+            BcDockTool { id: 111, name: "inbox", title: "Email Forwards", enabled: true },
         ],
     }
     let p2 = BcProject {
@@ -139,6 +140,14 @@ priv fn make_fixture_store() -> WorkspaceStore {
         cur_documents: [
             BcDocument { id: 961, title: "Onboarding Runbook", content: "<p>Step-by-step partner setup.</p>", creator: elena.clone(), updated_at: "2026-12-29T16:00:00Z" },
         ],
+        cur_forwards: [
+            BcInboxForward { id: 981, subject: "Can we make the logo pop?", from: "Henry Bowman", content: "<p>It needs <strong>more sizzle</strong>.</p>", creator: maya.clone(), replies_count: 2, app_url: "https://3.basecamp.com/1/buckets/49254752/inbox_forwards/981", created_at: "2026-12-30T08:00:00Z" },
+            BcInboxForward { id: 982, subject: "Some technical details", from: "Beth Allen", content: "<p>Big fan.</p>", creator: elena.clone(), created_at: "2026-12-29T08:00:00Z" },
+        ],
+        cur_doors: [
+            BcDoor { id: 991, title: "Brand kit", url: "https://www.figma.com/file/abc", app_url: "https://3.basecamp.com/1/buckets/49254752/doors/991", description: "<div>Logos and colors</div>", service_name: "Figma" },
+            BcDoor { id: 992, title: "Runbook wiki", url: "https://wiki.example.com" },
+        ],
         last_sync_ms: 1_798_618_800_000i64,
     }
     store.details.insert(701, ItemDetail {
@@ -183,9 +192,10 @@ test "pkg/tui craft floor: zero layout, frame, or focus issues across all LazyGi
         assert app.contains("[3]─Tasks")
         assert app.contains("Finalize Q1 partner rollout")
 
-        // 2. Every enabled project tool including Check-ins and Hill Chart
+        // 2. Every enabled project tool including Check-ins, Hill Chart, Forwards and Doors
         ui.scope = .Project
-        for idx in 0..8u64 {
+        assert main_tab_count(ui, store) == 10
+        for idx in 0..10u64 {
             ui.active_tool_idx = idx
             ui.detail_open = false
             assert_clean_frame(mut app, mut ui, store, now_ms)
@@ -372,6 +382,12 @@ test "tui searchable help overlay filters cleanly and fits 80x24" {
         }
         paint_frame(mut app.rt, mut ui, store, NOW_MS)
         assert app.contains("Quit")
+
+        for (word, label) in [("download", "Edit · due date or download file · assignees"), ("door", "Focus details [4], or open folder or Door"), ("doc,", "Trash to-do, card, message, doc, or event")] {
+            ui.help_input.set_text(word.clone())
+            paint_frame(mut app.rt, mut ui, store, NOW_MS)
+            assert app.contains(label)
+        }
     }
 }
 
@@ -971,7 +987,7 @@ test "pkg/tui Ctrl+E external EDITOR authoring, @mentions completion, docs, draf
         // 2. Direct Ctrl+E on Message seeds Subject + Markdown body; non-zero exit keeps written draft; unchanged edit cancels cleanly
         ui.scope = .Project; ui.active_project_id = 49254752
         let proj = store.projects[0]
-        let tools = enabled_project_tools(proj, !store.cur_hill_chart.dots.is_empty())
+        let tools = enabled_project_tools(proj, store)
         if (tools.find_index { t => t == .Messages }) is .Some(mi) { ui.active_tool_idx = mi }
         store.cur_messages = [BcMessage { id: 601, board_id: 23, subject: "Kickoff", content: "<div>Hello <strong>team</strong></div>" }]
         let eff_ed_msg = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
@@ -1079,7 +1095,7 @@ test "pkg/tui card table and to-do completeness: steps, on-hold, Space done, com
         let store = make_fixture_store()
         store.projects[0].dock.push(BcDockTool { id: 108, name: "kanban_board", title: "Ops Board", enabled: true, position: 9 })
         store.projects[0].dock.push(BcDockTool { id: 109, name: "todoset", title: "Learning", enabled: true, position: 10 })
-        let tabs = enabled_project_tabs(store.projects[0], true)
+        let tabs = enabled_project_tabs(store.projects[0], store)
         assert tabs.any { t => t.kind == .CardTable && t.title == "Ops Board" }
         assert tabs.any { t => t.kind == .Todos && t.title == "Learning" }
 
@@ -1263,7 +1279,7 @@ test "pkg/tui d downloads files, keeps due dates on to-dos and cards, and works 
         assert none.download.is_none() && ui.toast_msg.contains("No files to download")
 
         // One attachment saves at once. A second one, from a comment, opens a picker
-        let tabs = enabled_project_tabs(store.projects[0], true)
+        let tabs = enabled_project_tabs(store.projects[0], store)
         if (tabs.find_index { t => t.kind == .Messages }) is .Some(mi) { ui.active_tool_idx = mi }
         let one = handle_key_event(mut ui, mut store, 'd', 0, NOW_MS)
         assert one.download is .Some(DownloadReq { filename: "plan.pdf", .. })
@@ -1350,5 +1366,85 @@ test "pkg/tui D trashes a doc and u restores it where it came from" {
         let ro = UiState { scope: .Project, active_project_id: 49254752, active_tool_idx: 7, folder_path: ui.folder_path.clone(), read_only: true }
         let blocked = handle_key_event(mut ro, mut store, 'D', 0, NOW_MS)
         assert blocked.mutation.is_none() && ro.toast_msg.contains("Read-only") && visible_doc_entries(ro, store).len() == 2
+    }
+}
+
+test "pkg/tui Email Forwards show replies read-only and Doors open their destination" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        let today = today_in(Zone {}, NOW_MS)
+        let kinds = enabled_project_tools(store.projects[0], store)
+        assert kinds.slice(8, 10) == [ProjectTool.Forwards, .Doors]
+        let ui = UiState { scope: .Project, active_project_id: 49254752, active_tool_idx: 8, term_cols: 140u16, term_rows: 40u16 }
+        let app = tui.TestApp.new<UiMsg>(140u16, 40u16)
+        app.rt.set_theme(ui.palette.tui_theme.clone())
+
+        // Sender, subject, rich body, and replies from the forward's own endpoint
+        let .Some(req) = wanted_detail(ui, store, today) else { assert false; return }
+        assert req.recording_id == 981 && req.is_forward && req.has_comments
+        store.apply_detail(DetailRep { req, comments: .Some([BcComment { id: 983, content: "<p>On it!</p>", creator: BcPerson { name: "Victor Cooper" } }]) })
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        for want in ["From Henry Bowman", "2 replies", "more sizzle", "Replies (1)", "Victor Cooper", "On it!", "Some technical details"] { assert app.contains(want) }
+
+        // c, b and Ctrl+E never open a composer the API would refuse, from [3] and [4]
+        for pane in [FocusPane.Main, FocusPane.Detail] {
+            ui.focus = pane; ui.toast_msg = ""
+            let _ = handle_key_event(mut ui, mut store, 'c', 0, NOW_MS)
+            assert ui.inline_mode == .None && ui.toast_msg.contains("read-only in the API")
+            let _ = handle_key_event(mut ui, mut store, 'b', 0, NOW_MS)
+            let ed = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
+            assert ui.inline_mode == .None && ed.editor.is_none()
+        }
+        // No replies means nothing to fetch
+        ui.focus = .Main; ui.set_sel(.Forwards, 1)
+        assert wanted_detail(ui, store, today).is_none()
+
+        // Doors show title and destination. The odd scheme keeps this test from launching a browser
+        ui.active_tool_idx = 9
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        for want in ["Brand kit", "Figma", "https://www.figma.com/file/abc", "Logos and colors", "Open link"] { assert app.contains(want) }
+        store.cur_doors[1].url = "test-door:wiki"; store.cur_doors[1].app_url = "test-door:redirector"
+        ui.set_sel(.Doors, 1)
+        for pane in [FocusPane.Main, FocusPane.Detail] {
+            for code in [terminal.KEY_ENTER, 'o'] {
+                ui.focus = pane; ui.toast_msg = ""
+                let _ = handle_key_event(mut ui, mut store, code, 0, NOW_MS)
+                assert ui.toast_msg == "Could not open browser for test-door:wiki" && ui.focus == pane
+            }
+        }
+        let _ = handle_key_event(mut ui, mut store, 'c', 0, NOW_MS)
+        assert ui.inline_mode == .None
+
+        // Filters reach both, and a project without Doors has no Doors tab
+        ui.focus = .Main; ui.filter_query = "figma"
+        assert [ d.id for d in visible_doors(ui, store) ] == [991i64]
+        ui.filter_query = "sizzle"
+        assert [ f.id for f in visible_forwards(ui, store) ] == [981i64]
+        ui.filter_query = ""; store.cur_doors = []
+        assert !enabled_project_tools(store.projects[0], store).contains(.Doors)
+    }
+}
+
+test "store keeps forwards per inbox and jumps to the one holding a recording" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.projects[0].dock.push(BcDockTool { id: 112, name: "inbox", title: "Press inbox", enabled: true, position: 9 })
+        let pid: i64 = 49254752
+        store.apply_project_sync(ProjectSyncPayload {
+            project_id: pid, forwards: .Some([BcInboxForward { id: 1 }]), doors: .Some([BcDoor { id: 3, title: "Wiki", url: "https://wiki.example.com" }]),
+            inboxes: .Some([CachedForwards { tool_id: 111, forwards: [BcInboxForward { id: 1 }] }, CachedForwards { tool_id: 112, forwards: [BcInboxForward { id: 2 }] }]), synced_ms: 1,
+        })
+        assert [ f.id for f in store.cur_forwards ] == [1i64] && [ d.id for d in store.cur_doors ] == [3i64]
+        // A failed fetch keeps what was there
+        store.apply_project_sync(ProjectSyncPayload { project_id: pid, error: "Could not load doors (HTTP 500)", synced_ms: 2 })
+        assert [ d.id for d in store.cur_doors ] == [3i64]
+        // A write in another tool keeps both
+        store.sync_cur_into_cache()
+        assert store.project_caches.get_cloned(pid) is .Some(pc) && pc.inboxes.len() == 2 && pc.doors.len() == 1
+
+        store.search_results = [BcSearchResult { id: 77, title: "Re: hello", kind: "Inbox::Reply", project_id: pid, parent_id: 2, parent_type: "Inbox::Forward", app_url: "https://3.basecamp.com/1/buckets/49254752/inbox_forwards/2#__recording_77" }]
+        let ui = UiState { scope: .Search }
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert active_project_tab(ui, store).title == "Press inbox" && selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 2
     }
 }

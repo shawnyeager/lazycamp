@@ -16,6 +16,7 @@ priv fn decode_everything(json: str) -> u64 {
         + decode_vaults(json).len() + decode_documents(json).len() + decode_uploads(json).len()
         + decode_comments(json).len() + decode_boosts(json).len() + decode_assignments(json).len()
         + decode_activity_events(json).len() + decode_upcoming_schedule(json).len()
+        + decode_inbox_forwards(json).len() + decode_doors(json).len()
 }
 
 test "models decoders give defaults for unusable input" {
@@ -119,4 +120,29 @@ test "download names are one safe path component" {
     for c in cases { assert sanitize_filename(c.0) == c.1 }
     let long = sanitize_filename("${std.text.repeat("\u{E9}", 300)}.pdf")
     assert long.len() <= 200 && long.starts_with("\u{E9}") && long.ends_with("\u{E9}.pdf")
+}
+
+test "models email forwards and doors" {
+    let fs = decode_inbox_forwards(r#"[{"id":1069479459,"title":"Make the logo pop?","subject":"Can we make the logo pop?","from":null,"content":"<div>Hey <b>Victor</b></div>","creator":{"id":5,"name":"Victor Cooper"},"replies_count":2,"replies_url":"https://3.basecampapi.com/1/buckets/2/inbox_forwards/1069479459/replies.json","app_url":"https://3.basecamp.com/1/buckets/2/inbox_forwards/1069479459","created_at":"2026-05-28T17:22:56.122Z"},{"id":2,"title":"Only title","from":"Henry Bowman <henry@example.com>","creator":{"name":"Victor Cooper"}}]"#)
+    assert fs.len() == 2 && fs[0].subject == "Can we make the logo pop?" && fs[0].title == "Make the logo pop?" && fs[0].from == "Victor Cooper"
+    assert fs[0].replies_count == 2 && fs[0].replies_url.ends_with("/1069479459/replies.json") && fs[0].content.contains("<b>Victor</b>")
+    assert fs[1].subject == "Only title" && fs[1].from == "Henry Bowman <henry@example.com>"
+
+    let ds = decode_doors(r#"[{"id":7,"title":"Brand kit","type":"Door","url":"https://www.figma.com/file/abc","app_url":"https://3.basecamp.com/1/buckets/2/doors/7","description":"<div>Logos</div>","service":{"name":"Figma","code":"figma"},"position":1}]"#)
+    assert ds == [BcDoor { id: 7, title: "Brand kit", url: "https://www.figma.com/file/abc", app_url: "https://3.basecamp.com/1/buckets/2/doors/7", description: "<div>Logos</div>", service_name: "Figma", position: 1 }]
+
+    // A dock entry named door joins the list once, and never opens an API URL
+    let proj = BcProject { dock: [
+        BcDockTool { id: 7, name: "door", title: "Brand kit", enabled: true, url: "https://3.basecampapi.com/1/doors/7.json" },
+        BcDockTool { id: 8, name: "door", title: "Wiki", enabled: true, url: "https://3.basecampapi.com/1/doors/8.json", app_url: "https://3.basecamp.com/1/doors/8" },
+        BcDockTool { id: 9, name: "door", title: "Drive", enabled: true, url: "https://drive.example.com/x" },
+        BcDockTool { id: 10, name: "door", title: "Off", url: "https://off.example.com" },
+    ] }
+    let urls = [ d.url.clone() for d in proj.with_dock_doors(move ds) ]
+    assert urls == ["https://www.figma.com/file/abc", "https://3.basecamp.com/1/doors/8", "https://drive.example.com/x"]
+}
+
+test "project caches saved before forwards and doors still load" {
+    let old = try std.json.decode<ProjectCache>(r#"{"project_id":4,"documents":[{"id":8,"title":"Kept"}],"synced_ms":9}"#)
+    assert old is .Ok(pc) && pc.documents[0].title == "Kept" && pc.forwards.is_empty() && pc.inboxes.is_empty() && pc.doors.is_empty() && pc.synced_ms == 9
 }

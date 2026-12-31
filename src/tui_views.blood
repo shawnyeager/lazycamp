@@ -320,14 +320,14 @@ priv fn main_panel_meta(ui: UiState, store: WorkspaceStore, today: Today) -> (st
         .Pings => ("Pings", [], 0, move base), .Activity => ("Activity", [], 0, move base), .People => ("People", [], 0, move base)
         .Project => {
             let .Some(proj) = active_project(ui, store) else { return ("Project", [], 0, "0 items") }
-            let tabs = enabled_project_tabs(proj, !store.cur_hill_chart.dots.is_empty())
+            let tabs = enabled_project_tabs(proj, store)
             let t_idx = clamp_sel(ui.active_tool_idx, tabs.len())
             let footer = if tabs.is_empty() { "0 tools" } else {
                 match tabs[t_idx].kind {
                     .Campfire => "${visible_chat_lines(ui, store).len()} lines"
                     .CardTable => { let nc = store.cur_card_table.columns.len(); if nc == 0 { "0 columns" } else { "Col ${clamp_sel(ui.card_col, nc) + 1}/${nc} · ${base}${if ui.show_on_hold { " · On hold" } else { "" }}" } }
                     .Todos => if ui.show_completed_todos { "${base} · completed" } else { move base }
-                    _ => move base
+                    .Messages | .Schedule | .Checkins | .Docs | .HillChart | .Forwards | .Doors => move base
                 }
             }
             (proj.name.clone(), [ t.title.clone() for t in tabs ], t_idx, move footer)
@@ -529,7 +529,7 @@ priv fn draw_search_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: Workspa
 
 priv fn draw_project_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
     let .Some(proj) = active_project(ui, store) else { draw_empty_state(mut v, "No projects loaded", "Press R to sync your Basecamp account"); return }
-    let tabs = enabled_project_tabs(proj, !store.cur_hill_chart.dots.is_empty())
+    let tabs = enabled_project_tabs(proj, store)
     if tabs.is_empty() { draw_empty_state(mut v, "No enabled tools on this project", "Enable tools in Basecamp project settings"); return }
     match tabs[clamp_sel(ui.active_tool_idx, tabs.len())].kind {
         .Todos => draw_project_todos(mut v, mut ui, store, today, focused)
@@ -540,6 +540,8 @@ priv fn draw_project_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
         .Checkins => draw_project_checkins(mut v, mut ui, store, focused)
         .Docs => draw_project_docs(mut v, mut ui, store, today, focused)
         .HillChart => draw_project_hill(mut v, mut ui, store, focused)
+        .Forwards => draw_project_forwards(mut v, mut ui, store, today, focused)
+        .Doors => draw_project_doors(mut v, mut ui, store, focused)
     }
 }
 
@@ -905,6 +907,32 @@ priv fn draw_project_docs(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
     }
 }
 
+priv fn draw_project_forwards(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme(); let items = visible_forwards(ui, store)
+    if items.is_empty() { draw_empty_list(mut v, ui, store, "email forwards", "No Email Forwards yet", "Emails sent to this project appear here"); return }
+    let sel = clamp_sel(ui.sel(.Forwards), items.len())
+    v.scroll("fwd_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..items.len() {
+            let f = items[i]
+            let sub = if f.replies_count > 0 { "  ${f.from} · ${replies_label(f.replies_count)}" } else { "  ${f.from}" }
+            draw_two_line_row(mut v, mut ui, "fwd_${f.id}_${i}", i, i == sel, focused, "", th.quiet.foreground, f.subject, false, f.created_at, today, sub)
+        }
+    }
+}
+
+priv fn draw_project_doors(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, focused: bool) {
+    let th = v.theme(); let items = visible_doors(ui, store)
+    if items.is_empty() { draw_empty_list(mut v, ui, store, "doors", "No Doors", "Links to other services appear here"); return }
+    let sel = clamp_sel(ui.sel(.Doors), items.len())
+    v.scroll("door_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..items.len() {
+            let d = items[i]
+            let sub = if d.service_name.is_empty() { "  ${d.url}" } else { "  ${d.service_name} · ${d.url}" }
+            draw_two_line_row(mut v, mut ui, "door_${d.id}_${i}", i, i == sel, focused, "↗", th.link.foreground, d.title, false, "", Today {}, sub)
+        }
+    }
+}
+
 priv fn draw_project_hill(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, focused: bool) {
     let th = v.theme(); let dots = visible_hill_dots(ui, store)
     if dots.is_empty() { draw_empty_list(mut v, ui, store, "hill chart tracks", "Nothing tracked on the Hill Chart", "Track a to-do list on the Hill Chart in Basecamp"); return }
@@ -1117,7 +1145,7 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
                 }
                 if !comments.is_empty() {
                     v.spacer(.fixed(1), .fixed(1)); v.divider(axis: .Horizontal, foreground: th.border); v.spacer(.fixed(1), .fixed(1))
-                    v.text("Comments (${comments.len()})", foreground: th.title.foreground, bold: true)
+                    v.text("${if item.is_forward { "Replies" } else { "Comments" }} (${comments.len()})", foreground: th.title.foreground, bold: true)
                     for c in comments {
                         v.spacer(.fixed(1), .fixed(1))
                         let matched = contains_phrase_ci(c.creator.name, dquery)
@@ -1131,7 +1159,7 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
                         draw_rich_lines_marked(mut v, mut ui, render_rich_html(c.content, prose_cols), dquery, true)
                     }
                 } else if !fetched && body.is_some() && item.comments_count != 0 && item.recording_id > 0 && store.authenticated && !item.is_person {
-                    v.spacer(.fixed(1), .fixed(1)); v.text("Loading comments…", foreground: th.faint.foreground)
+                    v.spacer(.fixed(1), .fixed(1)); v.text(if item.is_forward { "Loading replies…" } else { "Loading comments…" }, foreground: th.faint.foreground)
                 }
                 if failed {
                     v.spacer(.fixed(1), .fixed(1))
@@ -1139,7 +1167,7 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
                 }
                 if !item.app_url.is_empty() {
                     v.spacer(.fixed(1), .fixed(1))
-                    v.rich { v => v.link_span("Open in Basecamp ↗", item.app_url, .{ foreground: th.link.foreground, underline: true }) }
+                    v.rich { v => v.link_span(if item.is_door { "Open link ↗" } else { "Open in Basecamp ↗" }, item.app_url, .{ foreground: th.link.foreground, underline: true }) }
                 }
             }
         }
@@ -1165,7 +1193,8 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
         }
         let sc = if ui.detail_max == 0 { "All" } else if ui.detail_scroll == 0 { "Top" } else if ui.detail_scroll >= ui.detail_max { "Bot" } else { "${(ui.detail_scroll.to_u64() * 100) / ui.detail_max.to_u64()}%" }
         let mtag = if dquery.trim().is_empty() { "" } else if ui.detail_match_count > 0 { "${clamp_sel(ui.detail_match_idx, ui.detail_match_count) + 1}/${ui.detail_match_count} · " } else { "0 matches · " }
-        footer = if !comments.is_empty() { "${mtag}${plural(comments.len().to_i64(), "comment")} · ${sc}" } else { "${mtag}${sc}" }
+        let n_comments = comments.len().to_i64()
+        footer = if n_comments > 0 { "${mtag}${if item.is_forward { replies_label(n_comments) } else { plural(n_comments, "comment") }} · ${sc}" } else { "${mtag}${sc}" }
     }
     v.on_click(.Focus { pane: .Detail })
     if v.last_node_index() is .Some(node) {
@@ -1310,6 +1339,8 @@ priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
                 .Campfire => [("i", "message"), ("j/k", "scroll"), ("/", "search"), ("[ ]", "tool"), ("+", "zoom")]
                 .HillChart => [("j/k", "dot"), ("H/L", "nudge ±5%"), ("/", "filter"), ("[ ]", "tool")]
                 .Checkins => [("j/k", "question"), ("r", "answer"), ("/", "filter"), ("[ ]", "tool")]
+                .Forwards => [("j/k", "move"), ("l", "details"), ("o", "Basecamp"), ("/", "filter"), ("[ ]", "tool")]
+                .Doors => [("j/k", "move"), ("Enter/o", "open link"), ("/", "filter"), ("[ ]", "tool")]
                 .Messages => {
                     let h: Vec<(str, str)> = [("j/k", "move"), ("a", "new"), ("e", "edit"), ("Ctrl+E", "$$EDITOR"), ("D", "trash")]
                     if has_undo { h.push(("u", "undo")) }

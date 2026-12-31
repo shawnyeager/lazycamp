@@ -18,6 +18,8 @@ pub struct CachedQuestions { pub tool_id: i64 = 0, pub questions: Vec<BcQuestion
 pub struct CachedVault {
     pub tool_id: i64 = 0, pub vaults: Vec<BcVault> = [], pub documents: Vec<BcDocument> = [], pub uploads: Vec<BcUpload> = []
 }
+@derive(std.Json)
+pub struct CachedForwards { pub tool_id: i64 = 0, pub forwards: Vec<BcInboxForward> = [] }
 
 @derive(std.Json)
 pub struct ProjectCache {
@@ -27,7 +29,7 @@ pub struct ProjectCache {
     pub questions: Vec<BcQuestion> = [], pub vaults: Vec<BcVault> = [], pub documents: Vec<BcDocument> = [], pub uploads: Vec<BcUpload> = []
     pub todo_sets: Vec<CachedTodos> = [], pub card_tables: Vec<CachedCards> = [], pub chats: Vec<CachedChat> = []
     pub boards: Vec<CachedMessages> = [], pub schedules: Vec<CachedSchedule> = [], pub questionnaires: Vec<CachedQuestions> = []
-    pub vault_tools: Vec<CachedVault> = []
+    pub vault_tools: Vec<CachedVault> = [], pub forwards: Vec<BcInboxForward> = [], pub inboxes: Vec<CachedForwards> = [], pub doors: Vec<BcDoor> = []
     pub synced_ms: i64 = 0
 }
 
@@ -47,6 +49,7 @@ pub struct ProjectSyncPayload {
     pub todo_sets: Option<Vec<CachedTodos>> = .None, pub card_tables: Option<Vec<CachedCards>> = .None, pub chats: Option<Vec<CachedChat>> = .None
     pub boards: Option<Vec<CachedMessages>> = .None, pub schedules: Option<Vec<CachedSchedule>> = .None, pub questionnaires: Option<Vec<CachedQuestions>> = .None
     pub vault_tools: Option<Vec<CachedVault>> = .None
+    pub forwards: Option<Vec<BcInboxForward>> = .None, pub inboxes: Option<Vec<CachedForwards>> = .None, pub doors: Option<Vec<BcDoor>> = .None
     pub synced_ms: i64 = 0
 }
 
@@ -58,7 +61,7 @@ pub struct FolderSyncPayload {
 pub struct FolderContents { pub vaults: Vec<BcVault> = [], pub documents: Vec<BcDocument> = [], pub uploads: Vec<BcUpload> = [], pub synced_ms: i64 = 0 }
 pub struct PingSyncPayload { pub ping_id: i64 = 0, pub error: str = "", pub lines: Option<Vec<BcChatLine>> = .None, pub synced_ms: i64 = 0 }
 pub struct QuestionSyncPayload { pub question_id: i64 = 0, pub error: str = "", pub answers: Option<Vec<BcQuestionAnswer>> = .None, pub synced_ms: i64 = 0 }
-@derive(Copy) pub struct DetailReq { pub recording_id: i64 = 0, pub body_at: BodySource = .Here, pub has_comments: bool = false, pub asked_ms: i64 = 0 }
+@derive(Copy) pub struct DetailReq { pub recording_id: i64 = 0, pub body_at: BodySource = .Here, pub has_comments: bool = false, pub is_forward: bool = false, pub asked_ms: i64 = 0 }
 pub struct DetailRep { pub req: DetailReq = DetailReq {}, pub error: str = "", pub body: Option<(str, Vec<BcSubtask>)> = .None, pub assignees: Option<Vec<BcPerson>> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None }
 pub struct SearchReq { pub query: str = "", pub types: Vec<str> = [], pub bucket_id: i64 = 0, pub seq: u64 = 0 }
 pub struct SearchRep { pub req: SearchReq = SearchReq {}, pub results: Vec<BcSearchResult> = [], pub error: str = "" }
@@ -157,6 +160,7 @@ pub struct WorkspaceStore {
     pub cur_hill_chart: BcHillChart = BcHillChart {}, pub cur_card_table: BcCardTable = BcCardTable {}
     pub cur_chat_lines: Vec<BcChatLine> = [], pub cur_messages: Vec<BcMessage> = [], pub cur_schedule: Vec<BcScheduleEntry> = []
     pub cur_questions: Vec<BcQuestion> = [], pub cur_vaults: Vec<BcVault> = [], pub cur_documents: Vec<BcDocument> = [], pub cur_uploads: Vec<BcUpload> = []
+    pub cur_forwards: Vec<BcInboxForward> = [], pub cur_doors: Vec<BcDoor> = []
     pub folders: Map<i64, FolderContents> = Map.new()
     pub active_tool_id: i64 = 0
     pub ping_lines: Map<i64, Vec<BcChatLine>> = Map.new()
@@ -347,10 +351,19 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
     let schedules = proj.find_tools("schedule")
     let questions = proj.find_tools("questionnaire")
     let vaults = proj.find_tools("vault")
+    let inboxes = proj.find_tools("inbox")
     let ts_id = if todosets.is_empty() { 0i64 } else { todosets[0].id }
 
     scope {
         let t_hc = fork { let c = api.fork_child_for("/hill"); let r: Option<BcHillChart> = if ts_id > 0 { c.get_hill_chart(ts_id) } else { .Some(BcHillChart {}) }; (move r, move c) }
+        let t_doors = fork { let c = api.fork_child_for("/dock/doors"); let r = c.list_doors(proj.id); (move r, move c) }
+        let t_fwd = fork {
+            std.tasks.for_n_bounded(inboxes.len(), 4u64) { ii =>
+                let tool = inboxes[ii].clone(); let c = api.fork_child_for("/inboxes/${tool.id}")
+                let r = c.list_forwards(tool.id)
+                (move r, tool.id, move c)
+            }
+        }
         let todo_results = std.tasks.for_n_bounded(todosets.len(), 4u64) { si =>
             let tool = todosets[si].clone(); let c = api.fork_child_for("/todosets/${tool.id}")
             let r = c.list_todoset_todos(proj.clone(), tool, completed)
@@ -387,6 +400,8 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
             (move vs, move ds, move us, tool.id, move c)
         }
         let (r_hc, a_hc) = std.tasks.Task.join_ok(move t_hc)
+        let (r_doors, a_doors) = std.tasks.Task.join_ok(move t_doors)
+        let fwd_results = std.tasks.Task.join_ok(move t_fwd)
         api.absorb(a_hc)
         out.hill_chart = check_section(move r_hc, "hill chart", api, mut failed)
 
@@ -466,6 +481,19 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
             out.vaults = .Some([]); out.documents = .Some([]); out.uploads = .Some([])
         }
         out.vault_tools = .Some(move vault_sets)
+
+        let inbox_sets: Vec<CachedForwards> = []
+        for fr in fwd_results {
+            let (got, tid, cc) = fr.clone(); api.absorb(cc)
+            if got is .Some(fs) { inbox_sets.push(CachedForwards { tool_id: tid, forwards: move fs }) }
+            else { failed.push("forwards (${api.last_error})") }
+        }
+        if !inbox_sets.is_empty() { out.forwards = .Some(inbox_sets[0].forwards.clone()) }
+        else if inboxes.is_empty() { out.forwards = .Some([]) }
+        out.inboxes = .Some(move inbox_sets)
+
+        api.absorb(a_doors)
+        if check_section(move r_doors, "doors", a_doors, mut failed) is .Some(ds) { out.doors = .Some(proj.with_dock_doors(move ds)) }
     }
 
     out.synced_ms = host_wall_ms()
@@ -520,8 +548,8 @@ pub fn fetch_detail_with(mut api: ApiClient, req: DetailReq) -> DetailRep needs 
             (move r, move c)
         }
         let t_c = fork {
-            let c = api.fork_child_for("/recordings/${id}/comments")
-            let r: Option<Vec<BcComment>> = if req.has_comments { c.list_comments(id) } else { .Some([]) }
+            let c = api.fork_child_for(if req.is_forward { "/inbox_forwards/${id}/replies" } else { "/recordings/${id}/comments" })
+            let r: Option<Vec<BcComment>> = if !req.has_comments { .Some([]) } else if req.is_forward { c.list_forward_replies(id) } else { c.list_comments(id) }
             (move r, move c)
         }
         let t_k = fork {
@@ -537,7 +565,7 @@ pub fn fetch_detail_with(mut api: ApiClient, req: DetailReq) -> DetailRep needs 
                 body = .Some((move h, move st)); assignees = .Some(move ps)
             }
         }
-        comments = if req.has_comments { check_section(move rc, "comments", ac, mut failed) } else { .Some([]) }
+        comments = if req.has_comments { check_section(move rc, if req.is_forward { "replies" } else { "comments" }, ac, mut failed) } else { .Some([]) }
         boosts = move rk
         api.absorb(ab); api.absorb(ac); api.absorb(ak)
     }
@@ -747,6 +775,9 @@ pub fn WorkspaceStore.apply_project_sync(mut s: WorkspaceStore, move p: ProjectS
     if move p.schedules is .Some(v) { pc.schedules = move v }
     if move p.questionnaires is .Some(v) { pc.questionnaires = move v }
     if move p.vault_tools is .Some(v) { pc.vault_tools = move v }
+    if move p.forwards is .Some(v) { pc.forwards = move v }
+    if move p.inboxes is .Some(v) { pc.inboxes = move v }
+    if move p.doors is .Some(v) { pc.doors = move v }
     s.project_caches.insert(pid, move pc); s.persist_project(pid)
     if s.loaded_project_id == pid { let _ = s.activate_cached_project(pid) }
 }
@@ -760,6 +791,7 @@ pub fn WorkspaceStore.activate_cached_project(mut s: WorkspaceStore, project_id:
     s.cur_card_table = move pc.card_table; s.cur_chat_lines = move pc.chat_lines; s.cur_messages = move pc.messages
     s.cur_schedule = move pc.schedule; s.cur_questions = move pc.questions; s.cur_vaults = move pc.vaults
     s.cur_documents = move pc.documents; s.cur_uploads = move pc.uploads
+    s.cur_forwards = move pc.forwards; s.cur_doors = move pc.doors
     s.show_cached_tool(s.active_tool_id)
     found
 }
@@ -774,6 +806,7 @@ pub fn WorkspaceStore.show_cached_tool(mut s: WorkspaceStore, tool_id: i64) {
     for bd in pc.boards { if bd.tool_id == tool_id { s.cur_messages = bd.messages.clone(); return } }
     for sc in pc.schedules { if sc.tool_id == tool_id { s.cur_schedule = sc.entries.clone(); return } }
     for q in pc.questionnaires { if q.tool_id == tool_id { s.cur_questions = q.questions.clone(); return } }
+    for ib in pc.inboxes { if ib.tool_id == tool_id { s.cur_forwards = ib.forwards.clone(); return } }
     for vt in pc.vault_tools {
         if vt.tool_id == tool_id { s.cur_vaults = vt.vaults.clone(); s.cur_documents = vt.documents.clone(); s.cur_uploads = vt.uploads.clone(); return }
     }
@@ -832,7 +865,8 @@ pub fn WorkspaceStore.tool_holding(s: WorkspaceStore, tool: ProjectTool, recordi
                 if (vt.documents.any { d => d.id == recording_id }) || (vt.uploads.any { u => u.id == recording_id }) || (vt.vaults.any { v => v.id == recording_id }) { return vt.tool_id }
             }
         }
-        .HillChart => ()
+        .Forwards => { for ib in pc.inboxes { if (ib.forwards.any { f => f.id == recording_id }) { return ib.tool_id } } }
+        .HillChart | .Doors => ()
     }
     0
 }

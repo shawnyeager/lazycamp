@@ -97,7 +97,8 @@ def routes(base):
             {"id": 90, "name": "questionnaire", "title": "Automatic Check-ins", "enabled": True, "position": 6},
             {"id": 11, "name": "todoset", "title": "Learning", "enabled": True, "position": 7},
             {"id": 80, "name": "message_board", "title": "Message Board", "enabled": False, "position": 8},
-            {"id": 64, "name": "kanban_board", "title": "Ops Board", "enabled": True, "position": 9}]
+            {"id": 64, "name": "kanban_board", "title": "Ops Board", "enabled": True, "position": 9},
+            {"id": 95, "name": "inbox", "title": "Email Forwards", "enabled": True, "position": 10}]
 
     def tl(i, title, ratio):
         return {"id": i, "title": title, "name": title, "completed_ratio": ratio, "bucket": BUCKET,
@@ -181,6 +182,18 @@ def routes(base):
         "/card_tables/columns/62.json": {"id": 62, "parent": {"id": 60, "type": "Kanban::Board"}},
         "/card_tables/columns/63.json": {"id": 63, "parent": {"id": 60, "type": "Kanban::Board"}},
         "/todos/3002.json": todo(3002, "Direct todo", steps=[{"id": 3301, "title": "Draft outline", "completed": False}]),
+        "/inboxes/95/inbox_forwards.json": [
+            {"id": 960, "subject": "Logo feedback", "title": "Logo feedback", "from": None, "creator": BOB, "replies_count": 1,
+             "content": '<p>Make it <strong>pop</strong></p><bc-attachment sgid="s3" content-type="image/png" filename="logo.png" '
+                        'href="https://storage.3.basecamp.com/1/blobs/k3/download/logo.png"></bc-attachment>',
+             "replies_url": f"{base}/buckets/100/inbox_forwards/960/replies.json",
+             "app_url": f"{APP}/inbox_forwards/960", "created_at": "2026-01-10T03:00:00Z"},
+            {"id": 961, "subject": "Vendor quote", "title": "Vendor quote", "from": "Henry Bowman", "creator": BOB, "replies_count": 0,
+             "content": "<p>Quote attached</p>", "app_url": f"{APP}/inbox_forwards/961", "created_at": "2026-01-10T03:00:00Z"}],
+        "/inbox_forwards/960/replies.json": [{"id": 962, "content": "<p>More rainbow, please</p>", "creator": ME, "created_at": "2026-01-10T03:00:00Z"}],
+        "/buckets/100/dock/doors.json": [
+            {"id": 970, "title": "Brand kit", "type": "Door", "url": "https://www.figma.com/file/abc", "app_url": f"{APP}/doors/970",
+             "description": "<div>Logos</div>", "service": {"name": "Figma", "code": "figma"}, "position": 1}],
         "/questionnaires/90/questions.json": [{"id": 901, "title": "What did you ship today?", "paused": False,
                                                "answers_count": 1, "schedule": {"summary": "Every weekday"}}],
         "/questions/901/answers.json": [{"id": 910, "content": "<p>Shipped Lazycamp</p>", "group_on": day(0),
@@ -271,6 +284,8 @@ class Api:
                         return self.send(404, {})
                     return self.send(302, {}, {"Location": f"{api.storage}/signed/{m[1]}"})
                 time.sleep(api.delay)
+                if p in api.missing:
+                    return self.send(404, {})
                 if api.fail and re.search(api.fail, p):
                     return self.send(500, {})
                 # Optional 12-page Link pagination test mode on todolist 20
@@ -359,7 +374,7 @@ class Api:
     def reset(self):
         self.gets, self.writes, self.delay, self.wdelay, self.fail, self.wfail = [], [], 0, 0, "", False
         self.paginate_pages = 1
-        self.download_auth = []
+        self.download_auth, self.missing = [], set()
         Storage.log.clear()
         if hasattr(self, "base"):
             self.routes = routes(self.base)
@@ -729,6 +744,45 @@ def docs_trash_and_undo(t, api):
     t.key("D")
     t.see("Could not trash Nested doc", 2.5)
     assert "Nested doc" in t.selected(), t.selected()
+
+
+@check
+def email_forwards_are_readable_and_read_only(t, api):
+    t.project()
+    t.key("[", "[")
+    t.see("Logo feedback")
+    for s in ["Vendor quote", "From Bob Builder", "1 reply", "pop", "Replies (1)", "More rainbow, please"]:
+        t.see(s)
+    assert "/recordings/960/comments.json" not in api.gets, "forwards have no comments endpoint"
+    t.key("c")
+    t.see("read-only in the API")
+    t.key("4", "c")
+    t.see("read-only in the API")
+    t.key("d")
+    t.see("Saved logo.png")
+    assert t.saved() == {"logo.png": BLOB} and not api.writes, api.writes
+
+
+@check
+def forwards_fall_back_to_the_inbox_route(t, api):
+    api.routes["/inboxes/95/forwards.json"] = api.routes.pop("/inboxes/95/inbox_forwards.json")
+    api.missing.add("/inboxes/95/inbox_forwards.json")
+    t.project()
+    t.key("[", "[")
+    t.see("Vendor quote")
+
+
+@check
+def forwards_and_doors_sync_alongside_todos(t, api):
+    t.see("Task 00")
+    t.wait("Syncing", gone=True)
+    api.delay = 0.15
+    api.gets.clear()
+    t.project()
+    # To-dos need a second round trip. The new fetches must not wait for the first.
+    second = api.gets.index("/todolists/20/todos.json")
+    for p in ["/buckets/100/dock/doors.json", "/inboxes/95/inbox_forwards.json"]:
+        assert api.gets.index(p) < second, f"{p} waited for to-dos: {api.gets}"
 
 
 @check
@@ -1288,7 +1342,18 @@ def run_custom_env_checks(api):
         assert wait_count(4), f"click on Open in Basecamp did not open browser: {read_urls()}"
         assert read_urls()[3] == f"{APP}/todos/1000", read_urls()
 
-        # 5. Help uses '[ ]' instead of ambiguous '[ / ]'
+        # 5. Doors: Enter and 'o' open the destination, not Basecamp's redirector
+        t.project()
+        t.key("[")
+        t.see("Brand kit")
+        t.see("https://www.figma.com/file/abc")
+        t.key("Enter")
+        assert wait_count(5), f"Enter on a Door did not launch browser: {read_urls()}"
+        t.key("o")
+        assert wait_count(6), f"'o' on a Door did not launch browser: {read_urls()}"
+        assert read_urls()[4:] == ["https://www.figma.com/file/abc"] * 2, read_urls()
+
+        # 6. Help uses '[ ]' instead of ambiguous '[ / ]'
         t.key("?")
         t.see("Keyboard Reference")
         assert "[ / ]" not in t.screen(), "ambiguous '[ / ]' still present in Help"

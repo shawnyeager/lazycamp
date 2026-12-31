@@ -5,12 +5,12 @@ namespace lazycamp
 @derive(Copy, Eq) pub enum FocusPane { Workspace, Projects, Main, Detail }
 @derive(Copy, Eq) pub enum ScreenMode { Normal, Half, Full }
 @derive(Copy, Eq) pub enum Scope { Assignments, Notifications, Calendar, Pings, Activity, People, Search, Project }
-@derive(Copy, Eq) pub enum ProjectTool { Todos, CardTable, Messages, Campfire, Schedule, Checkins, Docs, HillChart }
+@derive(Copy, Eq) pub enum ProjectTool { Todos, CardTable, Messages, Campfire, Schedule, Checkins, Docs, HillChart, Forwards, Doors }
 @derive(Copy, Eq) pub enum InlineMode { None, Filter, ProjectFilter, DetailSearch, GlobalSearch, AddTodo, EditTodo, AddCard, EditCard, AddMessage, EditMessage, AddDocument, EditDocument, EditComment, EditDue, AddSchedule, EditSchedule, Chat, PingChat, Comment, CheckinReply, BoostPick, AddStep }
 @derive(Copy, Eq) pub enum OverlayMode { None, Palette, Help, Links, Downloads, Assignees, Campfire }
 @derive(Copy, Eq) pub enum DocKind { Folder, Document, Upload }
 @derive(Copy, Eq) pub enum BodySource { Here, Todo, Card }
-@derive(Copy, Eq) pub enum ListKind { None, Assignments, Notifications, Calendar, Pings, Activity, People, Search, Todos, Cards, Messages, Schedule, Checkins, Docs, HillDots }
+@derive(Copy, Eq) pub enum ListKind { None, Assignments, Notifications, Calendar, Pings, Activity, People, Search, Todos, Cards, Messages, Schedule, Checkins, Docs, HillDots, Forwards, Doors }
 
 @derive(Copy, Eq)
 pub struct PendingJump { pub project_id: i64 = 0, pub tool: ProjectTool = .Todos, pub recording_id: i64 = 0, pub folder_id: i64 = 0 }
@@ -67,6 +67,12 @@ pub struct SelectedItem {
     pub recording_id: i64 = 0, pub title: str = "", pub meta: str = "", pub app_url: str = "", pub download_url: str = ""
     pub body_at: BodySource = .Here, pub body_html: str = "", pub steps: Vec<BcSubtask> = [], pub comments_count: i64 = -1
     pub is_folder: bool = false, pub is_ping: bool = false, pub is_checkin: bool = false, pub is_person: bool = false
+    pub is_forward: bool = false, pub is_door: bool = false
+}
+
+/// Whether the API takes comments on this item. Email Forward replies are read-only, and Doors have no discussion.
+pub fn SelectedItem.commentable(it: SelectedItem) -> bool {
+    it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person && !it.is_forward && !it.is_door
 }
 
 pub struct UiState {
@@ -75,8 +81,8 @@ pub struct UiState {
     pub detail_open: bool = false, pub folder_path: Vec<Folder> = []
     pub assign_tab: u64 = 0, pub notif_tab: u64 = 0, pub cal_tab: u64 = 0, pub search_tab: u64 = 0
     pub cal_date: SimpleDate = SimpleDate { year: 0, month: 0, day: 0 }, pub cal_day_sel: u64 = 0
-    /// Per-`ListKind` selected row index (15 slots) plus active Kanban column.
-    pub sels: Vec<u64> = Vec.filled(15, 0), pub card_col: u64 = 0
+    /// Per-`ListKind` selected row index (17 slots) plus active Kanban column.
+    pub sels: Vec<u64> = Vec.filled(17, 0), pub card_col: u64 = 0
     pub list_scroll: u32 = 0, pub proj_scroll: u32 = 0, pub palette_scroll: u32 = 0, pub help_scroll: u32 = 0, pub links_scroll: u32 = 0, pub assignee_scroll: u32 = 0
     pub detail_scroll: u32 = 0, pub detail_max: u32 = 0, pub detail_for: i64 = 0
     pub chat_scroll: u32 = 0, pub chat_max: u32 = 0
@@ -116,13 +122,13 @@ pub struct UiState {
 priv fn list_slot(k: ListKind) -> u64 {
     match k {
         .None => 0, .Assignments => 1, .Notifications => 2, .Calendar => 3, .Pings => 4, .Activity => 5, .People => 6,
-        .Todos => 7, .Cards => 8, .Messages => 9, .Schedule => 10, .Checkins => 11, .Docs => 12, .HillDots => 13, .Search => 14,
+        .Search => 7, .Todos => 8, .Cards => 9, .Messages => 10, .Schedule => 11, .Checkins => 12, .Docs => 13, .HillDots => 14, .Forwards => 15, .Doors => 16,
     }
 }
 
 pub fn UiState.sel(ui: UiState, k: ListKind) -> u64 { ui.sels[list_slot(k)] }
 pub fn UiState.set_sel(mut ui: UiState, k: ListKind, v: u64) { ui.sels[list_slot(k)] = v }
-pub fn UiState.reset_project_sels(mut ui: UiState) { for i in 7u64..14u64 { ui.sels[i] = 0u64 }; ui.card_col = 0u64 }
+pub fn UiState.reset_project_sels(mut ui: UiState) { for i in 8u64..17u64 { ui.sels[i] = 0u64 }; ui.card_col = 0u64 }
 
 pub fn UiState.set_toast(mut ui: UiState, kind: tui.kit.ToastKind, msg: str, now_ms: i64) {
     ui.toast_kind = kind; ui.toast_msg = msg.clone(); ui.toast_until_ms = now_ms + 3200
@@ -155,14 +161,14 @@ pub fn search_kind_label(kind: str) -> str {
     match kind {
         "Todo" | "todo" => "To-do", "Kanban::Card" | "card" => "Card", "Kanban::Step" => "Step", "Message" => "Message"
         "Document" => "Doc", "Upload" | "Attachment" => "File", "Vault" => "Folder", "Schedule::Entry" | "event" | "occurrence" => "Event"
-        "Comment" => "Comment", "Chat::Lines::Text" | "Chat::Line" => "Campfire", "Question" | "Question::Answer" => "Check-in"
+        "Inbox::Forward" => "Forward", "Inbox::Reply" => "Forward reply", "Comment" => "Comment", "Chat::Lines::Text" | "Chat::Line" => "Campfire", "Question" | "Question::Answer" => "Check-in"
         _ => if kind.is_empty() { "Item" } else { kind.clone() }
     }
 }
 
 pub fn infer_jump_target(kind: str, parent_type: str, app_url: str, id: i64, parent_id: i64) -> (ProjectTool, i64) {
     let url_id = url_last_id(app_url)
-    let is_child = kind == "Comment" || kind == "Kanban::Step" || app_url.contains("/comments/")
+    let is_child = kind == "Comment" || kind == "Kanban::Step" || kind == "Inbox::Reply" || app_url.contains("/comments/")
     let target_id = if is_child {
         if parent_id > 0 { parent_id } else if url_id > 0 { url_id } else { id }
     } else if url_id > 0 && parent_id > 0 && url_id == parent_id {
@@ -176,6 +182,7 @@ pub fn infer_jump_target(kind: str, parent_type: str, app_url: str, id: i64, par
     if app_url.contains("/documents/") || app_url.contains("/uploads/") || app_url.contains("/vaults/") { return (.Docs, target_id) }
     if app_url.contains("/chats/") { return (.Campfire, target_id) }
     if app_url.contains("/questions/") { return (.Checkins, target_id) }
+    if app_url.contains("/inbox_forwards/") { return (.Forwards, target_id) }
     let tool: ProjectTool = match eff_kind {
         "Kanban::Card" | "card" => .CardTable
         "Message" => .Messages
@@ -183,13 +190,15 @@ pub fn infer_jump_target(kind: str, parent_type: str, app_url: str, id: i64, par
         "Document" | "Upload" | "Attachment" | "Vault" => .Docs
         "Chat::Lines::Text" | "Chat::Line" => .Campfire
         "Question" | "Question::Answer" => .Checkins
+        "Inbox::Forward" => .Forwards
+        "Door" => .Doors
         _ => .Todos
     }
     (tool, target_id)
 }
 
 pub fn tool_label(t: ProjectTool) -> str {
-    match t { .Todos => "To-dos", .CardTable => "Card Table", .Messages => "Messages", .Campfire => "Campfire", .Schedule => "Schedule", .Checkins => "Check-ins", .Docs => "Docs", .HillChart => "Hill Chart" }
+    match t { .Todos => "To-dos", .CardTable => "Card Table", .Messages => "Messages", .Campfire => "Campfire", .Schedule => "Schedule", .Checkins => "Check-ins", .Docs => "Docs", .HillChart => "Hill Chart", .Forwards => "Forwards", .Doors => "Doors" }
 }
 
 pub struct ProjectTab { pub kind: ProjectTool = .Todos, pub tool_id: i64 = 0, pub title: str = "" }
@@ -198,12 +207,14 @@ priv fn dock_kind(name: str) -> Option<ProjectTool> {
     match name {
         "todoset" => .Some(.Todos), "kanban_board" => .Some(.CardTable), "message_board" => .Some(.Messages),
         "chat" => .Some(.Campfire), "schedule" => .Some(.Schedule), "questionnaire" => .Some(.Checkins), "vault" => .Some(.Docs),
+        "inbox" => .Some(.Forwards),
         _ => .None,
     }
 }
 
-pub fn enabled_project_tabs(proj: BcProject, has_hill: bool) -> Vec<ProjectTab> {
-    let out: Vec<ProjectTab> = []
+/// Dock tools in order, with a Hill Chart after To-dos when one is tracked. Doors are not in the dock, so they share a last tab.
+pub fn enabled_project_tabs(proj: BcProject, store: WorkspaceStore) -> Vec<ProjectTab> {
+    let out: Vec<ProjectTab> = []; let has_hill = !store.cur_hill_chart.dots.is_empty()
     let tools = proj.enabled_tools()
     for dt in tools {
         if dock_kind(dt.name) is .Some(kind) {
@@ -215,11 +226,12 @@ pub fn enabled_project_tabs(proj: BcProject, has_hill: bool) -> Vec<ProjectTab> 
             }
         }
     }
+    if !store.cur_doors.is_empty() { out.push(ProjectTab { kind: .Doors, title: tool_label(.Doors) }) }
     out
 }
 
-pub fn enabled_project_tools(proj: BcProject, has_hill: bool) -> Vec<ProjectTool> {
-    [ t.kind for t in enabled_project_tabs(proj, has_hill) ]
+pub fn enabled_project_tools(proj: BcProject, store: WorkspaceStore) -> Vec<ProjectTool> {
+    [ t.kind for t in enabled_project_tabs(proj, store) ]
 }
 
 pub fn active_project(ui: UiState, store: WorkspaceStore) -> Option<BcProject> {
@@ -230,7 +242,7 @@ pub fn active_project(ui: UiState, store: WorkspaceStore) -> Option<BcProject> {
 
 pub fn active_project_tab(ui: UiState, store: WorkspaceStore) -> ProjectTab {
     let .Some(proj) = active_project(ui, store) else { return ProjectTab {} }
-    let tabs = enabled_project_tabs(proj, !store.cur_hill_chart.dots.is_empty())
+    let tabs = enabled_project_tabs(proj, store)
     if tabs.is_empty() { ProjectTab {} } else { tabs[if ui.active_tool_idx < tabs.len() { ui.active_tool_idx } else { 0u64 }].clone() }
 }
 
@@ -379,6 +391,16 @@ pub fn visible_questions(ui: UiState, store: WorkspaceStore) -> Vec<BcQuestion> 
     [ q.clone() for q in store.cur_questions if matches_filter(ui.filter_query, "${q.title} ${q.schedule_summary}") ]
 }
 
+pub fn visible_forwards(ui: UiState, store: WorkspaceStore) -> Vec<BcInboxForward> {
+    if ui.filter_query.is_empty() { return store.cur_forwards.clone() }
+    [ f.clone() for f in store.cur_forwards if matches_filter(ui.filter_query, "${f.subject} ${f.from} ${html_to_plain(f.content)}") ]
+}
+
+pub fn visible_doors(ui: UiState, store: WorkspaceStore) -> Vec<BcDoor> {
+    if ui.filter_query.is_empty() { return store.cur_doors.clone() }
+    [ d.clone() for d in store.cur_doors if matches_filter(ui.filter_query, "${d.title} ${d.service_name} ${d.url} ${html_to_plain(d.description)}") ]
+}
+
 pub fn visible_hill_dots(ui: UiState, store: WorkspaceStore) -> Vec<BcHillDot> {
     if ui.filter_query.is_empty() { return store.cur_hill_chart.dots.clone() }
     [ d.clone() for d in store.cur_hill_chart.dots if matches_filter(ui.filter_query, "${d.label} ${if d.position < 50 { "Uphill" } else { "Downhill" }}") ]
@@ -494,7 +516,7 @@ pub fn active_list(ui: UiState, store: WorkspaceStore) -> ListKind {
         .Assignments => .Assignments, .Notifications => .Notifications, .Calendar => .Calendar, .Pings => .Pings, .Activity => .Activity, .People => .People, .Search => .Search,
         .Project => match active_project_tool(ui, store) {
             .Todos => .Todos, .CardTable => .Cards, .Messages => .Messages, .Campfire => .None,
-            .Schedule => .Schedule, .Checkins => .Checkins, .Docs => .Docs, .HillChart => .HillDots,
+            .Schedule => .Schedule, .Checkins => .Checkins, .Docs => .Docs, .HillChart => .HillDots, .Forwards => .Forwards, .Doors => .Doors,
         },
     }
 }
@@ -502,7 +524,7 @@ pub fn active_list(ui: UiState, store: WorkspaceStore) -> ListKind {
 pub fn main_tab_count(ui: UiState, store: WorkspaceStore) -> u64 {
     match ui.scope {
         .Assignments => 5, .Notifications => 3, .Calendar => 2, .Search => 6,
-        .Project => if active_project(ui, store) is .Some(p) { enabled_project_tabs(p, !store.cur_hill_chart.dots.is_empty()).len() } else { 0 },
+        .Project => if active_project(ui, store) is .Some(p) { enabled_project_tabs(p, store).len() } else { 0 },
         _ => 0,
     }
 }
@@ -533,6 +555,8 @@ priv fn row_ids(ui: UiState, store: WorkspaceStore, today: Today) -> Vec<i64> {
         .Checkins => [ q.id for q in visible_questions(ui, store) ]
         .Docs => [ e.id for e in visible_doc_entries(ui, store) ]
         .HillDots => [ d.id for d in visible_hill_dots(ui, store) ]
+        .Forwards => [ f.id for f in visible_forwards(ui, store) ]
+        .Doors => [ d.id for d in visible_doors(ui, store) ]
     }
 }
 
@@ -571,12 +595,12 @@ priv fn due_part(due_on: str, done: bool, today: Today) -> str {
 
 pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option<SelectedItem> {
     let list = active_list(ui, store)
-    if list == .None || list == .HillDots { return .None }
     let rows = row_ids(ui, store, today).len()
     if rows == 0 { return .None }
     let row = clamp_sel(ui.sel(list), rows)
     let parts: Vec<str> = []
     let item = match list {
+        .None | .HillDots => { return .None }
         .Assignments => {
             let a = visible_assignments(ui, store, today)[row]
             parts = [a.project_name.clone(), a.list_name.clone(), due_part(a.due_on, a.completed, today), if a.completed { "Completed" } else { "" }]
@@ -585,7 +609,7 @@ pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option
         .Notifications => {
             let n = visible_notifications(ui, store)[row]
             parts = [n.bucket_name.clone(), n.creator_name.clone(), format_short_timestamp(n.updated_at, today)]
-            SelectedItem { recording_id: n.recording_id, title: n.title.clone(), app_url: n.app_url.clone(), body_html: if n.excerpt.is_empty() { "" } else { "<p>${html_escape(n.excerpt)}</p>" } }
+            SelectedItem { recording_id: n.recording_id, title: n.title.clone(), app_url: n.app_url.clone(), is_forward: n.kind.starts_with("Inbox::"), body_html: if n.excerpt.is_empty() { "" } else { "<p>${html_escape(n.excerpt)}</p>" } }
         }
         .Pings => {
             let p = visible_pings(ui, store)[row]
@@ -612,7 +636,7 @@ pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option
             let r = store.search_results[row]
             parts = [search_kind_label(r.kind), r.project_name.clone(), r.parent_title.clone(), r.creator_name.clone(), if r.updated_at.is_empty() { "" } else { format_short_timestamp(r.updated_at, today) }]
             let body_at: BodySource = if r.kind == "Todo" { .Todo } else if r.kind == "Kanban::Card" { .Card } else { .Here }
-            SelectedItem { recording_id: r.id, title: r.title.clone(), app_url: r.app_url.clone(), body_at, body_html: r.excerpt.clone(), comments_count: r.comments_count }
+            SelectedItem { recording_id: r.id, title: r.title.clone(), app_url: r.app_url.clone(), body_at, body_html: r.excerpt.clone(), comments_count: r.comments_count, is_forward: r.kind.starts_with("Inbox::") }
         }
         .Todos => {
             let td = visible_project_todos(ui, store)[row]
@@ -656,7 +680,18 @@ pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option
             parts = [q.schedule_summary.clone(), if q.paused { "Paused" } else { "" }, if q.answers_count > 0 { plural(q.answers_count, "answer") } else { "" }]
             SelectedItem { recording_id: q.id, title: q.title.clone(), comments_count: 0, is_checkin: true }
         }
-        _ => {
+        .Forwards => {
+            let f = visible_forwards(ui, store)[row]
+            parts = ["From ${f.from}", format_short_timestamp(f.created_at, today), if f.replies_count > 0 { replies_label(f.replies_count) } else { "" }]
+            SelectedItem { recording_id: f.id, title: f.subject.clone(), app_url: f.app_url.clone(), body_html: f.content.clone(), comments_count: f.replies_count, is_forward: true }
+        }
+        .Doors => {
+            let d = visible_doors(ui, store)[row]
+            parts = [d.service_name.clone()]
+            let u = html_escape(d.url)
+            SelectedItem { recording_id: d.id, title: d.title.clone(), app_url: d.url.clone(), body_html: "<p><a href=\"$u\">$u</a></p>${d.description}", comments_count: 0, is_door: true }
+        }
+        .Docs => {
             let e = visible_doc_entries(ui, store)[row]
             parts = [e.creator.clone(), format_short_timestamp(e.updated_at, today), e.size.clone()]
             SelectedItem { recording_id: e.id, title: e.title.clone(), app_url: e.app_url.clone(), download_url: e.download_url.clone(), body_html: e.body_html.clone(), comments_count: e.comments_count, is_folder: e.kind == .Folder }
@@ -676,7 +711,9 @@ pub fn sync_key(ui: UiState, store: WorkspaceStore) -> i64 {
 pub fn detail_shown(ui: UiState, store: WorkspaceStore) -> bool {
     if ui.screen_mode == .Full { return ui.focus == .Detail }
     if ui.focus == .Detail { return true }
-    match active_list(ui, store) { .None | .HillDots => false, .Cards => ui.detail_open, _ => ui.detail_open || ui.term_cols >= WIDE_COLS }
+    match active_list(ui, store) { .None | .HillDots => false, .Cards => ui.detail_open
+        .Assignments | .Notifications | .Calendar | .Pings | .Activity | .People | .Search | .Todos | .Messages | .Schedule | .Checkins | .Docs | .Forwards | .Doors => ui.detail_open || ui.term_cols >= WIDE_COLS
+    }
 }
 
 pub fn rail_shown(ui: UiState) -> bool {
@@ -688,14 +725,14 @@ pub fn rail_shown(ui: UiState) -> bool {
 pub fn wanted_detail(ui: UiState, store: WorkspaceStore, today: Today) -> Option<DetailReq> {
     if !store.authenticated || !detail_shown(ui, store) { return .None }
     let item = selected_item(ui, store, today)?
-    if item.recording_id <= 0 || item.is_folder || item.is_ping || item.is_checkin || item.is_person { return .None }
+    if item.recording_id <= 0 || !(item.is_forward || item.commentable()) { return .None }
     let has_comments = item.comments_count != 0
     if store.details.get_view(item.recording_id) is .Some(known) {
         if !known.stale && !(item.body_at != .Here && !known.body_asked) { return .None }
         has_comments = has_comments || !(known.comments ?? []).is_empty()
     }
     if item.body_at == .Here && !has_comments { return .None }
-    .Some(DetailReq { recording_id: item.recording_id, body_at: item.body_at, has_comments, asked_ms: 0 })
+    .Some(DetailReq { recording_id: item.recording_id, body_at: item.body_at, has_comments, is_forward: item.is_forward, asked_ms: 0 })
 }
 
 priv fn item_htmls(store: WorkspaceStore, item: SelectedItem) -> Vec<str> {
@@ -780,7 +817,7 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
             HelpEntry { key: "c", label: "Add inline comment (Ctrl+E for $$EDITOR)", section: "Panel" },
             HelpEntry { key: "Ctrl+E", label: "Open $$VISUAL/$$EDITOR for multi-line Markdown + @mentions", section: "Panel" },
             HelpEntry { key: "e / E", label: "Edit selected item · edit your latest comment · 1-9/a steps", section: "Panel" },
-            HelpEntry { key: "d / A / D", label: "Due date · assignees · trash selected item", section: "Panel" },
+            HelpEntry { key: "d / A / D", label: "Due date or download files · assignees · trash", section: "Panel" },
             HelpEntry { key: "f", label: "Jump to selected item in its project & tool", section: "Panel" },
             HelpEntry { key: "b", label: "Add emoji boost", section: "Panel" },
             HelpEntry { key: "o / O", label: "Open in Basecamp / external link from details", section: "Panel" },
@@ -789,12 +826,12 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
         .Main => [
             HelpEntry { key: "j / k", label: "Move selection down / up", section: "Panel" },
             HelpEntry { key: "[ ] · Tab", label: "Previous / next inline panel tab", section: "Panel" },
-            HelpEntry { key: "Enter / l", label: "Focus details [4] or open folder", section: "Panel" },
+            HelpEntry { key: "Enter / l", label: "Focus details [4], or open folder or Door", section: "Panel" },
             HelpEntry { key: "Space / x", label: "Complete or reopen to-do / card assignment", section: "Panel" },
             HelpEntry { key: "u", label: "Undo last completion or trash", section: "Panel" },
             HelpEntry { key: "a / i / r", label: "Add item/doc/event · Campfire/Ping · Check-in reply · C completed · w/W on-hold", section: "Panel" },
-            HelpEntry { key: "e / d / A", label: "Edit title/doc · due date · assignees", section: "Panel" },
-            HelpEntry { key: "D", label: "Trash selected to-do, card, message, or event", section: "Panel" },
+            HelpEntry { key: "e / d / A", label: "Edit · due date or download file · assignees", section: "Panel" },
+            HelpEntry { key: "D", label: "Trash to-do, card, message, doc, or event", section: "Panel" },
             HelpEntry { key: "h/l · j/k", label: "Move list, Card cols, or Calendar days", section: "Panel" },
             HelpEntry { key: "< > · t · v · n/p", label: "Calendar month · Today · Grid/Agenda · day items", section: "Panel" },
             HelpEntry { key: "H / L", label: "Move card left/right or nudge Hill ±5%", section: "Panel" },
@@ -844,6 +881,7 @@ pub fn format_due_detail(due_on: str, done: bool, today: Today) -> str {
     if diff < 0 { "${short} (${-diff}d overdue)" } else if diff == 0 { "${short} (Today)" } else if diff == 1 { "${short} (Tomorrow)" } else { short }
 }
 
+pub fn replies_label(n: i64) -> str { if n == 1 { "1 reply" } else { "$n replies" } }
 pub fn plural(n: i64, noun: str) -> str { if n == 1 { "1 $noun" } else { "$n ${noun}s" } }
 
 pub fn supports_mentions(mode: InlineMode) -> bool {

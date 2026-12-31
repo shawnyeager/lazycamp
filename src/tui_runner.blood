@@ -506,18 +506,41 @@ priv fn open_direct_editor(mut ui: UiState, store: WorkspaceStore, today: Today,
                     return UiEffect { editor: prepare_editor_req(mut ui, store, .CheckinReply, it.recording_id, 0, 0, true, "", false, now_ms) }
                 }
             }
-            _ => ()
+            .Todos | .CardTable | .Schedule | .HillChart | .Forwards | .Doors => ()
         }
     } else if ui.scope == .Pings {
         if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 {
             return UiEffect { editor: prepare_editor_req(mut ui, store, .PingChat, it.recording_id, 0, 0, true, "", false, now_ms) }
         }
     }
-    if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person {
+    if refuse_forward_reply(mut ui, store, today, now_ms) { return UiEffect {} }
+    if selected_item(ui, store, today) is .Some(it) && it.commentable() {
         return UiEffect { editor: prepare_editor_req(mut ui, store, .Comment, it.recording_id, 0, 0, true, "", false, now_ms) }
     }
     ui.set_toast(.Info, "Select a message, doc, chat, or commentable item to open $$EDITOR", now_ms)
     UiEffect {}
+}
+
+/// Basecamp's API lists Email Forward replies but cannot create them, so say that instead of opening a composer.
+priv fn refuse_forward_reply(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) -> bool {
+    let .Some(it) = selected_item(ui, store, today) else { return false }
+    if it.is_forward { ui.set_toast(.Info, "Email Forward replies are read-only in the API (press o to reply in Basecamp)", now_ms) }
+    it.is_forward
+}
+
+priv fn begin_comment(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) {
+    if refuse_forward_reply(mut ui, store, today, now_ms) { return }
+    if selected_item(ui, store, today) is .Some(it) && it.commentable() && !block_read_only(mut ui, now_ms) {
+        start_compose(mut ui, .Comment, it.recording_id, now_ms)
+        if !detail_shown(ui, store) { ui.detail_open = true }
+    }
+}
+
+priv fn begin_boost(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) {
+    if selected_item(ui, store, today) is .Some(it) && (it.commentable() || it.is_ping || it.is_checkin) && !block_read_only(mut ui, now_ms) {
+        ui.compose_target_id = it.recording_id; ui.inline_mode = .BoostPick
+        if !detail_shown(ui, store) { ui.detail_open = true }
+    }
 }
 
 priv fn accept_mention_completion(mut ui: UiState, store: WorkspaceStore) -> bool {
@@ -560,7 +583,7 @@ priv fn selected_editable_kind(ui: UiState, store: WorkspaceStore, today: Today)
             .Todos => .Some((id, .Todo))
             .CardTable => .Some((id, .Card))
             .Messages => .Some((id, .Message))
-            _ => .None
+            .Campfire | .Schedule | .Checkins | .Docs | .HillChart | .Forwards | .Doors => .None
         }
     }
     .None
@@ -705,7 +728,7 @@ priv fn select_card_by_id(mut ui: UiState, store: WorkspaceStore, card_id: i64) 
 }
 
 priv fn apply_jump_selection(mut ui: UiState, mut store: WorkspaceStore, proj: BcProject, tool: ProjectTool, recording_id: i64, today: Today) {
-    let tabs = enabled_project_tabs(proj, !store.cur_hill_chart.dots.is_empty())
+    let tabs = enabled_project_tabs(proj, store)
     let held = store.tool_holding(tool, recording_id)
     if held > 0 && (tabs.find_index { t => t.tool_id == held }) is .Some(ti) { ui.active_tool_idx = ti; store.show_cached_tool(held) }
     else if (tabs.find_index { t => t.kind == tool }) is .Some(ti) { ui.active_tool_idx = ti; store.show_cached_tool(tabs[ti].tool_id) }
@@ -1036,7 +1059,7 @@ priv fn handle_side_panel_key(mut ui: UiState, mut store: WorkspaceStore, code: 
             if !block_read_only(mut ui, now_ms) { start_compose(mut ui, .AddStep, it.recording_id, now_ms) }
         }
     } else if code == 'c' {
-        if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person { start_compose(mut ui, .Comment, it.recording_id, now_ms) }
+        begin_comment(mut ui, store, today, now_ms)
     } else if code == 'e' {
         if in_schedule_view(ui, store) { return handle_schedule_key(mut ui, mut store, 'e', 0, today, now_ms) }
         if selected_doc_entry(ui, store).is_some() { return handle_project_tool_key(mut ui, mut store, .Docs, code, false, today, now_ms) }
@@ -1056,9 +1079,9 @@ priv fn handle_side_panel_key(mut ui: UiState, mut store: WorkspaceStore, code: 
     } else if code == 'f' {
         return jump_from_selected_context(mut ui, mut store, today, now_ms)
     } else if code == 'b' {
-        if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_person {
-            if !block_read_only(mut ui, now_ms) { ui.compose_target_id = it.recording_id; ui.inline_mode = .BoostPick }
-        }
+        begin_boost(mut ui, store, today, now_ms)
+    } else if code == terminal.KEY_ENTER {
+        if selected_item(ui, store, today) is .Some(it) && it.is_door { open_external_url(mut ui, it.app_url, now_ms) }
     } else if code == 'i' && is_ping {
         if selected_item(ui, store, today) is .Some(it) { start_compose(mut ui, .PingChat, it.recording_id, now_ms) }
     } else if code == 'r' && ui.scope == .Project && active_project_tool(ui, store) == .Checkins {
@@ -1149,7 +1172,7 @@ priv fn handle_project_tool_key(mut ui: UiState, mut store: WorkspaceStore, open
                 ui.set_toast(.Info, "Only docs can be trashed here (press o for Basecamp)", now_ms)
             }
         }
-        .Schedule => ()
+        .Schedule | .Forwards | .Doors => ()
     }
     UiEffect {}
 }
@@ -1298,18 +1321,8 @@ priv fn handle_main_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, s
             return UiEffect {}
         }
         'd' => return due_or_download(mut ui, store, today, now_ms)
-        'c' => {
-            if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person {
-                if !block_read_only(mut ui, now_ms) { start_compose(mut ui, .Comment, it.recording_id, now_ms); if !detail_shown(ui, store) { ui.detail_open = true } }
-            }
-            return UiEffect {}
-        }
-        'b' => {
-            if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_person {
-                if !block_read_only(mut ui, now_ms) { ui.compose_target_id = it.recording_id; ui.inline_mode = .BoostPick; if !detail_shown(ui, store) { ui.detail_open = true } }
-            }
-            return UiEffect {}
-        }
+        'c' => { begin_comment(mut ui, store, today, now_ms); return UiEffect {} }
+        'b' => { begin_boost(mut ui, store, today, now_ms); return UiEffect {} }
         k if k == terminal.KEY_ENTER => {
             if ui.scope == .Search {
                 if store.search_results.is_empty() { ui.inline_mode = .GlobalSearch; ui.search_input.set_text(ui.search_query.clone()); return UiEffect {} }
@@ -1321,6 +1334,7 @@ priv fn handle_main_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, s
                 ui.leave_list(); ui.folder_path.push(Folder { id: item.recording_id, title: item.title.clone() }); ui.set_sel(.Docs, 0)
                 return UiEffect { sync: .Some(.Folder { folder_id: item.recording_id }) }
             }
+            if item.is_door { open_external_url(mut ui, item.app_url, now_ms); return UiEffect {} }
             ui.detail_open = true; ui.detail_scroll = 0; ui.focus = .Detail; return UiEffect {}
         }
         _ => ()
