@@ -1553,6 +1553,7 @@ priv fn draw_accounts_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wo
                     v.text("${a.id}", foreground: th.faint.foreground)
                 }
                 v.on_click(.PickAccount { account_id: a.id })
+                if is_sel { ui.marks.account_row = v.last_node_index() }
             }
         }
     }
@@ -1575,6 +1576,7 @@ priv fn draw_ping_pick_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: W
                     if !p.title.is_empty() { v.text_untrusted(p.title, width: .fixed(14), align: .End, foreground: th.faint.foreground, cut: .Right) }
                 }
                 v.on_click(.PickPingPerson { person_id: p.id })
+                if is_sel { ui.marks.ping_pick_row = v.last_node_index() }
             }
         }
     }

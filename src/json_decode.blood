@@ -267,6 +267,7 @@ priv fn read_bookmark(n: std.json.DocNode) -> BcBookmark {
         excerpt: jd_str2(rec, "content_excerpt", "description"),
     }
 }
+pub fn decode_bookmark(json: str) -> BcBookmark { jd_one(json, read_bookmark) }
 pub fn decode_bookmarks(json: str) -> Vec<BcBookmark> { jd_list(json, read_bookmark) }
 
 pub fn encode_create_ping(person_id: i64) -> str { "{\"user_ids\":[${person_id}]}" }

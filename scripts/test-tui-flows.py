@@ -23,6 +23,7 @@ ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
 
 ME = {"id": 1, "name": "Ada Tester", "email_address": "ada@harbor.test", "title": "Engineer", "attachable_sgid": "sgid-ada"}
 BOB = {"id": 2, "name": "Bob Builder", "email_address": "bob@harbor.test", "title": "Designer", "attachable_sgid": "sgid-bob"}
+CAROL = {"id": 3, "name": "Carol Danvers", "email_address": "carol@harbor.test", "title": "Pilot", "attachable_sgid": "sgid-carol"}
 BUCKET = {"id": 100, "name": "Harbor"}
 APP = "https://app.basecamp.com/1/buckets/100"
 TODAY = dt.datetime.now(dt.timezone(dt.timedelta(hours=-6))).date()
@@ -96,7 +97,7 @@ def routes(base):
             {"id": 2, "name": "Northstar", "product": "bc3"},
         ]},
         "/my/profile.json": ME,
-        "/people.json": [ME, BOB],
+        "/people.json": [ME, BOB, CAROL],
         "/my/bookmarks.json": [],
         "/circles.json": [{"id": 800, "title": "Bob Builder", "lines_url": f"{base}/chats/800/lines.json",
                            "people": [BOB], "updated_at": "2026-01-10T03:00:00Z",
@@ -310,7 +311,7 @@ class Api:
                 if p == "/circles.json" and self.command == "POST":
                     ids = body.get("user_ids") or []
                     pid = ids[0] if ids else 0
-                    person = BOB if pid == 2 else ME
+                    person = BOB if pid == 2 else CAROL if pid == 3 else ME
                     created = {"id": 8800 + pid, "title": person["name"], "people": [person],
                                "lines_url": f"{api.base}/chats/{8800 + pid}/lines.json",
                                "app_url": f"https://app.basecamp.com/1/circles/{8800 + pid}",
@@ -784,9 +785,28 @@ def start_new_ping_from_people_and_pings(t, api):
     t.workspace_row(3)
     t.key("a")
     t.see("Start a Ping")
+    t.type("j")
+    t.see("j")
+    t.key("Escape")
+    t.key("a")
+    t.see("Start a Ping")
     t.key("Enter")
     t.see("Bob Builder")
     assert len([1 for m, p, _ in api.writes if p.endswith("/circles.json")]) == writes_before, api.writes
+    t.key("Escape")
+    t.workspace_row(5)
+    t.see("Carol Danvers")
+    for _ in range(4):
+        if "Carol" in t.selected():
+            break
+        t.key("j")
+    t.key("i")
+    end = time.time() + 3
+    while time.time() < end and not any(m == "POST" and p.endswith("/circles.json") for m, p, _ in api.writes):
+        time.sleep(0.05)
+    posts = [b for m, p, b in api.writes if m == "POST" and p.endswith("/circles.json")]
+    assert posts and posts[-1].get("user_ids") == [3], posts
+    t.see("Carol Danvers")
 
 
 @check
@@ -797,10 +817,22 @@ def account_switcher_swaps_live_data(t, api):
     t.key("Enter")
     t.see("Switch account")
     t.see("Northstar")
-    t.key("j")
+    t.key("Down")
     t.key("Enter")
     t.see("Northstar only task", 6.0)
     assert "Task 00" not in t.screen()
+
+
+@check
+def bookmark_http_500_rolls_back(t, api):
+    t.see("Task 00")
+    api.wfail = True
+    t.key("B")
+    t.see("Could not bookmark", 3.0)
+    api.wfail = False
+    t.workspace_row(7)
+    t.see("0 items")
+    assert "Task 00" not in t.selected()
 
 
 @check
@@ -847,7 +879,7 @@ def help_fits(t, api):
     scr = t.screen()
     assert "Quit" in scr, "help overlay clips its last row"
     # Verify modal stays front-most on z-axis: panel [3]'s right-border scrollbar must not slice through Help text!
-    assert "Complete or reopen to-do / card assignment" in scr, "panel chrome bled over Help modal"
+    assert "Complete/reopen to-do or card" in scr, "panel chrome bled over Help modal"
     assert "Move list, Card cols, or Calendar days" in scr, "panel scrollbar sliced through Help modal"
 
 

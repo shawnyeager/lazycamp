@@ -108,7 +108,7 @@ pub enum MutationReq {
     MoveCardHold { card_id: i64, from_col_id: i64, target_col_id: i64, parent_col_id: i64, enable_hold: bool, to_hold: bool, target_title: str }
     SetBookmark { recording_id: i64, bookmarked: bool, title: str, prev: Vec<BcBookmark> }
     CreatePing { person_id: i64, person_name: str }
-    Retarget { base_url: str }
+    Retarget { base_url: str, epoch: u64 }
 }
 
 pub enum MutationOutcome {
@@ -144,7 +144,7 @@ pub enum MutationOutcome {
     StepCompleted { parent_id: i64, step_id: i64, done: bool, title: str }
     CreatedStep { parent_id: i64, temp_id: i64, draft: str, step: Option<BcSubtask> }
     MovedCardHold { card_id: i64, from_col_id: i64, target_col_id: i64, parent_col_id: i64, hold_id: i64, to_hold: bool, target_title: str }
-    BookmarkSet { recording_id: i64, bookmarked: bool, title: str, prev: Vec<BcBookmark> }
+    BookmarkSet { recording_id: i64, bookmarked: bool, title: str, prev: Vec<BcBookmark>, bookmark: Option<BcBookmark> }
     CreatedPing { person_id: i64, person_name: str, ping: Option<BcPing> }
 }
 
@@ -303,7 +303,7 @@ pub fn fetch_global_sync_with(mut api: ApiClient) -> GlobalSyncPayload needs { H
 
 /// Progressive 2-phase parallel global sync for the TUI: emits Phase 1 (Assignments + Projects) the moment they
 /// arrive so the first screen & initial item detail hydrate immediately while remaining endpoints finish concurrently.
-pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<SyncRep>) -> bool needs { HostBridge, std.tasks.Tasks } {
+pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<TaggedRep>, epoch: u64) -> bool needs { HostBridge, std.tasks.Tasks } {
     api.offline = false
     let ok_send = true
     let (win_s, win_e) = upcoming_schedule_window()
@@ -325,7 +325,7 @@ pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<SyncRep>) 
         let projs = check_section(move r_proj, "projects", a_proj, mut failed)
         if asgn.is_some() || projs.is_some() {
             let p1 = GlobalSyncPayload { assignments: move asgn, projects: move projs, synced_ms: host_wall_ms() }
-            if rep_sink.try_send(.Global { payload: move p1, final_phase: false }).is_err() { ok_send = false }
+            if rep_sink.try_send(TaggedRep { epoch, rep: .Global { payload: move p1, final_phase: false } }).is_err() { ok_send = false }
         }
 
         let (r_notf, a_notf) = std.tasks.Task.join_ok(move t_notf)
@@ -343,7 +343,7 @@ pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<SyncRep>) 
                 error: sync_error_text(failed), me: move me, notifications: move notf, schedule: move r_sch,
                 people: move r_ppl, pings: move r_ping, activity: move r_act, bookmarks: move r_bmk, synced_ms: host_wall_ms(),
             }
-            if rep_sink.try_send(.Global { payload: move p2, final_phase: true }).is_err() { ok_send = false }
+            if rep_sink.try_send(TaggedRep { epoch, rep: .Global { payload: move p2, final_phase: true } }).is_err() { ok_send = false }
         }
     }
     ok_send
@@ -665,13 +665,15 @@ pub fn execute_mutation(mut api: ApiClient, mut card_origins: Map<i64, i64>, mov
             let ok = hold_id > 0 && api.move_card(card_id, hold_id, 1)
             mut_rep(api, ok, .MovedCardHold { card_id, from_col_id, target_col_id: hold_id, parent_col_id, hold_id, to_hold, target_title })
         }
-        .SetBookmark { recording_id, bookmarked, title, prev } =>
-            mut_rep(api, api.set_bookmark(recording_id, bookmarked), .BookmarkSet { recording_id, bookmarked, title, prev })
+        .SetBookmark { recording_id, bookmarked, title, prev } => {
+            let (ok, bookmark) = api.set_bookmark(recording_id, bookmarked)
+            mut_rep(api, ok, .BookmarkSet { recording_id, bookmarked, title, prev, bookmark: move bookmark })
+        }
         .CreatePing { person_id, person_name } => {
             let r = api.create_ping(person_id)
             mut_rep(api, r.is_some(), .CreatedPing { person_id, person_name, ping: move r })
         }
-        .Retarget { base_url } => {
+        .Retarget { base_url, .. } => {
             api.base_url = base_url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false
             MutationRep { ok: true }
         }
@@ -877,16 +879,24 @@ pub fn WorkspaceStore.is_bookmarked(s: WorkspaceStore, recording_id: i64) -> boo
     recording_id > 0 && s.bookmarks.any { b => b.recording_id == recording_id }
 }
 
-pub fn WorkspaceStore.set_bookmark_local(mut s: WorkspaceStore, recording_id: i64, bookmarked: bool, title: str, kind: str, project_id: i64, project_name: str, app_url: str) {
+pub fn WorkspaceStore.set_bookmark_local(mut s: WorkspaceStore, bookmark: BcBookmark, bookmarked: bool) {
     if bookmarked {
-        if s.is_bookmarked(recording_id) { return }
-        let next: Vec<BcBookmark> = [BcBookmark {
-            recording_id, title: title.clone(), kind: kind.clone(), project_id, project_name: project_name.clone(), app_url: app_url.clone(),
-        }]
+        if s.is_bookmarked(bookmark.recording_id) { return }
+        let next: Vec<BcBookmark> = [bookmark.clone()]
         next.append_move(move s.bookmarks)
         s.bookmarks = move next
     } else {
-        s.bookmarks.retain { b => b.recording_id != recording_id }
+        s.bookmarks.retain { b => b.recording_id != bookmark.recording_id }
+    }
+}
+
+pub fn WorkspaceStore.upsert_bookmark(mut s: WorkspaceStore, bookmark: BcBookmark) {
+    if bookmark.recording_id <= 0 { return }
+    if (s.bookmarks.find_index { b => b.recording_id == bookmark.recording_id }) is .Some(i) { s.bookmarks[i] = bookmark.clone() }
+    else {
+        let next: Vec<BcBookmark> = [bookmark.clone()]
+        next.append_move(move s.bookmarks)
+        s.bookmarks = move next
     }
 }
 
@@ -914,9 +924,9 @@ pub fn WorkspaceStore.switch_account(mut s: WorkspaceStore, account_id: i64, acc
     if account_id <= 0 { return }
     s.config.account_id = account_id
     s.config.account_name = account_name.clone()
-    let _ = save_config(s.platform, s.config)
+    if s.config.api_base_url.is_empty() { let _ = save_config(s.platform, s.config) }
     s.account_name = if !account_name.is_empty() { account_name.clone() } else { "Basecamp #${account_id}" }
-    s.cache_path = cache_db_path(s.platform, account_id)
+    s.cache_path = if s.config.api_base_url.is_empty() { cache_db_path(s.platform, account_id) } else { "" }
     s.clear_account_state()
     s.api.base_url = scoped_api_base(s.config)
     s.api.etags = Map.new(); s.api.bodies = Map.new(); s.api.offline = false

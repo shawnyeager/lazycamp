@@ -57,6 +57,7 @@ pub struct PanelChrome {
 pub struct ScrollMarks {
     pub row: Option<u32> = .None, pub proj_row: Option<u32> = .None, pub palette_row: Option<u32> = .None
     pub help_row: Option<u32> = .None, pub link_row: Option<u32> = .None, pub assignee_row: Option<u32> = .None
+    pub account_row: Option<u32> = .None, pub ping_pick_row: Option<u32> = .None
     pub detail: Option<u32> = .None, pub chat: Option<u32> = .None, pub detail_match: Option<u32> = .None
 }
 
@@ -113,6 +114,7 @@ pub struct UiState {
     pub show_completed_todos: bool = false, pub show_on_hold: bool = false, pub step_sel: u64 = 0
     pub palette: Palette = default_dark_palette(), pub zone: Zone = Zone {}
     pub follow_omarchy: bool = true, pub read_only: bool = false, pub running: bool = true, pub term_cols: u16 = 120, pub term_rows: u16 = 34
+    pub account_epoch: u64 = 0
 }
 
 priv fn list_slot(k: ListKind) -> u64 {
@@ -799,14 +801,14 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
             HelpEntry { key: "j / k", label: "Move selection down / up", section: "Panel" },
             HelpEntry { key: "[ ] · Tab", label: "Previous / next inline panel tab", section: "Panel" },
             HelpEntry { key: "Enter / l", label: "Focus details [4] or open folder", section: "Panel" },
-            HelpEntry { key: "Space / x", label: "Complete or reopen to-do / card assignment", section: "Panel" },
+            HelpEntry { key: "Space / x · C", label: "Complete/reopen to-do or card · C completed to-dos", section: "Panel" },
             HelpEntry { key: "u", label: "Undo last completion or trash", section: "Panel" },
-            HelpEntry { key: "a / i / r", label: "Add item/Ping · Campfire · Check-in · People i/m starts Ping", section: "Panel" },
+            HelpEntry { key: "a / i / r", label: "Add item/Ping · Campfire · Check-in · People i/m Ping", section: "Panel" },
             HelpEntry { key: "e / d / A", label: "Edit title/doc · due date · assignees", section: "Panel" },
             HelpEntry { key: "D", label: "Trash selected to-do, card, message, or event", section: "Panel" },
             HelpEntry { key: "h/l · j/k", label: "Move list, Card cols, or Calendar days", section: "Panel" },
             HelpEntry { key: "< > · t · v · n/p", label: "Calendar month · Today · Grid/Agenda · day items", section: "Panel" },
-            HelpEntry { key: "H / L", label: "Move card left/right or nudge Hill ±5%", section: "Panel" },
+            HelpEntry { key: "H / L · w/W", label: "Move card / On-hold · nudge Hill ±5%", section: "Panel" },
             HelpEntry { key: "c / b", label: "Comment / Add emoji boost on selected item", section: "Panel" },
             HelpEntry { key: "e / E", label: "Mark notification read / mark all read", section: "Panel" },
             HelpEntry { key: "f / B / y", label: "Jump to project · bookmark · yank URL or title", section: "Panel" },

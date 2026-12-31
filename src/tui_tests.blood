@@ -472,7 +472,7 @@ test "pkg/tui overlays stay front-most on z-axis over scrollable panel chrome" {
     app.rt.set_theme(ui.palette.tui_theme.clone())
     paint_frame(mut app.rt, mut ui, store, NOW_MS)
     assert app.contains("Keyboard Reference")
-    assert app.contains("Complete or reopen to-do / card assignment")
+    assert app.contains("Complete/reopen to-do or card")
     assert app.contains("Move list, Card cols, or Calendar days")
     assert app.contains("Back / close / clear filter / up folder")
 }
@@ -1256,8 +1256,17 @@ test "pkg/tui bookmarks, new ping, account overlay, yank, and read-only gates" {
         assert yanked.mutation.is_none()
         assert ui.toast_msg.contains("Copied URL")
 
+        ui.set_sel(.Assignments, 1)
         let marked = handle_key_event(mut ui, mut store, 'B', 0, NOW_MS)
-        assert marked.mutation is .Some(.SetBookmark { recording_id: 501, bookmarked: false, .. }) || marked.mutation is .Some(.SetBookmark { recording_id: 501, bookmarked: true, .. })
+        assert marked.mutation is .Some(.SetBookmark { recording_id: 502, bookmarked: true, .. })
+        assert store.bookmarks.any { b => b.recording_id == 502 && b.project_id == 49269022 && b.project_name == "Atlas" && b.kind == "Todo" }
+
+        ui.scope = .Activity; ui.focus = .Main
+        store.activity[0].app_url = "https://3.basecamp.com/1234567/buckets/49254752/todos/777"
+        store.activity[0].kind = "Todo"; store.activity[0].project_id = 49254752
+        let act = handle_key_event(mut ui, mut store, 'B', 0, NOW_MS)
+        assert act.mutation is .Some(.SetBookmark { recording_id: 777, bookmarked: true, .. })
+        assert store.bookmarks.any { b => b.recording_id == 777 && b.project_name == "Northstar" }
 
         ui.scope = .People; ui.focus = .Main
         let _ = handle_key_event(mut ui, mut store, 'j', 0, NOW_MS)
@@ -1269,12 +1278,16 @@ test "pkg/tui bookmarks, new ping, account overlay, yank, and read-only gates" {
         ui.scope = .Pings; ui.inline_mode = .None
         let pick = handle_key_event(mut ui, mut store, 'a', 0, NOW_MS)
         assert pick.mutation.is_none() && ui.overlay == .PingPick
+        let _ = handle_key_event(mut ui, mut store, 'j', 0, NOW_MS)
+        assert ui.ping_pick_input.text().contains("j")
         assert_clean_frame(mut app, mut ui, store, NOW_MS)
         let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
 
         ui.overlay = .None
         let _ = dispatch_ui_msg(mut ui, mut store, .PalettePick { cmd_id: 12 }, NOW_MS)
         assert ui.overlay == .Accounts
+        let _ = handle_key_event(mut ui, mut store, 'k', 0, NOW_MS)
+        assert ui.account_input.text().contains("k")
         assert_clean_frame(mut app, mut ui, store, NOW_MS)
 
         let ro = UiState { scope: .Assignments, read_only: true, term_cols: 120, term_rows: 34 }

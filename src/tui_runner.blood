@@ -5,13 +5,16 @@ namespace lazycamp
 pub enum SyncReq {
     Global, Project { proj: BcProject, show_completed: bool }, Folder { folder_id: i64 }
     Ping { ping_id: i64, lines_url: str }, Question { question_id: i64 }, MergeFresh { tokens: Vec<str> }
-    Retarget { base_url: str }
+    Retarget { base_url: str, epoch: u64 }
 }
 
 pub enum SyncRep {
     Global { payload: GlobalSyncPayload, final_phase: bool }, Project { payload: ProjectSyncPayload }, Folder { payload: FolderSyncPayload }
     Ping { payload: PingSyncPayload }, Question { payload: QuestionSyncPayload }, Detail { rep: DetailRep }, Search { rep: SearchRep }, Mutation { rep: MutationRep }
 }
+
+pub struct TaggedRep { pub epoch: u64 = 0, pub rep: SyncRep = .Detail { rep: DetailRep {} } }
+pub struct WorkerTarget { pub base_url: str = "", pub epoch: u64 = 0 }
 
 pub struct UiEffect {
     pub sync: Option<SyncReq> = .None
@@ -83,7 +86,10 @@ priv fn restore_draft(mut ui: UiState, mode: InlineMode, target_id: i64, draft: 
 
 priv fn open_account_switcher(mut ui: UiState, mut store: WorkspaceStore, now_ms: i64) needs { HostBridge } {
     if store.authenticated {
-        if store.api.fetch_authorization() is .Some(info) { store.accounts = info.accounts.clone() }
+        if store.api.fetch_authorization() is .Some(info) {
+            let bc3 = [ a.clone() for a in info.accounts if a.product == "bc3" ]
+            store.accounts = if bc3.is_empty() { info.accounts.clone() } else { move bc3 }
+        }
         else if store.accounts.is_empty() { ui.set_toast(.Danger, "Could not list Basecamp accounts: ${store.api.last_error}", now_ms); return }
     }
     ui.overlay = .Accounts; ui.account_input.clear(); ui.account_sel = 0; ui.account_scroll = 0
@@ -138,26 +144,76 @@ priv fn yank_selected(mut ui: UiState, store: WorkspaceStore, today: Today, now_
     } else { ui.set_toast(.Info, "Nothing to copy", now_ms) }
 }
 
+priv fn bookmark_from_selection(ui: UiState, store: WorkspaceStore, today: Today, item: SelectedItem) -> BcBookmark {
+    let recording_id = if ui.scope == .Activity { url_last_id(item.app_url) } else { item.recording_id }
+    let bm = BcBookmark { recording_id, title: item.title.clone(), app_url: item.app_url.clone() }
+    match ui.scope {
+        .Assignments => {
+            if (store.assignments.find_index { a => a.id == recording_id }) is .Some(i) {
+                let a = store.assignments[i]
+                bm.kind = if a.kind == "card" { "Kanban::Card" } else { "Todo" }
+                bm.project_id = a.project_id; bm.project_name = a.project_name.clone(); bm.parent_title = a.list_name.clone()
+            }
+        }
+        .Notifications => {
+            if (store.notifications.find_index { n => n.recording_id == recording_id || n.id == item.recording_id }) is .Some(i) {
+                let n = store.notifications[i]
+                bm.kind = n.kind.clone(); bm.project_id = n.project_id; bm.project_name = n.bucket_name.clone()
+            }
+        }
+        .Calendar => {
+            if selected_schedule_entry(ui, store, today) is .Some(ev) {
+                bm.kind = if ev.kind == "due" { "Todo" } else { "Schedule::Entry" }
+                bm.project_id = ev.project_id; bm.project_name = ev.project_name.clone()
+            }
+        }
+        .Activity => {
+            let items = visible_activity(ui, store)
+            if !items.is_empty() {
+                let ev = items[clamp_sel(ui.sel(.Activity), items.len())]
+                bm.kind = ev.kind.clone(); bm.project_id = ev.project_id; bm.project_name = ev.project_name.clone()
+            }
+        }
+        .Search => {
+            if (store.search_results.find_index { r => r.id == recording_id }) is .Some(i) {
+                let r = store.search_results[i]
+                bm.kind = r.kind.clone(); bm.project_id = r.project_id; bm.project_name = r.project_name.clone()
+                bm.parent_id = r.parent_id; bm.parent_title = r.parent_title.clone(); bm.parent_type = r.parent_type.clone()
+            }
+        }
+        .Bookmarks => {
+            if (store.bookmarks.find_index { b => b.recording_id == recording_id }) is .Some(i) { return store.bookmarks[i].clone() }
+        }
+        .Project => {
+            bm.project_id = ui.active_project_id
+            if store.find_project(ui.active_project_id) is .Some(p) { bm.project_name = p.name.clone() }
+            bm.kind = match active_project_tool(ui, store) {
+                .Todos => "Todo", .CardTable => "Kanban::Card", .Messages => "Message", .Schedule => "Schedule::Entry",
+                .Docs => "Document", .Campfire => "Chat::Line", .Checkins => "Question", .HillChart => "Todo",
+            }
+        }
+        _ => ()
+    }
+    bm
+}
+
 priv fn toggle_bookmark(mut ui: UiState, mut store: WorkspaceStore, today: Today, now_ms: i64) -> UiEffect {
     if block_read_only(mut ui, now_ms) { return UiEffect {} }
     let .Some(item) = selected_item(ui, store, today) else { return UiEffect {} }
-    if item.recording_id <= 0 || item.is_folder || item.is_person {
+    if item.is_folder || item.is_person || item.is_ping {
         ui.set_toast(.Info, "This item cannot be bookmarked", now_ms)
         return UiEffect {}
     }
-    let next = !store.is_bookmarked(item.recording_id)
+    let bm = bookmark_from_selection(ui, store, today, item)
+    if bm.recording_id <= 0 {
+        ui.set_toast(.Info, "This item cannot be bookmarked", now_ms)
+        return UiEffect {}
+    }
+    let next = !store.is_bookmarked(bm.recording_id)
     let prev = store.bookmarks.clone()
-    let kind = ""
-    let project_id = 0i64
-    let project_name = ""
-    if ui.scope == .Assignments {
-        if (store.assignments.find_index { a => a.id == item.recording_id }) is .Some(i) {
-            kind = store.assignments[i].kind.clone(); project_id = store.assignments[i].project_id; project_name = store.assignments[i].project_name.clone()
-        }
-    } else if ui.scope == .Project { project_id = ui.active_project_id }
-    store.set_bookmark_local(item.recording_id, next, item.title, kind, project_id, project_name, item.app_url)
-    ui.set_toast(.Ok, if next { "Bookmarked ${fit_str(item.title, 32)}" } else { "Removed bookmark" }, now_ms)
-    UiEffect { mutation: .Some(.SetBookmark { recording_id: item.recording_id, bookmarked: next, title: item.title.clone(), prev: move prev }) }
+    store.set_bookmark_local(bm, next)
+    ui.set_toast(.Ok, if next { "Bookmarked ${fit_str(bm.title, 32)}" } else { "Removed bookmark" }, now_ms)
+    UiEffect { mutation: .Some(.SetBookmark { recording_id: bm.recording_id, bookmarked: next, title: bm.title.clone(), prev: move prev }) }
 }
 
 /// Open `url` in the system browser (detached) and report accurate toast feedback.
@@ -928,8 +984,8 @@ priv fn handle_overlay_key(mut ui: UiState, mut store: WorkspaceStore, code: u32
         .Accounts => {
             let accounts = filtered_accounts(ui, store)
             if code == terminal.KEY_ESCAPE { ui.overlay = .None; ui.account_input.clear(); ui.account_sel = 0; ui.account_scroll = 0 }
-            else if (code == terminal.KEY_DOWN || (ctrl && code == 'n') || code == 'j') && ui.account_sel + 1 < accounts.len() { ui.account_sel += 1 }
-            else if (code == terminal.KEY_UP || (ctrl && code == 'p') || code == 'k') && ui.account_sel > 0 { ui.account_sel -= 1 }
+            else if (code == terminal.KEY_DOWN || (ctrl && code == 'n')) && ui.account_sel + 1 < accounts.len() { ui.account_sel += 1 }
+            else if (code == terminal.KEY_UP || (ctrl && code == 'p')) && ui.account_sel > 0 { ui.account_sel -= 1 }
             else if code == terminal.KEY_ENTER && !accounts.is_empty() {
                 return pick_account(mut ui, store, accounts[clamp_sel(ui.account_sel, accounts.len())].id, now_ms)
             } else if ui.account_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { ui.account_sel = 0; ui.account_scroll = 0 }
@@ -937,8 +993,8 @@ priv fn handle_overlay_key(mut ui: UiState, mut store: WorkspaceStore, code: u32
         .PingPick => {
             let people = filtered_ping_people(ui, store)
             if code == terminal.KEY_ESCAPE { ui.overlay = .None; ui.ping_pick_input.clear(); ui.ping_pick_sel = 0; ui.ping_pick_scroll = 0 }
-            else if (code == terminal.KEY_DOWN || (ctrl && code == 'n') || code == 'j') && ui.ping_pick_sel + 1 < people.len() { ui.ping_pick_sel += 1 }
-            else if (code == terminal.KEY_UP || (ctrl && code == 'p') || code == 'k') && ui.ping_pick_sel > 0 { ui.ping_pick_sel -= 1 }
+            else if (code == terminal.KEY_DOWN || (ctrl && code == 'n')) && ui.ping_pick_sel + 1 < people.len() { ui.ping_pick_sel += 1 }
+            else if (code == terminal.KEY_UP || (ctrl && code == 'p')) && ui.ping_pick_sel > 0 { ui.ping_pick_sel -= 1 }
             else if code == terminal.KEY_ENTER && !people.is_empty() {
                 return start_ping_with(mut ui, mut store, people[clamp_sel(ui.ping_pick_sel, people.len())].id, today, now_ms)
             } else if ui.ping_pick_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { ui.ping_pick_sel = 0; ui.ping_pick_scroll = 0 }
@@ -2016,9 +2072,11 @@ pub fn apply_mutation_rep(mut ui: UiState, mut store: WorkspaceStore, move rep: 
             if rep.ok && step is .Some(st) { store.replace_step_local(parent_id, temp_id, move st); store.sync_cur_into_cache() }
             else { store.remove_step_local(parent_id, temp_id); restore_draft(mut ui, .AddStep, parent_id, draft, "Could not add step: ${rep.error}", now_ms) }
         }
-        .BookmarkSet { recording_id, bookmarked, title, prev } => {
-            if rep.ok { store.persist([("bookmarks", std.json.encode(store.bookmarks))]) }
-            else {
+        .BookmarkSet { recording_id, bookmarked, title, prev, bookmark } => {
+            if rep.ok {
+                if bookmarked && bookmark is .Some(b) { store.upsert_bookmark(b) }
+                store.persist([("bookmarks", std.json.encode(store.bookmarks))])
+            } else {
                 store.bookmarks = prev
                 ui.set_toast(.Danger, "Could not ${if bookmarked { "bookmark" } else { "unbookmark" }} ${fit_str(title, 28)}: ${rep.error}", now_ms)
             }
@@ -2081,13 +2139,15 @@ priv fn scroll_to_descendant(laid: tui.engine.Laid, scroll_node: u32, target_nod
 }
 
 priv fn settle_scroll(mut ui: UiState, decl: tui.engine.Decl, laid: tui.engine.Laid) -> bool {
-    let before = [ui.list_scroll, ui.proj_scroll, ui.palette_scroll, ui.help_scroll, ui.links_scroll, ui.assignee_scroll, ui.detail_scroll, ui.detail_max, ui.chat_scroll, ui.chat_max]
+    let before = [ui.list_scroll, ui.proj_scroll, ui.palette_scroll, ui.help_scroll, ui.links_scroll, ui.assignee_scroll, ui.account_scroll, ui.ping_pick_scroll, ui.detail_scroll, ui.detail_max, ui.chat_scroll, ui.chat_max]
     if ui.marks.row is .Some(r) { ui.list_scroll = offset_showing(decl, laid, r, ui.list_scroll) }
     if ui.marks.proj_row is .Some(r) { ui.proj_scroll = offset_showing(decl, laid, r, ui.proj_scroll) }
     if ui.marks.palette_row is .Some(r) { ui.palette_scroll = offset_showing(decl, laid, r, ui.palette_scroll) }
     if ui.marks.help_row is .Some(r) { ui.help_scroll = offset_showing(decl, laid, r, ui.help_scroll) }
     if ui.marks.link_row is .Some(r) { ui.links_scroll = offset_showing(decl, laid, r, ui.links_scroll) }
     if ui.marks.assignee_row is .Some(r) { ui.assignee_scroll = offset_showing(decl, laid, r, ui.assignee_scroll) }
+    if ui.marks.account_row is .Some(r) { ui.account_scroll = offset_showing(decl, laid, r, ui.account_scroll) }
+    if ui.marks.ping_pick_row is .Some(r) { ui.ping_pick_scroll = offset_showing(decl, laid, r, ui.ping_pick_scroll) }
     if ui.marks.detail is .Some(n) { ui.detail_max = overflow_rows(laid, n); ui.detail_scroll = std.num.min(ui.detail_scroll, ui.detail_max) }
     if ui.marks.chat is .Some(n) { ui.chat_max = overflow_rows(laid, n); ui.chat_scroll = std.num.min(ui.chat_scroll, ui.chat_max) }
     if ui.detail_jump {
@@ -2106,7 +2166,7 @@ priv fn settle_scroll(mut ui: UiState, decl: tui.engine.Decl, laid: tui.engine.L
         }
         ui.detail_jump = false
     }
-    before != [ui.list_scroll, ui.proj_scroll, ui.palette_scroll, ui.help_scroll, ui.links_scroll, ui.assignee_scroll, ui.detail_scroll, ui.detail_max, ui.chat_scroll, ui.chat_max]
+    before != [ui.list_scroll, ui.proj_scroll, ui.palette_scroll, ui.help_scroll, ui.links_scroll, ui.assignee_scroll, ui.account_scroll, ui.ping_pick_scroll, ui.detail_scroll, ui.detail_max, ui.chat_scroll, ui.chat_max]
 }
 
 pub fn paint_frame(mut rt: tui.Runtime<UiMsg>, mut ui: UiState, store: WorkspaceStore, now_ms: i64) {
@@ -2131,21 +2191,22 @@ pub fn paint_frame(mut rt: tui.Runtime<UiMsg>, mut ui: UiState, store: Workspace
 
 // ==================== BACKGROUND WORKERS & MAIN LOOP ====================
 
-priv fn sync_worker_loop(req_ch: std.sync.Channel<SyncReq>, rep_sink: std.sync.Sink<SyncRep>, base_url: str, token: str, ua: str, can_refresh: bool) needs { HostBridge, std.tasks.Tasks } {
+priv fn sync_worker_loop(req_ch: std.sync.Channel<SyncReq>, rep_sink: std.sync.Sink<TaggedRep>, base_url: str, token: str, ua: str, can_refresh: bool) needs { HostBridge, std.tasks.Tasks } {
     let api = ApiClient.for_sync(base_url, token, ua)
     api.can_refresh_cli_token = can_refresh
+    let epoch = 0u64
     loop {
         let .Ok(req) = (try req_ch.recv()) else { break }
         let rep = match move req {
             .MergeFresh { tokens } => { api.merge_fresh_tokens(tokens); continue }
-            .Retarget { base_url: next_url } => { api.base_url = next_url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false; continue }
-            .Global => { if !stream_global_sync(mut api, rep_sink) { break }; continue }
+            .Retarget { base_url: next_url, epoch: next_epoch } => { api.base_url = next_url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false; epoch = next_epoch; continue }
+            .Global => { if !stream_global_sync(mut api, rep_sink, epoch) { break }; continue }
             .Project { proj, show_completed } => SyncRep.Project { payload: fetch_project_sync_with(mut api, proj, show_completed) }
             .Folder { folder_id } => SyncRep.Folder { payload: fetch_folder_sync_with(mut api, folder_id) }
             .Ping { ping_id, lines_url } => SyncRep.Ping { payload: fetch_ping_sync_with(mut api, ping_id, lines_url) }
             .Question { question_id } => SyncRep.Question { payload: fetch_question_sync_with(mut api, question_id) }
         }
-        if rep_sink.try_send(move rep).is_err() { break }
+        if rep_sink.try_send(TaggedRep { epoch, rep: move rep }).is_err() { break }
     }
 }
 
@@ -2161,16 +2222,25 @@ priv fn queue_effect(mut ui: UiState, store: WorkspaceStore, req_ch: std.sync.Ch
     if move eff.mutation is .Some(mreq) && !ui.read_only && store.authenticated && mut_ch.try_send(move mreq).is_ok() { ui.pending_writes += 1 }
 }
 
-priv fn apply_account_switch(mut ui: UiState, mut store: WorkspaceStore, account_id: i64, account_name: str, req_ch: std.sync.Channel<SyncReq>, detail_ch: std.sync.Channel<DetailReq>, search_ch: std.sync.Channel<SearchReq>, mut_ch: std.sync.Channel<MutationReq>, detail_rt: std.sync.Channel<str>, search_rt: std.sync.Channel<str>, mut syncs: Vec<i64>, now_ms: i64) needs { HostBridge } {
+priv fn apply_account_switch(mut ui: UiState, mut store: WorkspaceStore, account_id: i64, account_name: str, req_ch: std.sync.Channel<SyncReq>, detail_ch: std.sync.Channel<DetailReq>, search_ch: std.sync.Channel<SearchReq>, mut_ch: std.sync.Channel<MutationReq>, detail_rt: std.sync.Channel<WorkerTarget>, search_rt: std.sync.Channel<WorkerTarget>, mut syncs: Vec<i64>, mut detail_in_flight: bool, now_ms: i64) needs { HostBridge } {
     store.switch_account(account_id, account_name)
-    let url = store.api.base_url.clone()
-    let _ = req_ch.try_send(.Retarget { base_url: url.clone() })
-    let _ = mut_ch.try_send(.Retarget { base_url: url.clone() })
-    let _ = detail_rt.try_send(url.clone()); let _ = search_rt.try_send(url.clone())
+    ui.account_epoch += 1
+    let url = store.api.base_url.clone(); let epoch = ui.account_epoch
+    let _ = req_ch.try_send(.Retarget { base_url: url.clone(), epoch })
+    let _ = mut_ch.try_send(.Retarget { base_url: url.clone(), epoch })
+    let target = WorkerTarget { base_url: url.clone(), epoch }
+    let _ = detail_rt.try_send(target.clone()); let _ = search_rt.try_send(move target)
     let _ = detail_ch.try_send(DetailReq { recording_id: -1, body_at: .Here, has_comments: false, asked_ms: 0 })
     let _ = search_ch.try_send(SearchReq { query: "", types: [], bucket_id: 0, seq: 0 })
     ui.leave_list(); ui.scope = .Assignments; ui.workspace_sel = 0; ui.focus = .Main
     ui.pending_jump = .None; ui.active_project_id = 0; ui.project_sel = 0
+    clear_saved_editor_draft(mut ui); ui.last_completed = 0; ui.last_trashed = .None
+    ui.show_completed_todos = false; store.active_tool_id = 0
+    ui.clear_filter(); ui.clear_proj_filter()
+    ui.search_query = ""; ui.search_input.clear(); ui.search_dirty = false; ui.search_loading = false; ui.search_bucket_id = 0
+    ui.folder_path.clear(); ui.detail_for = 0; ui.detail_open = false; ui.inline_mode = .None
+    ui.sels = Vec.filled(16, 0); ui.card_col = 0
+    ui.pending_writes = 0; detail_in_flight = false
     syncs.clear(); ui.syncing = false
     ui.set_toast(.Ok, "Switched to ${fit_str(store.account_name, 28)}", now_ms)
     start_sync(mut ui, store, req_ch, mut syncs, .Global)
@@ -2195,8 +2265,8 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
 
     let req_ch = std.sync.Channel.new<SyncReq>(32); let detail_ch = std.sync.Channel.new<DetailReq>(1)
     let search_ch = std.sync.Channel.new<SearchReq>(4)
-    let mut_ch = std.sync.Channel.new<MutationReq>(64); let rep_ch = std.sync.Channel.new<SyncRep>(64)
-    let detail_rt = std.sync.Channel.new<str>(4); let search_rt = std.sync.Channel.new<str>(4)
+    let mut_ch = std.sync.Channel.new<MutationReq>(64); let rep_ch = std.sync.Channel.new<TaggedRep>(64)
+    let detail_rt = std.sync.Channel.new<WorkerTarget>(4); let search_rt = std.sync.Channel.new<WorkerTarget>(4)
     let rep_sink = rep_ch.sink()
     let base_url = store.api.base_url.clone(); let token = store.api.token.clone(); let ua = store.api.user_agent.clone()
     let can_refresh = store.api.can_refresh_cli_token
@@ -2206,27 +2276,37 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
         let sync_worker = fork { sync_worker_loop(req_ch, rep_sink, base_url, token, ua, can_refresh) }
         let detail_worker = fork {
             let api = ApiClient.new(base_url, token, ua); api.can_refresh_cli_token = can_refresh
+            let epoch = 0u64
             loop {
-                while detail_rt.try_recv() is .Ok(url) { api.base_url = url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false }
+                while detail_rt.try_recv() is .Ok(t) { api.base_url = t.base_url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false; epoch = t.epoch }
                 let .Ok(req) = (try detail_ch.recv()) else { break }
-                while detail_rt.try_recv() is .Ok(url) { api.base_url = url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false }
+                while detail_rt.try_recv() is .Ok(t) { api.base_url = t.base_url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false; epoch = t.epoch }
                 if req.recording_id < 0 { continue }
-                if rep_sink.try_send(.Detail { rep: fetch_detail_with(mut api, req) }).is_err() { break }
+                if rep_sink.try_send(TaggedRep { epoch, rep: .Detail { rep: fetch_detail_with(mut api, req) } }).is_err() { break }
             }
         }
         let search_worker = fork {
             let api = ApiClient.new(base_url, token, ua); api.can_refresh_cli_token = can_refresh
+            let epoch = 0u64
             loop {
-                while search_rt.try_recv() is .Ok(url) { api.base_url = url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false }
+                while search_rt.try_recv() is .Ok(t) { api.base_url = t.base_url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false; epoch = t.epoch }
                 let .Ok(req) = (try search_ch.recv()) else { break }
-                while search_rt.try_recv() is .Ok(url) { api.base_url = url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false }
+                while search_rt.try_recv() is .Ok(t) { api.base_url = t.base_url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false; epoch = t.epoch }
                 if req.query.trim().is_empty() { continue }
-                if rep_sink.try_send(.Search { rep: fetch_search_with(mut api, move req) }).is_err() { break }
+                if rep_sink.try_send(TaggedRep { epoch, rep: .Search { rep: fetch_search_with(mut api, move req) } }).is_err() { break }
             }
         }
         let mutation_worker = fork {
             let api = ApiClient.new(base_url, token, ua); api.can_refresh_cli_token = can_refresh; let origins: Map<i64, i64> = Map.new()
-            loop { let .Ok(req) = (try mut_ch.recv()) else { break }; if rep_sink.try_send(.Mutation { rep: execute_mutation(mut api, mut origins, move req) }).is_err() { break } }
+            let epoch = 0u64
+            loop {
+                let .Ok(req) = (try mut_ch.recv()) else { break }
+                if req is .Retarget { base_url: next_url, epoch: next_epoch } {
+                    api.base_url = next_url.clone(); api.etags = Map.new(); api.bodies = Map.new(); api.offline = false
+                    origins = Map.new(); epoch = next_epoch; continue
+                }
+                if rep_sink.try_send(TaggedRep { epoch, rep: .Mutation { rep: execute_mutation(mut api, mut origins, move req) } }).is_err() { break }
+            }
         }
 
         let syncs: Vec<i64> = []; let detail_in_flight = false
@@ -2237,7 +2317,9 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
         while ui.running {
             let now_ms = host_wall_ms(); let mono_ms = host_mono_ms()
 
-            while rep_ch.try_recv() is .Ok(rep) {
+            while rep_ch.try_recv() is .Ok(tagged) {
+                if tagged.epoch != ui.account_epoch { continue }
+                let rep = tagged.rep
                 let today = today_in(ui.zone, now_ms); let kept = selected_id(ui, store, today); let jumped = false
                 let synced: Option<i64> = match move rep {
                     .Global { payload, final_phase } => {
@@ -2262,7 +2344,9 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                     .Mutation { rep: mrep } => {
                         if ui.pending_writes > 0 { ui.pending_writes -= 1 }
                         if !mrep.fresh_tokens.is_empty() { let _ = req_ch.try_send(.MergeFresh { tokens: mrep.fresh_tokens.clone() }) }
-                        apply_mutation_rep(mut ui, mut store, move mrep, now_ms); .None
+                        apply_mutation_rep(mut ui, mut store, move mrep, now_ms)
+                        if ui.scope == .Pings { if follow_selection_sync(ui, store) is .Some(sreq) { start_sync(mut ui, store, req_ch, mut syncs, move sreq) } }
+                        .None
                     }
                 }
                 if synced is .Some(key) {
@@ -2323,7 +2407,7 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                     if kind == terminal.KEY_RELEASE { continue }
                     let eff = handle_key_event(mut ui, mut store, code, mods, now_ms)
                     if eff.switch_account_id > 0 {
-                        apply_account_switch(mut ui, mut store, eff.switch_account_id, eff.switch_account_name, req_ch, detail_ch, search_ch, mut_ch, detail_rt, search_rt, mut syncs, now_ms)
+                        apply_account_switch(mut ui, mut store, eff.switch_account_id, eff.switch_account_name, req_ch, detail_ch, search_ch, mut_ch, detail_rt, search_rt, mut syncs, mut detail_in_flight, now_ms)
                         dirty = true; continue
                     }
                     if eff.editor is .Some(ed_req) {
@@ -2344,7 +2428,7 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                 if rt.route_event(ev) is .Some(ix) && rt.msg_at(ix) is .Some(msg) {
                     let click = dispatch_ui_msg(mut ui, mut store, msg, now_ms)
                     if click.switch_account_id > 0 {
-                        apply_account_switch(mut ui, mut store, click.switch_account_id, click.switch_account_name, req_ch, detail_ch, search_ch, mut_ch, detail_rt, search_rt, mut syncs, now_ms)
+                        apply_account_switch(mut ui, mut store, click.switch_account_id, click.switch_account_name, req_ch, detail_ch, search_ch, mut_ch, detail_rt, search_rt, mut syncs, mut detail_in_flight, now_ms)
                     } else { queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, move click) }
                     dirty = true; continue
                 }
@@ -2357,8 +2441,14 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
             let deadline = host_mono_ms() + 4000
             while ui.pending_writes > 0 && host_mono_ms() < deadline {
                 match rep_ch.try_recv() {
-                    .Ok(.Mutation { rep: mrep }) => { if ui.pending_writes > 0 { ui.pending_writes -= 1 }; apply_mutation_rep(mut ui, mut store, move mrep, host_wall_ms()) }
-                    .Ok(_) => (), .Err(_) => host_sleep_ms(15),
+                    .Ok(tagged) => {
+                        if tagged.epoch != ui.account_epoch { continue }
+                        if tagged.rep is .Mutation { rep: mrep } {
+                            if ui.pending_writes > 0 { ui.pending_writes -= 1 }
+                            apply_mutation_rep(mut ui, mut store, move mrep, host_wall_ms())
+                        }
+                    }
+                    .Err(_) => host_sleep_ms(15),
                 }
             }
         }
