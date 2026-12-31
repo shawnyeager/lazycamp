@@ -146,7 +146,9 @@ pub fn run_cli(move raw_args: Vec<str>, mut store: WorkspaceStore, pal: Palette)
                 ])
             }
             rows.push(["tls", "ok", "Mbed TLS 3.6.8 LTS"])
-            rows.push(["/zip/cacert.pem", if store.platform.zip_assets { "ok" } else { "--" }, if store.platform.zip_assets { "bundled CA roots" } else { "system CA bundle" }])
+            let ca_state = if store.platform.zip_assets || !store.platform.cosmopolitan { "ok" } else { "warn" }
+            let ca_detail = if store.platform.zip_assets { "bundled /zip/cacert.pem" } else { "system CA bundle" }
+            rows.push(["ca roots", ca_state, ca_detail])
             rows.push(["offline cache", "ok", cache_detail])
             rows.push(["basecamp auth", if store.authenticated { "ok" } else { "--" }, "source: ${store.creds.source}"])
             rows.push(["account id", if store.config.account_id > 0 { "ok" } else { "--" }, acct_detail])
