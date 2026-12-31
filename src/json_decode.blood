@@ -248,9 +248,28 @@ priv fn read_ping(n: std.json.DocNode) -> BcPing {
         lines_url: if lines.is_empty() { jd_str(n, "lines_url") } else { lines },
         updated_at: jd_str(n, "updated_at"), people: jd_items(n, "people", read_person),
         last_preview: jd_str2(n, "content_excerpt", "last_preview"), unread_count: jd_int(n, "unread_count"),
+        app_url: jd_str2(n, "app_url", "url"),
     }
 }
+pub fn decode_ping(json: str) -> BcPing { jd_one(json, read_ping) }
 pub fn decode_pings(json: str) -> Vec<BcPing> { jd_list(json, read_ping) }
+
+priv fn read_bookmark(n: std.json.DocNode) -> BcBookmark {
+    let rec = if n.get("recording") is .Some(v) { v } else { n }
+    let app_url = jd_str(rec, "app_url")
+    let title = jd_str2(rec, "title", "subject")
+    if title.is_empty() { title = html_to_plain(jd_str(rec, "content")).trim() }
+    BcBookmark {
+        id: jd_int(n, "id"), recording_id: jd_int(rec, "id"), title: move title, kind: jd_str(rec, "type"),
+        project_id: jd_sub_int(rec, "bucket", "id"), project_name: jd_sub_str(rec, "bucket", "name"),
+        app_url: move app_url, parent_id: jd_sub_int(rec, "parent", "id"), parent_title: jd_sub_str(rec, "parent", "title"),
+        parent_type: jd_sub_str(rec, "parent", "type"), updated_at: jd_str2(n, "updated_at", "created_at"),
+        excerpt: jd_str2(rec, "content_excerpt", "description"),
+    }
+}
+pub fn decode_bookmarks(json: str) -> Vec<BcBookmark> { jd_list(json, read_bookmark) }
+
+pub fn encode_create_ping(person_id: i64) -> str { "{\"user_ids\":[${person_id}]}" }
 
 priv fn read_message(n: std.json.DocNode) -> BcMessage {
     BcMessage {

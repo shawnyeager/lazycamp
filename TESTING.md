@@ -83,6 +83,7 @@ These are already tracked in [ROADMAP.md](ROADMAP.md)—no need to re-report unl
 - **Multi-line `$EDITOR` authoring & `@mentions` (`Ctrl+E` / `@` + `Tab`)**: Press `Ctrl+E` directly (or inside an inline composer) to compose/edit messages, docs, comments, Campfire, Pings, and Check-ins in `$VISUAL`/`$EDITOR` as Markdown with `@Name` completion (`<bc-attachment sgid="...">`); drafts are preserved if submission fails and blocked in `--read-only`.
 - **Read-only attachments**: Files and uploads open via browser (`o`); direct TUI file downloads and uploads are not wired yet.
 - **Global server search (`S` / `Ctrl+K`)**: Press `S` (or type an unmatched query in `Ctrl+K`) to query `GET /search.json` across projects with type (`[ ]`) and project (`p`) filters, then press `Enter` (or `f` from Tasks/Notifications/Calendar/Activity) to jump straight into the recording's project & tool.
+- **Bookmarks, Pings, accounts, yank**: `B` toggles a Basecamp bookmark (`POST/DELETE /recordings/{id}/bookmark.json`) and `[1]─Workspace → Bookmarks` lists `GET /my/bookmarks.json`. From People, `i` or `m` opens or creates a 1:1 Ping (`POST /circles.json` with `user_ids`). From Pings, `a` opens the person picker. `Ctrl+K → Switch account` changes the live account without restarting. `y` copies the selected URL through OSC-52, including in `--read-only`.
 
 ---
 

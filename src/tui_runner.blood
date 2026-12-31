@@ -5,6 +5,7 @@ namespace lazycamp
 pub enum SyncReq {
     Global, Project { proj: BcProject, show_completed: bool }, Folder { folder_id: i64 }
     Ping { ping_id: i64, lines_url: str }, Question { question_id: i64 }, MergeFresh { tokens: Vec<str> }
+    Retarget { base_url: str }
 }
 
 pub enum SyncRep {
@@ -17,13 +18,14 @@ pub struct UiEffect {
     pub sync_extra: Option<SyncReq> = .None
     pub mutation: Option<MutationReq> = .None
     pub editor: Option<EditorReq> = .None
+    pub switch_account_id: i64 = 0, pub switch_account_name: str = ""
 }
 
 priv fn SyncReq.key(req: SyncReq) -> i64 {
     match req {
         .Global => 0, .Project { proj, .. } => proj.id, .Folder { folder_id } => -folder_id,
         .Ping { ping_id, .. } => -10_000_000_000 - ping_id, .Question { question_id } => -20_000_000_000 - question_id,
-        .MergeFresh { .. } => -99_999_999_999,
+        .MergeFresh { .. } => -99_999_999_999, .Retarget { .. } => -99_999_999_998,
     }
 }
 
@@ -77,6 +79,85 @@ priv fn restore_draft(mut ui: UiState, mode: InlineMode, target_id: i64, draft: 
         if mode == .Comment || mode == .EditComment || mode == .PingChat || mode == .CheckinReply || mode == .AddStep { ui.detail_open = true }
         ui.compose_input.set_text(draft.clone()); ui.set_toast(.Danger, err, now_ms)
     }
+}
+
+priv fn open_account_switcher(mut ui: UiState, mut store: WorkspaceStore, now_ms: i64) needs { HostBridge } {
+    if store.authenticated {
+        if store.api.fetch_authorization() is .Some(info) { store.accounts = info.accounts.clone() }
+        else if store.accounts.is_empty() { ui.set_toast(.Danger, "Could not list Basecamp accounts: ${store.api.last_error}", now_ms); return }
+    }
+    ui.overlay = .Accounts; ui.account_input.clear(); ui.account_sel = 0; ui.account_scroll = 0
+}
+
+priv fn pick_account(mut ui: UiState, store: WorkspaceStore, account_id: i64, now_ms: i64) -> UiEffect {
+    ui.overlay = .None; ui.account_input.clear(); ui.account_sel = 0
+    if account_id <= 0 { return UiEffect {} }
+    if account_id == store.config.account_id { ui.set_toast(.Info, "Already on this account", now_ms); return UiEffect {} }
+    let name = ""
+    for a in store.accounts { if a.id == account_id { name = a.name.clone(); break } }
+    UiEffect { switch_account_id: account_id, switch_account_name: move name }
+}
+
+priv fn open_ping_picker(mut ui: UiState, now_ms: i64) -> UiEffect {
+    if block_read_only(mut ui, now_ms) { return UiEffect {} }
+    ui.overlay = .PingPick; ui.ping_pick_input.clear(); ui.ping_pick_sel = 0; ui.ping_pick_scroll = 0
+    UiEffect {}
+}
+
+priv fn focus_ping(mut ui: UiState, store: WorkspaceStore, ping_id: i64, open_composer: bool, now_ms: i64) -> UiEffect {
+    ui.overlay = .None; ui.leave_list(); ui.scope = .Pings; ui.focus = .Main; ui.workspace_sel = 3
+    let pings = visible_pings(ui, store)
+    if (pings.find_index { p => p.id == ping_id }) is .Some(i) { ui.set_sel(.Pings, i) }
+    ui.detail_open = true
+    if open_composer && !ui.read_only { start_compose(mut ui, .PingChat, ping_id, now_ms); ui.detail_open = true }
+    UiEffect { sync: follow_selection_sync(ui, store) }
+}
+
+priv fn start_ping_with(mut ui: UiState, mut store: WorkspaceStore, person_id: i64, _today: Today, now_ms: i64) -> UiEffect {
+    ui.overlay = .None; ui.ping_pick_input.clear()
+    if person_id <= 0 || person_id == store.me.id { ui.set_toast(.Info, "Pick someone else to Ping", now_ms); return UiEffect {} }
+    if store.find_direct_ping(person_id) is .Some(p) {
+        ui.set_toast(.Ok, "Opened Ping with ${fit_str(p.title, 28)}", now_ms)
+        return focus_ping(mut ui, store, p.id, !ui.read_only, now_ms)
+    }
+    if block_read_only(mut ui, now_ms) { return UiEffect {} }
+    let name = ""
+    for p in store.people { if p.id == person_id { name = p.name.clone(); break } }
+    ui.set_toast(.Info, "Starting Ping…", now_ms)
+    UiEffect { mutation: .Some(.CreatePing { person_id, person_name: if name.is_empty() { "person" } else { move name } }) }
+}
+
+priv fn yank_selected(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) needs { HostBridge } {
+    let .Some(item) = selected_item(ui, store, today) else { ui.set_toast(.Info, "Nothing selected to copy", now_ms); return }
+    if !item.app_url.is_empty() {
+        let _ = yank_clipboard(item.app_url)
+        ui.set_toast(.Ok, "Copied URL to clipboard", now_ms)
+    } else if !item.title.is_empty() {
+        let _ = yank_clipboard(item.title)
+        ui.set_toast(.Ok, "Copied title to clipboard", now_ms)
+    } else { ui.set_toast(.Info, "Nothing to copy", now_ms) }
+}
+
+priv fn toggle_bookmark(mut ui: UiState, mut store: WorkspaceStore, today: Today, now_ms: i64) -> UiEffect {
+    if block_read_only(mut ui, now_ms) { return UiEffect {} }
+    let .Some(item) = selected_item(ui, store, today) else { return UiEffect {} }
+    if item.recording_id <= 0 || item.is_folder || item.is_person {
+        ui.set_toast(.Info, "This item cannot be bookmarked", now_ms)
+        return UiEffect {}
+    }
+    let next = !store.is_bookmarked(item.recording_id)
+    let prev = store.bookmarks.clone()
+    let kind = ""
+    let project_id = 0i64
+    let project_name = ""
+    if ui.scope == .Assignments {
+        if (store.assignments.find_index { a => a.id == item.recording_id }) is .Some(i) {
+            kind = store.assignments[i].kind.clone(); project_id = store.assignments[i].project_id; project_name = store.assignments[i].project_name.clone()
+        }
+    } else if ui.scope == .Project { project_id = ui.active_project_id }
+    store.set_bookmark_local(item.recording_id, next, item.title, kind, project_id, project_name, item.app_url)
+    ui.set_toast(.Ok, if next { "Bookmarked ${fit_str(item.title, 32)}" } else { "Removed bookmark" }, now_ms)
+    UiEffect { mutation: .Some(.SetBookmark { recording_id: item.recording_id, bookmarked: next, title: item.title.clone(), prev: move prev }) }
 }
 
 /// Open `url` in the system browser (detached) and report accurate toast feedback.
@@ -170,6 +251,8 @@ pub fn dispatch_ui_msg(mut ui: UiState, mut store: WorkspaceStore, msg: UiMsg, n
                 5 => dispatch_ui_msg(mut ui, mut store, .SelectScope { scope: .Activity }, now_ms)
                 6 => dispatch_ui_msg(mut ui, mut store, .SelectScope { scope: .People }, now_ms)
                 10 => { open_global_search(mut ui, "", 0); UiEffect {} }
+                11 => dispatch_ui_msg(mut ui, mut store, .SelectScope { scope: .Bookmarks }, now_ms)
+                12 => { open_account_switcher(mut ui, mut store, now_ms); UiEffect {} }
                 3 => dispatch_ui_msg(mut ui, mut store, .Refresh, now_ms)
                 7 => { ui.screen_mode = match ui.screen_mode { .Normal => .Half, .Half => .Full, .Full => .Normal }; UiEffect {} }
                 9 => { ui.overlay = .Campfire; UiEffect {} }
@@ -188,6 +271,8 @@ pub fn dispatch_ui_msg(mut ui: UiState, mut store: WorkspaceStore, msg: UiMsg, n
             toggle_picked_assignee(mut ui, person_id)
             UiEffect {}
         }
+        .PickAccount { account_id } => pick_account(mut ui, store, account_id, now_ms)
+        .PickPingPerson { person_id } => start_ping_with(mut ui, mut store, person_id, today_in(ui.zone, now_ms), now_ms)
         .Refresh => {
             if ui.scope == .Search {
                 if !ui.search_query.trim().is_empty() { schedule_search(mut ui, 0) }
@@ -738,6 +823,16 @@ priv fn jump_from_selected_context(mut ui: UiState, mut store: WorkspaceStore, t
                 else { (0i64, "", tid) }
             jump_to_context(mut ui, mut store, r.project_id, tool, target_id, fid, ftitle, today, now_ms)
         }
+        .Bookmarks => {
+            let items = visible_bookmarks(ui, store)
+            if items.is_empty() { return UiEffect {} }
+            let b = items[clamp_sel(ui.sel(.Bookmarks), items.len())].clone()
+            let (tool, tid) = infer_jump_target(b.kind, b.parent_type, b.app_url, b.recording_id, b.parent_id)
+            let (fid, ftitle, target_id) = if b.kind == "Vault" { (b.recording_id, b.title.clone(), 0i64) }
+                else if tool == .Docs && b.parent_id > 0 { (b.parent_id, b.parent_title.clone(), tid) }
+                else { (0i64, "", tid) }
+            jump_to_context(mut ui, mut store, b.project_id, tool, target_id, fid, ftitle, today, now_ms)
+        }
         .Assignments => {
             let items = visible_assignments(ui, store, today)
             if items.is_empty() { return UiEffect {} }
@@ -772,6 +867,8 @@ pub fn handle_paste(mut ui: UiState, store: WorkspaceStore, text: str) {
     if ui.overlay == .Palette { let _ = ui.palette_input.paste(text); ui.palette_sel = 0 }
     else if ui.overlay == .Help { let _ = ui.help_input.paste(text); ui.help_sel = 0 }
     else if ui.overlay == .Assignees { let _ = ui.assignee_input.paste(text); ui.assignee_sel = 0; ui.assignee_scroll = 0 }
+    else if ui.overlay == .Accounts { let _ = ui.account_input.paste(text); ui.account_sel = 0; ui.account_scroll = 0 }
+    else if ui.overlay == .PingPick { let _ = ui.ping_pick_input.paste(text); ui.ping_pick_sel = 0; ui.ping_pick_scroll = 0 }
     else if ui.overlay != .None { return }
     else if ui.inline_mode == .Filter { let _ = ui.filter_input.paste(text); apply_filter_input(mut ui, store) }
     else if ui.inline_mode == .ProjectFilter { let _ = ui.proj_filter_input.paste(text); apply_proj_filter_input(mut ui) }
@@ -828,6 +925,24 @@ priv fn handle_overlay_key(mut ui: UiState, mut store: WorkspaceStore, code: u32
             else if ui.assignee_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { ui.assignee_sel = 0; ui.assignee_scroll = 0 }
         }
         .Campfire => { ui.overlay = .None }
+        .Accounts => {
+            let accounts = filtered_accounts(ui, store)
+            if code == terminal.KEY_ESCAPE { ui.overlay = .None; ui.account_input.clear(); ui.account_sel = 0; ui.account_scroll = 0 }
+            else if (code == terminal.KEY_DOWN || (ctrl && code == 'n') || code == 'j') && ui.account_sel + 1 < accounts.len() { ui.account_sel += 1 }
+            else if (code == terminal.KEY_UP || (ctrl && code == 'p') || code == 'k') && ui.account_sel > 0 { ui.account_sel -= 1 }
+            else if code == terminal.KEY_ENTER && !accounts.is_empty() {
+                return pick_account(mut ui, store, accounts[clamp_sel(ui.account_sel, accounts.len())].id, now_ms)
+            } else if ui.account_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { ui.account_sel = 0; ui.account_scroll = 0 }
+        }
+        .PingPick => {
+            let people = filtered_ping_people(ui, store)
+            if code == terminal.KEY_ESCAPE { ui.overlay = .None; ui.ping_pick_input.clear(); ui.ping_pick_sel = 0; ui.ping_pick_scroll = 0 }
+            else if (code == terminal.KEY_DOWN || (ctrl && code == 'n') || code == 'j') && ui.ping_pick_sel + 1 < people.len() { ui.ping_pick_sel += 1 }
+            else if (code == terminal.KEY_UP || (ctrl && code == 'p') || code == 'k') && ui.ping_pick_sel > 0 { ui.ping_pick_sel -= 1 }
+            else if code == terminal.KEY_ENTER && !people.is_empty() {
+                return start_ping_with(mut ui, mut store, people[clamp_sel(ui.ping_pick_sel, people.len())].id, today, now_ms)
+            } else if ui.ping_pick_input.handle_key(tui.KeyEvent { code, mods }) == .Changed { ui.ping_pick_sel = 0; ui.ping_pick_scroll = 0 }
+        }
         .None => ()
     }
     UiEffect {}
@@ -924,7 +1039,7 @@ priv fn handle_side_panel_key(mut ui: UiState, mut store: WorkspaceStore, code: 
     if ui.focus == .Workspace {
         if code == '/' { ui.focus = .Main; ui.inline_mode = .Filter; ui.filter_input.set_text(ui.filter_query.clone()); return UiEffect {} }
         if code == 'g' || code == terminal.KEY_HOME || code == 'G' || code == terminal.KEY_END || step != 0 {
-            ui.workspace_sel = if code == 'g' || code == terminal.KEY_HOME { 0 } else if code == 'G' || code == terminal.KEY_END { 6 } else { std.num.clamp(ui.workspace_sel.to_i64() + step, 0, 6).to_u64() }
+            ui.workspace_sel = if code == 'g' || code == terminal.KEY_HOME { 0 } else if code == 'G' || code == terminal.KEY_END { WORKSPACE_LAST_ROW } else { std.num.clamp(ui.workspace_sel.to_i64() + step, 0, WORKSPACE_LAST_ROW.to_i64()).to_u64() }
             ui.leave_list(); ui.pending_jump = .None; ui.scope = scope_from_workspace_row(ui.workspace_sel)
             return UiEffect { sync: follow_selection_sync(ui, store) }
         }
@@ -1271,6 +1386,7 @@ priv fn handle_main_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, s
                 if store.search_results.is_empty() { ui.inline_mode = .GlobalSearch; ui.search_input.set_text(ui.search_query.clone()); return UiEffect {} }
                 return jump_from_selected_context(mut ui, mut store, today, now_ms)
             }
+            if ui.scope == .Bookmarks { return jump_from_selected_context(mut ui, mut store, today, now_ms) }
             if in_campfire { start_compose(mut ui, .Chat, 0, now_ms); return UiEffect {} }
             let .Some(item) = selected_item(ui, store, today) else { return UiEffect {} }
             if item.is_folder {
@@ -1320,6 +1436,11 @@ priv fn handle_main_key(mut ui: UiState, mut store: WorkspaceStore, code: u32, s
         return UiEffect { mutation: .Some(.MarkRead { notif_id: tid, marked_ids: move marked, sgids: move sgids }) }
     } else if ui.scope == .Pings && code == 'i' && selected_item(ui, store, today) is .Some(it) {
         if !block_read_only(mut ui, now_ms) { start_compose(mut ui, .PingChat, it.recording_id, now_ms); ui.detail_open = true }
+    } else if ui.scope == .Pings && code == 'a' {
+        return open_ping_picker(mut ui, now_ms)
+    } else if ui.scope == .People && (code == 'i' || code == 'm') {
+        let pid = selected_id(ui, store, today)
+        return start_ping_with(mut ui, mut store, pid, today, now_ms)
     }
     UiEffect {}
 }
@@ -1382,6 +1503,8 @@ pub fn handle_key_event(mut ui: UiState, mut store: WorkspaceStore, code: u32, m
             else { ui.overlay = .Links; ui.links_sel = 0; ui.links_scroll = 0 }
             return UiEffect {}
         }
+        'y' => { yank_selected(mut ui, store, today, now_ms); return UiEffect {} }
+        'B' => return toggle_bookmark(mut ui, mut store, today, now_ms)
         _ => ()
     }
     let step: i64 = if code == 'j' || code == terminal.KEY_DOWN { 1 } else if code == 'k' || code == terminal.KEY_UP { -1 } else { 0 }
@@ -1893,6 +2016,21 @@ pub fn apply_mutation_rep(mut ui: UiState, mut store: WorkspaceStore, move rep: 
             if rep.ok && step is .Some(st) { store.replace_step_local(parent_id, temp_id, move st); store.sync_cur_into_cache() }
             else { store.remove_step_local(parent_id, temp_id); restore_draft(mut ui, .AddStep, parent_id, draft, "Could not add step: ${rep.error}", now_ms) }
         }
+        .BookmarkSet { recording_id, bookmarked, title, prev } => {
+            if rep.ok { store.persist([("bookmarks", std.json.encode(store.bookmarks))]) }
+            else {
+                store.bookmarks = prev
+                ui.set_toast(.Danger, "Could not ${if bookmarked { "bookmark" } else { "unbookmark" }} ${fit_str(title, 28)}: ${rep.error}", now_ms)
+            }
+        }
+        .CreatedPing { person_name, ping, .. } => {
+            if rep.ok && ping is .Some(p) {
+                store.upsert_ping(p.clone())
+                store.persist([("pings", std.json.encode(store.pings))])
+                let _ = focus_ping(mut ui, store, p.id, true, now_ms)
+                ui.set_toast(.Ok, "Ping ${fit_str(person_name, 28)}", now_ms)
+            } else { ui.set_toast(.Danger, "Could not start Ping: ${rep.error}", now_ms) }
+        }
         .MovedCardHold { card_id, parent_col_id, hold_id, to_hold, target_title, .. } => {
             if rep.ok {
                 if hold_id > 0 {
@@ -2000,6 +2138,7 @@ priv fn sync_worker_loop(req_ch: std.sync.Channel<SyncReq>, rep_sink: std.sync.S
         let .Ok(req) = (try req_ch.recv()) else { break }
         let rep = match move req {
             .MergeFresh { tokens } => { api.merge_fresh_tokens(tokens); continue }
+            .Retarget { base_url: next_url } => { api.base_url = next_url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false; continue }
             .Global => { if !stream_global_sync(mut api, rep_sink) { break }; continue }
             .Project { proj, show_completed } => SyncRep.Project { payload: fetch_project_sync_with(mut api, proj, show_completed) }
             .Folder { folder_id } => SyncRep.Folder { payload: fetch_folder_sync_with(mut api, folder_id) }
@@ -2022,6 +2161,21 @@ priv fn queue_effect(mut ui: UiState, store: WorkspaceStore, req_ch: std.sync.Ch
     if move eff.mutation is .Some(mreq) && !ui.read_only && store.authenticated && mut_ch.try_send(move mreq).is_ok() { ui.pending_writes += 1 }
 }
 
+priv fn apply_account_switch(mut ui: UiState, mut store: WorkspaceStore, account_id: i64, account_name: str, req_ch: std.sync.Channel<SyncReq>, detail_ch: std.sync.Channel<DetailReq>, search_ch: std.sync.Channel<SearchReq>, mut_ch: std.sync.Channel<MutationReq>, detail_rt: std.sync.Channel<str>, search_rt: std.sync.Channel<str>, mut syncs: Vec<i64>, now_ms: i64) needs { HostBridge } {
+    store.switch_account(account_id, account_name)
+    let url = store.api.base_url.clone()
+    let _ = req_ch.try_send(.Retarget { base_url: url.clone() })
+    let _ = mut_ch.try_send(.Retarget { base_url: url.clone() })
+    let _ = detail_rt.try_send(url.clone()); let _ = search_rt.try_send(url.clone())
+    let _ = detail_ch.try_send(DetailReq { recording_id: -1, body_at: .Here, has_comments: false, asked_ms: 0 })
+    let _ = search_ch.try_send(SearchReq { query: "", types: [], bucket_id: 0, seq: 0 })
+    ui.leave_list(); ui.scope = .Assignments; ui.workspace_sel = 0; ui.focus = .Main
+    ui.pending_jump = .None; ui.active_project_id = 0; ui.project_sel = 0
+    syncs.clear(); ui.syncing = false
+    ui.set_toast(.Ok, "Switched to ${fit_str(store.account_name, 28)}", now_ms)
+    start_sync(mut ui, store, req_ch, mut syncs, .Global)
+}
+
 priv fn poll_interval_ms() -> i64 needs { HostBridge } {
     if host_env("LAZYCAMP_POLL_SECONDS") is .Some(s) { let secs = parse_i64_or(s.trim(), 60); if secs <= 0 { 0 } else { secs * 1000 } } else { 60_000 }
 }
@@ -2042,6 +2196,7 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
     let req_ch = std.sync.Channel.new<SyncReq>(32); let detail_ch = std.sync.Channel.new<DetailReq>(1)
     let search_ch = std.sync.Channel.new<SearchReq>(4)
     let mut_ch = std.sync.Channel.new<MutationReq>(64); let rep_ch = std.sync.Channel.new<SyncRep>(64)
+    let detail_rt = std.sync.Channel.new<str>(4); let search_rt = std.sync.Channel.new<str>(4)
     let rep_sink = rep_ch.sink()
     let base_url = store.api.base_url.clone(); let token = store.api.token.clone(); let ua = store.api.user_agent.clone()
     let can_refresh = store.api.can_refresh_cli_token
@@ -2051,11 +2206,23 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
         let sync_worker = fork { sync_worker_loop(req_ch, rep_sink, base_url, token, ua, can_refresh) }
         let detail_worker = fork {
             let api = ApiClient.new(base_url, token, ua); api.can_refresh_cli_token = can_refresh
-            loop { let .Ok(req) = (try detail_ch.recv()) else { break }; if rep_sink.try_send(.Detail { rep: fetch_detail_with(mut api, req) }).is_err() { break } }
+            loop {
+                while detail_rt.try_recv() is .Ok(url) { api.base_url = url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false }
+                let .Ok(req) = (try detail_ch.recv()) else { break }
+                while detail_rt.try_recv() is .Ok(url) { api.base_url = url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false }
+                if req.recording_id < 0 { continue }
+                if rep_sink.try_send(.Detail { rep: fetch_detail_with(mut api, req) }).is_err() { break }
+            }
         }
         let search_worker = fork {
             let api = ApiClient.new(base_url, token, ua); api.can_refresh_cli_token = can_refresh
-            loop { let .Ok(req) = (try search_ch.recv()) else { break }; if rep_sink.try_send(.Search { rep: fetch_search_with(mut api, move req) }).is_err() { break } }
+            loop {
+                while search_rt.try_recv() is .Ok(url) { api.base_url = url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false }
+                let .Ok(req) = (try search_ch.recv()) else { break }
+                while search_rt.try_recv() is .Ok(url) { api.base_url = url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false }
+                if req.query.trim().is_empty() { continue }
+                if rep_sink.try_send(.Search { rep: fetch_search_with(mut api, move req) }).is_err() { break }
+            }
         }
         let mutation_worker = fork {
             let api = ApiClient.new(base_url, token, ua); api.can_refresh_cli_token = can_refresh; let origins: Map<i64, i64> = Map.new()
@@ -2155,6 +2322,10 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                 if ev is .Key { code, mods, kind, .. } {
                     if kind == terminal.KEY_RELEASE { continue }
                     let eff = handle_key_event(mut ui, mut store, code, mods, now_ms)
+                    if eff.switch_account_id > 0 {
+                        apply_account_switch(mut ui, mut store, eff.switch_account_id, eff.switch_account_name, req_ch, detail_ch, search_ch, mut_ch, detail_rt, search_rt, mut syncs, now_ms)
+                        dirty = true; continue
+                    }
                     if eff.editor is .Some(ed_req) {
                         let after = run_external_editor(mut ui, mut store, mut rt, caps, ed_req, host_wall_ms())
                         queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, move after)
@@ -2171,7 +2342,11 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
                     if !href.is_empty() { open_external_url(mut ui, href, now_ms); dirty = true; continue }
                 }
                 if rt.route_event(ev) is .Some(ix) && rt.msg_at(ix) is .Some(msg) {
-                    queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, dispatch_ui_msg(mut ui, mut store, msg, now_ms)); dirty = true; continue
+                    let click = dispatch_ui_msg(mut ui, mut store, msg, now_ms)
+                    if click.switch_account_id > 0 {
+                        apply_account_switch(mut ui, mut store, click.switch_account_id, click.switch_account_name, req_ch, detail_ch, search_ch, mut_ch, detail_rt, search_rt, mut syncs, now_ms)
+                    } else { queue_effect(mut ui, store, req_ch, mut_ch, mut syncs, move click) }
+                    dirty = true; continue
                 }
                 if ev is .Resize { cols: rc, rows: rr, .. } { ui.term_cols = rc.to_u16(); ui.term_rows = rr.to_u16(); rt.resize(ui.term_cols, ui.term_rows); dirty = true }
             }
@@ -2192,9 +2367,11 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
         std.sys.Process.exit(0)
 
         std.sync.Channel.close(req_ch); std.sync.Channel.close(detail_ch); std.sync.Channel.close(search_ch)
+        std.sync.Channel.close(detail_rt); std.sync.Channel.close(search_rt)
         let _ = std.tasks.Task.join(move sync_worker); let _ = std.tasks.Task.join(move detail_worker); let _ = std.tasks.Task.join(move search_worker); let _ = std.tasks.Task.join(move mutation_worker)
         std.sync.Sink.release(move rep_sink)
     }
     std.sync.Channel.release(move req_ch); std.sync.Channel.release(move detail_ch); std.sync.Channel.release(move search_ch); std.sync.Channel.release(move mut_ch); std.sync.Channel.release(move rep_ch)
+    std.sync.Channel.release(move detail_rt); std.sync.Channel.release(move search_rt)
     0u8
 }

@@ -38,7 +38,10 @@ priv fn make_fixture_store() -> WorkspaceStore {
         projects: [p1, p2],
         people: [maya.clone(), elena.clone()],
         pings: [
-            BcPing { id: 8801, title: "Elena Rostova", people: [maya.clone(), elena.clone()], lines_url: "/chats/8801/lines.json", updated_at: "2026-12-30T08:00:00Z" },
+            BcPing { id: 8801, title: "Elena Rostova", people: [maya.clone(), elena.clone()], lines_url: "/chats/8801/lines.json", updated_at: "2026-12-30T08:00:00Z", app_url: "https://3.basecamp.com/1/circles/8801" },
+        ],
+        bookmarks: [
+            BcBookmark { id: 1, recording_id: 501, title: "Finalize Q1 partner rollout", kind: "Todo", project_id: 49254752, project_name: "Northstar", app_url: "https://3.basecamp.com/1234567/buckets/49254752/todos/501" },
         ],
         activity: [
             BcActivityEvent { id: 7701, action: "completed", target: "Launch deck", creator_name: "Elena Rostova", project_name: "Northstar", created_at: "2026-12-30T08:00:00Z" },
@@ -174,7 +177,7 @@ test "pkg/tui craft floor: zero layout, frame, or focus issues across all LazyGi
         app.rt.set_theme(ui.palette.tui_theme.clone())
 
         // 1. All 5 Workspace scopes + panel chrome
-        for sc in [Scope.Assignments, Scope.Notifications, Scope.Pings, Scope.Activity, Scope.People] {
+        for sc in [Scope.Assignments, Scope.Notifications, Scope.Pings, Scope.Activity, Scope.People, Scope.Bookmarks] {
             ui.scope = sc
             assert_clean_frame(mut app, mut ui, store, now_ms)
         }
@@ -346,7 +349,7 @@ test "tui palette scrolls with the selection on a short terminal" {
         let ui = UiState { term_cols: 80, term_rows: 24 }
         let app = tui.TestApp.new<UiMsg>(80, 24)
         let _ = handle_key_event(mut ui, mut store, 'k', terminal.MOD_CTRL, NOW_MS)
-        for _ in 0..49u64 {
+        for _ in 0..51u64 {
             let _ = handle_key_event(mut ui, mut store, terminal.KEY_DOWN, 0, NOW_MS)
             paint_frame(mut app.rt, mut ui, store, NOW_MS)
         }
@@ -1234,5 +1237,53 @@ test "pkg/tui card table and to-do completeness: steps, on-hold, Space done, com
         ui.overlay = .Help
         paint_frame(mut app.rt, mut ui, store, NOW_MS)
         assert app.contains("Quit")
+    }
+}
+
+test "pkg/tui bookmarks, new ping, account overlay, yank, and read-only gates" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.accounts = [BcAccount { id: 1, name: "Northstar", product: "bc3" }, BcAccount { id: 2, name: "Harbor", product: "bc3" }]
+        store.config.account_id = 1
+        let ui = UiState { active_project_id: 49254752, term_cols: 140, term_rows: 40 }
+        let app = tui.TestApp.new<UiMsg>(140, 40)
+        ui.scope = .Bookmarks
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert app.contains("Bookmarks") && app.contains("Finalize Q1 partner rollout")
+
+        ui.scope = .Assignments; ui.focus = .Main
+        let yanked = handle_key_event(mut ui, mut store, 'y', 0, NOW_MS)
+        assert yanked.mutation.is_none()
+        assert ui.toast_msg.contains("Copied URL")
+
+        let marked = handle_key_event(mut ui, mut store, 'B', 0, NOW_MS)
+        assert marked.mutation is .Some(.SetBookmark { recording_id: 501, bookmarked: false, .. }) || marked.mutation is .Some(.SetBookmark { recording_id: 501, bookmarked: true, .. })
+
+        ui.scope = .People; ui.focus = .Main
+        let _ = handle_key_event(mut ui, mut store, 'j', 0, NOW_MS)
+        let ping = handle_key_event(mut ui, mut store, 'i', 0, NOW_MS)
+        assert ping.mutation.is_none()
+        assert ui.scope == .Pings
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+
+        ui.scope = .Pings; ui.inline_mode = .None
+        let pick = handle_key_event(mut ui, mut store, 'a', 0, NOW_MS)
+        assert pick.mutation.is_none() && ui.overlay == .PingPick
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+
+        ui.overlay = .None
+        let _ = dispatch_ui_msg(mut ui, mut store, .PalettePick { cmd_id: 12 }, NOW_MS)
+        assert ui.overlay == .Accounts
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+
+        let ro = UiState { scope: .Assignments, read_only: true, term_cols: 120, term_rows: 34 }
+        let blocked = handle_key_event(mut ro, mut store, 'B', 0, NOW_MS)
+        assert blocked.mutation.is_none() && ro.toast_msg.contains("Read-only")
+        let yank_ro = handle_key_event(mut ro, mut store, 'y', 0, NOW_MS)
+        assert yank_ro.mutation.is_none() && ro.toast_msg.contains("Copied")
+        ro.scope = .Pings
+        let ping_ro = handle_key_event(mut ro, mut store, 'a', 0, NOW_MS)
+        assert ping_ro.mutation.is_none() && ro.toast_msg.contains("Read-only")
     }
 }

@@ -19,7 +19,7 @@
    - Streaming file downloads (`d` in Docs & Files / attachments).
    - Surface project **Email Forwards** (`inbox`) and external **Doors** dock links (Basecamp Docs create/edit via `$EDITOR` shipped in `v0.2.0-alpha.1`).
 6. **Personal Workflow Polish** ([#6](https://github.com/shawnyeager/lazycamp/issues/6))
-   - **Bookmarks** (`B` toggle + workspace view), **Start New Ping** from People/Pings, in-TUI **multi-account switcher**, and OSC-52 clipboard yank (`y`).
+   - Shipped on `feat/6-personal-workflow-polish`: API-backed **Bookmarks**, **Start New Ping**, in-TUI **account switcher**, and OSC-52 **yank** (`y`).
 
 ## Explicit Non-Goals (Use `o` to Open in Browser or `basecamp` CLI for Scripting)
 

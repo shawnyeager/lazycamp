@@ -20,9 +20,9 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 | Key | Action |
 |---|---|
 | `+` / `_` | Cycle screen zoom (`Normal → Half → Full` and back) |
-| `Ctrl+K` | Fuzzy command palette (jump to any project, workspace view, **Campfire** mode, or type a query to search Basecamp) |
+| `Ctrl+K` | Fuzzy command palette (jump to any project, workspace view, **Bookmarks**, **Switch account**, **Campfire** mode, or type a query to search Basecamp) |
 | `S` | Open Global Search (`GET /search.json`) across Basecamp (`[ ]` filter type, `p` toggle project scope, `Enter` jump to context) |
-| `f` | Jump from Tasks, Notifications, Calendar, Activity, or Search straight into the item's project & tool |
+| `f` | Jump from Tasks, Notifications, Calendar, Activity, Search, or Bookmarks straight into the item's project & tool |
 | `/` | Filter `[2]─Projects` and `[3]─Main`, edit Global Search query, or search inside `[4]─Details` |
 | `n` / `N` | Jump to next / previous `/` search match in `[4]─Details` |
 
@@ -58,12 +58,16 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 | `c` | Comment on the selected item |
 | `b` | Add an Emoji Boost (`1`–`8`) |
 | `i` / `r` | Write in Campfire or Ping / answer a Check-in |
+| `i` / `m` | From People, start or open a 1:1 Ping with the selected person |
+| `a` | From Pings, pick a person and start a new Ping |
+| `B` | Bookmark or unbookmark the selected recording (`GET/POST/DELETE` Basecamp bookmarks API) |
 | `H` / `L` | Move selected Kanban card left/right, or nudge Hill Chart dot by `5%` |
 
 ## Links & System
 
 | Key | Action |
 |---|---|
+| `y` | Copy the selected item's Basecamp URL, or its title if it has no URL, via OSC-52 |
 | `o` | Open selected item in Basecamp in your default browser |
 | `O` | Open external link(s) from `[4]─Details` (mouse click also works on rendered OSC-8 links) |
 | `R` | Sync now (automatic polling also runs every `LAZYCAMP_POLL_SECONDS`, default `60`s) |
