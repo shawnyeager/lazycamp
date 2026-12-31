@@ -9,7 +9,7 @@ namespace lazycamp
 @derive(Copy, Eq) pub enum InlineMode { None, Filter, ProjectFilter, DetailSearch, GlobalSearch, AddTodo, EditTodo, AddCard, EditCard, AddMessage, EditMessage, AddDocument, EditDocument, EditComment, EditDue, AddSchedule, EditSchedule, Chat, PingChat, Comment, CheckinReply, BoostPick, AddStep }
 @derive(Copy, Eq) pub enum OverlayMode { None, Palette, Help, Links, Downloads, Assignees, Campfire, Accounts, PingPick }
 @derive(Copy, Eq) pub enum DocKind { Folder, Document, Upload }
-@derive(Copy, Eq) pub enum BodySource { Here, Todo, Card }
+@derive(Copy, Eq) pub enum BodySource { Here, Todo, Card, Document, Message }
 @derive(Copy, Eq) pub enum ListKind { None, Assignments, Notifications, Calendar, Pings, Activity, People, Search, Bookmarks, Todos, Cards, Messages, Schedule, Checkins, Docs, HillDots, Forwards, Doors }
 
 @derive(Copy, Eq)
@@ -619,6 +619,10 @@ priv fn due_part(due_on: str, done: bool, today: Today) -> str {
     if d.is_empty() { "" } else { "Due $d" }
 }
 
+priv fn remote_body_source(kind: str) -> BodySource {
+    if kind == "Todo" { .Todo } else if kind == "Kanban::Card" { .Card } else if kind == "Document" { .Document } else if kind == "Message" { .Message } else { .Here }
+}
+
 pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option<SelectedItem> {
     let list = active_list(ui, store)
     let rows = row_ids(ui, store, today).len()
@@ -635,7 +639,7 @@ pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option
         .Notifications => {
             let n = visible_notifications(ui, store)[row]
             parts = [n.bucket_name.clone(), n.creator_name.clone(), format_short_timestamp(n.updated_at, today)]
-            SelectedItem { recording_id: n.recording_id, title: n.title.clone(), app_url: n.app_url.clone(), is_forward: n.kind.starts_with("Inbox::"), body_html: if n.excerpt.is_empty() { "" } else { "<p>${html_escape(n.excerpt)}</p>" } }
+            SelectedItem { recording_id: n.recording_id, title: n.title.clone(), app_url: n.app_url.clone(), body_at: remote_body_source(n.kind), is_forward: n.kind.starts_with("Inbox::"), body_html: if n.excerpt.is_empty() { "" } else { "<p>${html_escape(n.excerpt)}</p>" } }
         }
         .Pings => {
             let p = visible_pings(ui, store)[row]
@@ -661,13 +665,13 @@ pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option
         .Search => {
             let r = store.search_results[row]
             parts = [search_kind_label(r.kind), r.project_name.clone(), r.parent_title.clone(), r.creator_name.clone(), if r.updated_at.is_empty() { "" } else { format_short_timestamp(r.updated_at, today) }]
-            let body_at: BodySource = if r.kind == "Todo" { .Todo } else if r.kind == "Kanban::Card" { .Card } else { .Here }
+            let body_at = remote_body_source(r.kind)
             SelectedItem { recording_id: r.id, title: r.title.clone(), app_url: r.app_url.clone(), body_at, body_html: r.excerpt.clone(), comments_count: r.comments_count, is_forward: r.kind.starts_with("Inbox::") }
         }
         .Bookmarks => {
             let b = visible_bookmarks(ui, store)[row]
             parts = [search_kind_label(b.kind), b.project_name.clone(), b.parent_title.clone(), if b.updated_at.is_empty() { "" } else { format_short_timestamp(b.updated_at, today) }]
-            let body_at: BodySource = if b.kind == "Todo" { .Todo } else if b.kind == "Kanban::Card" { .Card } else { .Here }
+            let body_at = remote_body_source(b.kind)
             SelectedItem { recording_id: b.recording_id, title: b.title.clone(), app_url: b.app_url.clone(), body_at, body_html: b.excerpt.clone(), is_forward: b.kind.starts_with("Inbox::"), is_door: b.kind == "Door" }
         }
         .Todos => {

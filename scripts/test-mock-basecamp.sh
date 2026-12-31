@@ -123,6 +123,8 @@ class MockBasecampHandler(http.server.BaseHTTPRequestHandler):
             return self._send_json(200, STATE["chat_lines"])
         if p == "/message_boards/901/messages.json":
             return self._send_json(200, STATE["messages"])
+        if p == "/messages/801.json":
+            return self._send_json(200, STATE["messages"][0] if STATE["messages"] else {"id": 801, "subject": "Mock Launch", "content": "<p>Hello Basecamp API</p>"})
         if p == "/my/readings.json":
             return self._send_json(200, {
                 "unreads": [{"id": 501, "title": "Mock Unread Notification", "type": "Message", "bucket_name": "Live Mock Project A", "creator": {"name": "Live Tester"}, "excerpt": "Unread body text", "updated_at": "2026-12-30T08:00:00Z", "recording_id": 801}],

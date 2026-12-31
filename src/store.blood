@@ -62,6 +62,7 @@ pub struct FolderSyncPayload {
 pub struct FolderContents { pub vaults: Vec<BcVault> = [], pub documents: Vec<BcDocument> = [], pub uploads: Vec<BcUpload> = [], pub synced_ms: i64 = 0 }
 pub struct PingSyncPayload { pub ping_id: i64 = 0, pub error: str = "", pub lines: Option<Vec<BcChatLine>> = .None, pub synced_ms: i64 = 0 }
 pub struct QuestionSyncPayload { pub question_id: i64 = 0, pub error: str = "", pub answers: Option<Vec<BcQuestionAnswer>> = .None, pub synced_ms: i64 = 0 }
+pub struct VaultParentPayload { pub recording_id: i64 = 0, pub parent_id: i64 = 0, pub parent_title: str = "", pub error: str = "" }
 @derive(Copy) pub struct DetailReq { pub recording_id: i64 = 0, pub body_at: BodySource = .Here, pub has_comments: bool = false, pub is_forward: bool = false, pub asked_ms: i64 = 0 }
 pub struct DetailRep { pub req: DetailReq = DetailReq {}, pub error: str = "", pub body: Option<(str, Vec<BcSubtask>)> = .None, pub assignees: Option<Vec<BcPerson>> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None }
 pub struct SearchReq { pub query: str = "", pub types: Vec<str> = [], pub bucket_id: i64 = 0, pub seq: u64 = 0 }
@@ -545,6 +546,18 @@ pub fn fetch_question_sync_with(mut api: ApiClient, question_id: i64) -> Questio
     QuestionSyncPayload { question_id, synced_ms: host_wall_ms(), answers, error: sync_error_text(failed) }
 }
 
+pub fn fetch_vault_parent_with(mut api: ApiClient, recording_id: i64, upload: bool) -> VaultParentPayload needs { HostBridge } {
+    api.offline = false
+    if upload {
+        if api.get_upload(recording_id) is .Some(u) { return VaultParentPayload { recording_id, parent_id: u.vault_id, parent_title: u.parent_title.clone() } }
+    } else if api.get_document(recording_id) is .Some(d) {
+        return VaultParentPayload { recording_id, parent_id: d.vault_id, parent_title: d.parent_title.clone() }
+    } else if api.get_upload(recording_id) is .Some(u) {
+        return VaultParentPayload { recording_id, parent_id: u.vault_id, parent_title: u.parent_title.clone() }
+    }
+    VaultParentPayload { recording_id, error: if api.last_error.is_empty() { "Could not load folder for this file" } else { api.last_error.clone() } }
+}
+
 pub fn fetch_detail_with(mut api: ApiClient, req: DetailReq) -> DetailRep needs { HostBridge, std.tasks.Tasks } {
     api.offline = false; let id = req.recording_id; let failed: Vec<str> = []
     let body: Option<(str, Vec<BcSubtask>)> = .None
@@ -558,6 +571,8 @@ pub fn fetch_detail_with(mut api: ApiClient, req: DetailReq) -> DetailRep needs 
                 .Here => .None
                 .Todo => if c.get_todo(id) is .Some(td) { .Some((td.description.clone(), td.steps.clone(), td.assignees.clone())) } else { .None }
                 .Card => if c.get_card(id) is .Some(cd) { .Some((cd.content.clone(), cd.steps.clone(), cd.assignees.clone())) } else { .None }
+                .Document => if c.get_document(id) is .Some(d) { .Some((d.content.clone(), [], [])) } else { .None }
+                .Message => if c.get_message(id) is .Some(m) { .Some((m.content.clone(), [], [])) } else { .None }
             }
             (move r, move c)
         }

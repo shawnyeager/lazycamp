@@ -1512,3 +1512,114 @@ test "pkg/tui bookmarks, new ping, account overlay, yank, and read-only gates" {
         assert ping_ro.mutation.is_none() && ro.toast_msg.contains("Read-only")
     }
 }
+
+test "pkg/tui g and G jump to the first and last Main row, including Tasks and Docs" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.cur_todos.push(BcTodo { id: 505, todolist_id: 301, content: "Book the venue", due_on: "2026-12-31" })
+        store.cur_documents = [
+            BcDocument { id: 961, title: "Onboarding Runbook", content: "<p>Step-by-step partner setup.</p>", creator: store.me.clone(), updated_at: "2026-12-29T16:00:00Z" },
+            BcDocument { id: 962, title: "Vendor List", content: "<p>Approved suppliers.</p>", creator: store.me.clone(), updated_at: "2026-12-29T16:00:00Z" },
+            BcDocument { id: 963, title: "Launch Notes", content: "<p>Ship checklist.</p>", creator: store.me.clone(), updated_at: "2026-12-29T16:00:00Z" },
+        ]
+        let today = today_in(Zone {}, NOW_MS)
+        let ui = UiState { scope: .Project, active_project_id: 49254752, focus: .Main, term_cols: 120, term_rows: 34 }
+
+        let todos_n = visible_project_todos(ui, store).len()
+        assert todos_n > 1
+        let _ = handle_key_event(mut ui, mut store, 'G', 0, NOW_MS)
+        assert ui.sel(.Todos) == todos_n - 1 && selected_id(ui, store, today) == visible_project_todos(ui, store)[todos_n - 1].id
+        let _ = handle_key_event(mut ui, mut store, 'g', 0, NOW_MS)
+        assert ui.sel(.Todos) == 0 && selected_id(ui, store, today) == visible_project_todos(ui, store)[0].id
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_END, 0, NOW_MS)
+        assert ui.sel(.Todos) == todos_n - 1
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_HOME, 0, NOW_MS)
+        assert ui.sel(.Todos) == 0
+
+        ui.active_tool_idx = 7
+        assert active_project_tool(ui, store) == .Docs
+        let docs_n = visible_doc_entries(ui, store).len()
+        assert docs_n > 1
+        let _ = handle_key_event(mut ui, mut store, 'G', 0, NOW_MS)
+        assert ui.sel(.Docs) == docs_n - 1 && selected_id(ui, store, today) == visible_doc_entries(ui, store)[docs_n - 1].id
+        let _ = handle_key_event(mut ui, mut store, 'g', 0, NOW_MS)
+        assert ui.sel(.Docs) == 0 && selected_id(ui, store, today) == visible_doc_entries(ui, store)[0].id
+
+        ui.scope = .Pings; ui.set_sel(.Pings, 0)
+        store.pings.push(BcPing { id: 8802, title: "Maya Lin", people: store.people.clone(), lines_url: "/chats/8802/lines.json", updated_at: "2026-12-30T08:00:00Z" })
+        let ping_jump = handle_key_event(mut ui, mut store, 'G', 0, NOW_MS)
+        assert ui.sel(.Pings) == visible_pings(ui, store).len() - 1
+        assert ping_jump.sync is .Some(.Ping { ping_id: 8802, .. })
+    }
+}
+
+test "pkg/tui bookmarked Document and Message load the fetched HTML body in Details" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.bookmarks = [
+            BcBookmark { id: 1, recording_id: 961, title: "Onboarding Runbook", kind: "Document", project_id: 49254752, project_name: "Northstar", excerpt: "" },
+            BcBookmark { id: 2, recording_id: 701, title: "Q1 Partner Notes", kind: "Message", project_id: 49254752, project_name: "Northstar", excerpt: "" },
+        ]
+        let ui = UiState { scope: .Bookmarks, focus: .Main, detail_open: true, term_cols: 120, term_rows: 34 }
+        let today = today_in(ui.zone, NOW_MS)
+        let app = tui.TestApp.new<UiMsg>(120, 34)
+        app.rt.set_theme(ui.palette.tui_theme.clone())
+
+        let .Some(doc_req) = wanted_detail(ui, store, today) else { assert false; return }
+        assert doc_req.recording_id == 961 && doc_req.body_at == .Document
+        store.apply_detail(DetailRep { req: doc_req, body: .Some(("<p>Step-by-step partner setup.</p>", [])) })
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("Step-by-step partner setup.") && !app.contains("No description.")
+
+        ui.set_sel(.Bookmarks, 1)
+        let .Some(msg_req) = wanted_detail(ui, store, today) else { assert false; return }
+        assert msg_req.recording_id == 701 && msg_req.body_at == .Message
+        store.apply_detail(DetailRep { req: msg_req, body: .Some(("<p>Everything is on track for January 5.</p>", [])) })
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("Everything is on track for January 5.") && !app.contains("No description.")
+    }
+}
+
+test "pkg/tui f from Notifications opens a nested Document folder and Esc returns to root Docs" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.notifications = [
+            BcNotification { id: 801, section: "inbox", title: "Nested doc", kind: "Document", bucket_name: "Northstar", recording_id: 499, project_id: 49254752, app_url: "https://3.basecamp.com/1/buckets/49254752/documents/499" },
+        ]
+        store.cur_vaults = [BcVault { id: 41, title: "Strategy", parent_id: 106 }]
+        store.cur_documents = [BcDocument { id: 961, title: "Onboarding Runbook", content: "<p>Root.</p>" }]
+        let ui = UiState { scope: .Notifications, notif_tab: 0, focus: .Main, term_cols: 120, term_rows: 34 }
+        let today = today_in(ui.zone, NOW_MS)
+        let jumped = handle_key_event(mut ui, mut store, 'f', 0, NOW_MS)
+        assert ui.scope == .Project && ui.active_project_id == 49254752 && active_project_tool(ui, store) == .Docs
+        assert jumped.sync_extra is .Some(.VaultParent { recording_id: 499, upload: false })
+        assert apply_vault_parent(mut ui, mut store, VaultParentPayload { recording_id: 499, parent_id: 41, parent_title: "Strategy" }, today) is .Some(.Folder { folder_id: 41 })
+        store.apply_folder_sync(FolderSyncPayload { folder_id: 41, documents: .Some([BcDocument { id: 498, title: "Other" }, BcDocument { id: 499, title: "Nested doc" }]) })
+        assert apply_pending_jump(mut ui, mut store, today)
+        assert open_folder_id(ui) == 41 && selected_id(ui, store, today) == 499
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+        assert open_folder_id(ui) == 0 && selected_id(ui, store, today) == 41
+    }
+}
+
+test "pkg/tui status bar keeps RO during Syncing and names unauthenticated cache mode" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        let app = tui.TestApp.new<UiMsg>(120, 34)
+        let ui = UiState { active_project_id: 49254752, read_only: true, syncing: true, term_cols: 120, term_rows: 34 }
+        app.rt.set_theme(ui.palette.tui_theme.clone())
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("RO") && app.contains("Syncing")
+
+        store.authenticated = false
+        let cached = UiState { active_project_id: 49254752, term_cols: 120, term_rows: 34 }
+        paint_frame(mut app.rt, mut cached, store, NOW_MS)
+        assert app.contains("Not signed in") && app.contains("cached")
+        assert !app.contains("Synced just now")
+    }
+}
+
+test "api_file_url rewrites storage.app.basecamp.com onto the API host" {
+    let base = "https://3.basecampapi.com/195539477"
+    assert api_file_url(base, "https://storage.app.basecamp.com/195539477/blobs/f628/download/logo.png") == "https://3.basecampapi.com/195539477/blobs/f628/download/logo.png"
+}
