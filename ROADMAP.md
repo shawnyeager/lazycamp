@@ -2,7 +2,7 @@
 
 **lazycamp** prioritizes the daily terminal triage and execution loop first. Below is our tracked gap roadmap against Basecamp 4/5 Web, grounded in the official Basecamp 4/5 REST API.
 
-## Shipped on `master` (Next Release)
+## Shipped in `v0.2.0`
 - **Card Table & To-do Completeness** ([#4](https://github.com/shawnyeager/lazycamp/issues/4)): interactive **Steps / Subtasks** (`1`–`9`, `Space`, `a`, `[`/`]`/`p`/`n`), Card Table **On-Hold** drawer (`w` / `W`), `Space` quick-Done + `u` undo on board cards, project **Completed** to-dos toggle (`C`), and duplicate dock-tool tabs.
 - **Direct File Downloads, Docs Trash, Email Forwards & Doors** ([#5](https://github.com/shawnyeager/lazycamp/issues/5)): background streaming file downloads (`d`, up to 32 MB, safe naming, `--read-only` enabled), Docs trash & undo (`D` / `u`), **Email Forwards** with replies, and **Doors** dock links (`Enter` / `o`).
 - **Personal Workflow Polish** ([#6](https://github.com/shawnyeager/lazycamp/issues/6)): API-backed **Bookmarks** (`B` + `[1]─Workspace → Bookmarks`), **Start New Ping** from People (`i`/`m`) & Pings (`a`), live in-TUI **multi-account switcher** (`Ctrl+K → Switch account`), and OSC-52 clipboard yank (`y`).
@@ -17,7 +17,7 @@
 
 ## Explicit Non-Goals (Use `o` to Open in Browser or `basecamp` CLI for Scripting)
 
-To keep **lazycamp** fast, small (`4.0 MB` native / `11 MB` dual-arch APE), and reliable across every terminal:
+To keep **lazycamp** fast, small (`4.2 MB` native / `11 MB` dual-arch APE), and reliable across every terminal:
 
 - Shell scripting & agent automation (pair with the official [`basecamp` CLI](https://github.com/basecamp/basecamp-cli) — same OAuth session).
 - Account admin, billing, user invitations, permissions, and project/template/dock setup.

@@ -218,6 +218,10 @@ class Storage(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if not self.path.startswith("/signed/"):
+            self.send_response(404)
+            self.end_headers()
+            return
         kind = self.path.rsplit("/", 1)[-1]
         Storage.log.append((kind, self.headers.get("Authorization")))
         chunked = "chunked" in kind

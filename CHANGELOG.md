@@ -2,19 +2,29 @@
 
 All notable changes to **lazycamp** will be documented in this file.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-30
+
+Completes the full 6-item Basecamp 5 feature-parity roadmap — zero open roadmap issues.
 
 ### Added
-- **File downloads, Docs trash, Email Forwards & Doors** ([#5](https://github.com/shawnyeager/lazycamp/issues/5)):
-  - `d` streams an upload or attachment (up to 32 MB) to `$XDG_DOWNLOAD_DIR` or `~/Downloads` in the background, including in `--read-only`. An existing file is never replaced, and a failed download leaves nothing behind. To-dos and cards keep `d` for due dates.
+- **Card Table & To-do completeness** ([#4](https://github.com/shawnyeager/lazycamp/issues/4), [#10](https://github.com/shawnyeager/lazycamp/pull/10)):
+  - Interactive Steps / Subtasks in `[4]─Details` (`1`–`9` or `Space` to toggle, `a` to add, `[`/`]` or `p`/`n` to step through).
+  - Card Table **On-Hold** drawer (`w` to open, `W` to move a card in or out with auto-enable & rollback), `Space` / `x` quick-Done + `u` undo on board cards, project **Completed** to-dos toggle (`C`), and distinct tabs for duplicate dock tools of the same type.
+- **File downloads, Docs trash, Email Forwards & Doors** ([#5](https://github.com/shawnyeager/lazycamp/issues/5), [#12](https://github.com/shawnyeager/lazycamp/pull/12)):
+  - `d` streams an upload or inline `<bc-attachment>` (up to 32 MB) to `$XDG_DOWNLOAD_DIR` or `~/Downloads` in the background, including in `--read-only`. Existing files are never clobbered (`name (1).ext`), cross-origin redirects strip `Authorization`, and failed downloads leave no partial files. To-dos and cards keep `d` for due dates.
   - `D` trashes a Doc and `u` restores it, in root and nested folders.
-  - Email Forwards tab with sender, text, and replies (`GET /inboxes/{id}/inbox_forwards.json`, `GET /inbox_forwards/{id}/replies.json`). Replies are read-only in the API.
-  - Doors tab (`GET /buckets/{id}/dock/doors.json`) where `Enter` or `o` opens the outside link.
-- **Personal workflow polish** ([#6](https://github.com/shawnyeager/lazycamp/issues/6)):
+  - Email Forwards tab with sender, body, and replies (`GET /inboxes/{id}/inbox_forwards.json`, `GET /inbox_forwards/{id}/replies.json`).
+  - Doors tab (`GET /buckets/{id}/dock/doors.json`) where `Enter` or `o` opens the external URL directly.
+- **Personal workflow polish** ([#6](https://github.com/shawnyeager/lazycamp/issues/6), [#11](https://github.com/shawnyeager/lazycamp/pull/11)):
   - Bookmarks via Basecamp's public API (`GET /my/bookmarks.json`, `POST/DELETE /recordings/{id}/bookmark.json`) with optimistic `B` toggle, rollback, `--read-only` gate, and a `[1]─Workspace → Bookmarks` view.
-  - Start or reopen a 1:1 Ping from People (`i` / `m`) or Pings (`a`) using `POST /circles.json` `{ "user_ids": [id] }`, reusing an existing direct Ping when one is already cached.
-  - In-TUI account switcher (`Ctrl+K → Switch account`) that retargets the background workers and reloads the per-account `0600` cache.
-  - OSC-52 yank (`y`) for the selected Basecamp URL or title, including tmux DCS passthrough and `--read-only`.
+  - Start or reopen a 1:1 Ping from People (`i` / `m`) or Pings (`a`) using `POST /circles.json` `{ "user_ids": [id] }`, reusing an existing direct Ping when already cached.
+  - Live in-TUI multi-account switcher (`Ctrl+K → Switch account`) that retargets all background workers with epoch stale-reply protection and swaps per-account `0600` caches.
+  - OSC-52 clipboard yank (`y`) for the selected Basecamp URL or title, including tmux DCS passthrough and `--read-only`.
+
+### Changed & Fixed
+- Renamed workspace `"Assignments"` label to Basecamp 5's `"Tasks"` across the TUI, docs, and README screenshots (rendered with seamless vector box borders via `make screenshots`).
+- Live-testing polish ([#13](https://github.com/shawnyeager/lazycamp/pull/13)): `g` / `G` (`Home` / `End`) jump in `[3]─Main` lists, full Document & Message body previews in Bookmarks/Search/Notifications, `f` jump from Notifications/Activity into nested Docs subfolders, persistent `RO · ` status badge during `Syncing`/`Downloading`, and `Not signed in · cached` indicator on unauthenticated cached startup.
+- Clarified `ca roots` check in `lazycamp doctor` (`ok  system CA bundle` on native builds, `ok  bundled /zip/cacert.pem` on Cosmopolitan APE).
 
 ## [0.2.0-alpha.1] - 2026-12-30
 

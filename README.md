@@ -13,7 +13,7 @@
   <a href="https://blood.so"><img src="https://img.shields.io/badge/built_with-Blood_0.0.28-c92a3e.svg" alt="Built with Blood 0.0.28"></a>
   <a href="https://madewithblood.com/p/shawnyeager/lazycamp"><img src="https://img.shields.io/badge/showcase-madewithblood.com-8b1e2d.svg" alt="Made with Blood"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.2.0--alpha.1-orange.svg" alt="v0.2.0-alpha.1"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.2.0-orange.svg" alt="v0.2.0"></a>
   <a href="TESTING.md"><img src="https://img.shields.io/badge/alpha_testing-guide-green.svg" alt="Alpha Testing Guide"></a>
 </p>
 
@@ -29,7 +29,7 @@
 
 | Binary | Language | Targets | Uncompressed |
 |---|---|---|---:|
-| **`lazycamp`** (Omarchy native) | **Blood `0.0.28`** | Linux `x86_64` (`1.9 MB` `.tar.gz` w/ icons) | **4.0 MB** |
+| **`lazycamp`** (Omarchy native) | **Blood `0.0.28`** | Linux `x86_64` (`2.1 MB` `.tar.gz` w/ icons) | **4.2 MB** |
 | **`lazycamp.com`** (Cosmopolitan APE) | **Blood `0.0.28`** | **Dual-arch `x86_64` + `aarch64`** (Linux, macOS, Windows, BSD + Mbed TLS 3.6.8 + CA roots) | **11 MB** |
 | `lazydocker` | Go | Single-arch Linux `x86_64` | 13 MB |
 | `lazygit` | Go | Single-arch Linux `x86_64` | 22 MB |
@@ -79,7 +79,7 @@
 
 ## Install
 
-**Omarchy Linux / Linux `x86_64`** (native `4.0 MB` binary + theme-adaptable icons + launcher):
+**Omarchy Linux / Linux `x86_64`** (native `4.2 MB` binary + theme-adaptable icons + launcher):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts/install.sh | sh
