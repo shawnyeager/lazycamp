@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Capture sanitized, HiDPI screenshots of the real lazycamp binary across dark & light Omarchy themes."""
-import html, http.server, json, os, re, shutil, socketserver, subprocess, tempfile, threading, time
+import html, http.server, json, os, re, shutil, socketserver, subprocess, tempfile, threading, time, unicodedata
 from datetime import datetime, timedelta, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -300,6 +300,69 @@ def idx256(n):
 
 SGR_RE = re.compile(r"\x1b\[([0-9;]*)m|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
+BOX_CHARS = set("─━│┃╭╮╰╯┌┐└┘├┤┬┴┼")
+
+def char_width(ch):
+    cp = ord(ch)
+    if cp == 0xFE0F or cp == 0x200D or unicodedata.combining(ch):
+        return 0
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 2
+    # Emoji & dingbats that occupy 2 cells in modern terminals
+    if (0x1F300 <= cp <= 0x1FAFF) or (0x2600 <= cp <= 0x27BF and cp not in (0x26A0,)):
+        return 2
+    return 1
+
+def draw_box_char(ch, x, y, cw, ch_h, color):
+    mx = x + cw / 2.0
+    my = y + ch_h / 2.0
+    x1, y1 = x + cw, y + ch_h
+    r = min(cw, ch_h) * 0.45
+    st = f'fill="none" stroke="{color}" stroke-width="1.35" stroke-linecap="square"'
+    if ch in ("─", "━"):
+        return f'<line x1="{x:.2f}" y1="{my:.2f}" x2="{x1:.2f}" y2="{my:.2f}" {st}/>'
+    if ch in ("│", "┃"):
+        return f'<line x1="{mx:.2f}" y1="{y:.2f}" x2="{mx:.2f}" y2="{y1:.2f}" {st}/>'
+    if ch == "╭":
+        return f'<path d="M {mx:.2f} {y1:.2f} L {mx:.2f} {my + r:.2f} A {r:.2f} {r:.2f} 0 0 1 {mx + r:.2f} {my:.2f} L {x1:.2f} {my:.2f}" {st}/>'
+    if ch == "╮":
+        return f'<path d="M {x:.2f} {my:.2f} L {mx - r:.2f} {my:.2f} A {r:.2f} {r:.2f} 0 0 1 {mx:.2f} {my + r:.2f} L {mx:.2f} {y1:.2f}" {st}/>'
+    if ch == "╰":
+        return f'<path d="M {mx:.2f} {y:.2f} L {mx:.2f} {my - r:.2f} A {r:.2f} {r:.2f} 0 0 0 {mx + r:.2f} {my:.2f} L {x1:.2f} {my:.2f}" {st}/>'
+    if ch == "╯":
+        return f'<path d="M {x:.2f} {my:.2f} L {mx - r:.2f} {my:.2f} A {r:.2f} {r:.2f} 0 0 0 {mx:.2f} {my - r:.2f} L {mx:.2f} {y:.2f}" {st}/>'
+    if ch == "┌":
+        return f'<path d="M {mx:.2f} {y1:.2f} L {mx:.2f} {my:.2f} L {x1:.2f} {my:.2f}" {st}/>'
+    if ch == "┐":
+        return f'<path d="M {x:.2f} {my:.2f} L {mx:.2f} {my:.2f} L {mx:.2f} {y1:.2f}" {st}/>'
+    if ch == "└":
+        return f'<path d="M {mx:.2f} {y:.2f} L {mx:.2f} {my:.2f} L {x1:.2f} {my:.2f}" {st}/>'
+    if ch == "┘":
+        return f'<path d="M {x:.2f} {my:.2f} L {mx:.2f} {my:.2f} L {mx:.2f} {y:.2f}" {st}/>'
+    if ch == "├":
+        return f'<path d="M {mx:.2f} {y:.2f} L {mx:.2f} {y1:.2f} M {mx:.2f} {my:.2f} L {x1:.2f} {my:.2f}" {st}/>'
+    if ch == "┤":
+        return f'<path d="M {mx:.2f} {y:.2f} L {mx:.2f} {y1:.2f} M {x:.2f} {my:.2f} L {mx:.2f} {my:.2f}" {st}/>'
+    if ch == "┬":
+        return f'<path d="M {x:.2f} {my:.2f} L {x1:.2f} {my:.2f} M {mx:.2f} {my:.2f} L {mx:.2f} {y1:.2f}" {st}/>'
+    if ch == "┴":
+        return f'<path d="M {x:.2f} {my:.2f} L {x1:.2f} {my:.2f} M {mx:.2f} {y:.2f} L {mx:.2f} {my:.2f}" {st}/>'
+    if ch == "┼":
+        return f'<path d="M {x:.2f} {my:.2f} L {x1:.2f} {my:.2f} M {mx:.2f} {y:.2f} L {mx:.2f} {y1:.2f}" {st}/>'
+    return ""
+
+def push_cells(cells, text, fg, bg, bold, italic, under, dim):
+    for ch_c in text:
+        w = char_width(ch_c)
+        if w == 0:
+            if cells and cells[-1][0] is not None:
+                prev = cells[-1]
+                cells[-1] = (prev[0] + ch_c, *prev[1:])
+            continue
+        cells.append((ch_c, fg, bg, bold, italic, under, dim))
+        if w == 2:
+            cells.append((None, fg, bg, bold, italic, under, dim))
+
 def ansi_to_svg(ansi_text, cols, rows, default_bg, default_fg, border_col):
     lines = ansi_text.split("\n")[:rows]
     while len(lines) < rows: lines.append("")
@@ -318,8 +381,7 @@ def ansi_to_svg(ansi_text, cols, rows, default_bg, default_fg, border_col):
         for m in SGR_RE.finditer(raw):
             seg = raw[pos:m.start()]
             if seg:
-                for ch_c in seg:
-                    cells.append((ch_c, fg, bg, bold, italic, under, dim))
+                push_cells(cells, seg, fg, bg, bold, italic, under, dim)
             pos = m.end()
             sgr = m.group(1)
             if sgr is None: continue
@@ -350,8 +412,7 @@ def ansi_to_svg(ansi_text, cols, rows, default_bg, default_fg, border_col):
                 elif c == 48 and i + 4 < len(codes) and codes[i+1] == 2:
                     bg = f"#{codes[i+2]:02x}{codes[i+3]:02x}{codes[i+4]:02x}"; i += 4
                 i += 1
-        for ch_c in raw[pos:]:
-            cells.append((ch_c, fg, bg, bold, italic, under, dim))
+        push_cells(cells, raw[pos:], fg, bg, bold, italic, under, dim)
         if r == rows - 1 and cells:
             bar_bg = cells[0][2]
             while len(cells) < cols:
@@ -368,18 +429,22 @@ def ansi_to_svg(ansi_text, cols, rows, default_bg, default_fg, border_col):
             i = j
         i = 0
         while i < len(cells):
-            if cells[i][0] == " ":
+            ch_val = cells[i][0]
+            if ch_val is None or ch_val == " ":
+                i += 1; continue
+            if ch_val in BOX_CHARS:
+                out.append(draw_box_char(ch_val, pad_x + i * cw, y, cw, ch, cells[i][1]))
                 i += 1; continue
             st = cells[i][1], cells[i][3], cells[i][4], cells[i][5], cells[i][6]
             j = i + 1
-            while j < len(cells) and (cells[j][1], cells[j][3], cells[j][4], cells[j][5], cells[j][6]) == st:
+            while j < len(cells) and cells[j][0] is not None and cells[j][0] not in BOX_CHARS and (cells[j][1], cells[j][3], cells[j][4], cells[j][5], cells[j][6]) == st:
                 j += 1
-            txt = "".join(c[0] for c in cells[i:j]).rstrip(" ")
+            txt = "".join(c[0] for c in cells[i:j] if c[0] is not None).rstrip(" ")
             if txt:
                 x = pad_x + i * cw
                 c_fg, c_b, c_it, c_u, c_d = st
                 attrs = [f'x="{x:.2f}"', f'y="{y + ch - 4.0:.2f}"', f'fill="{c_fg}"',
-                         'font-family="JetBrainsMono Nerd Font, monospace"', 'font-size="13.6"', 'xml:space="preserve"']
+                         'font-family="JetBrainsMono Nerd Font, monospace"', 'font-size="14"', 'xml:space="preserve"']
                 if c_b: attrs.append('font-weight="700"')
                 if c_it: attrs.append('font-style="italic"')
                 if c_u: attrs.append('text-decoration="underline"')
