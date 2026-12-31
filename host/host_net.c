@@ -981,6 +981,14 @@ static void bc_mkdirs(char *dir) {
     mkdir(dir, 0755);
 }
 
+static bool bc_safe_name(const char *nm) {
+    if (!nm || !nm[0] || nm[0] == '.') return false;
+    for (const unsigned char *p = (const unsigned char *)nm; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f || *p == '/' || *p == '\\') return false;
+    }
+    return strstr(nm, "..") == NULL;
+}
+
 static int bc_part_open(const char *dir) {
     static int seq;
     int fd = -1;
@@ -1037,9 +1045,10 @@ int64_t bc_http_download_file(const uint8_t *req_bin, size_t req_len, const uint
     bc_sink sink = {.fd = -1};
 
     atomic_store(&g_download_bytes, 0);
-    if (d && nm) { bc_mkdirs(d); sink.fd = bc_part_open(d); }
-    if (sink.fd < 0) snprintf(err, sizeof err, "cannot write to %.180s: %s", d ? d : "", strerror(errno));
-    else {
+    if (!bc_safe_name(nm)) snprintf(err, sizeof err, "unsafe download name");
+    else if (d && nm) { bc_mkdirs(d); sink.fd = bc_part_open(d); }
+    if (!err[0] && sink.fd < 0) snprintf(err, sizeof err, "cannot write to %.180s: %s", d ? d : "", strerror(errno));
+    if (!err[0]) {
         if (bc_http_follow(&req, &resp, &sink) != 0) snprintf(err, sizeof err, "invalid download URL");
         else if (resp.elen) snprintf(err, sizeof err, "%s", resp.err);
         else if (resp.status == 200 && fsync(sink.fd) != 0) snprintf(err, sizeof err, "%s", strerror(errno));
