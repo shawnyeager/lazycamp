@@ -104,7 +104,7 @@ pub enum MutationReq {
     RestoreRecording { backup: TrashBackup }
     SetStepCompleted { parent_id: i64, step_id: i64, done: bool, is_card: bool, title: str }
     CreateStep { parent_id: i64, is_card: bool, title: str, temp_id: i64 }
-    MoveCardHold { card_id: i64, from_col_id: i64, target_col_id: i64, parent_col_id: i64, enable_hold: bool, target_title: str }
+    MoveCardHold { card_id: i64, from_col_id: i64, target_col_id: i64, parent_col_id: i64, enable_hold: bool, to_hold: bool, target_title: str }
 }
 
 pub enum MutationOutcome {
@@ -139,7 +139,7 @@ pub enum MutationOutcome {
     RestoredRecording { backup: TrashBackup }
     StepCompleted { parent_id: i64, step_id: i64, done: bool, title: str }
     CreatedStep { parent_id: i64, temp_id: i64, draft: str, step: Option<BcSubtask> }
-    MovedCardHold { card_id: i64, from_col_id: i64, target_col_id: i64, parent_col_id: i64, hold_id: i64, target_title: str }
+    MovedCardHold { card_id: i64, from_col_id: i64, target_col_id: i64, parent_col_id: i64, hold_id: i64, to_hold: bool, target_title: str }
 }
 
 pub struct MutationRep { pub ok: bool = false, pub error: str = "", pub fresh_tokens: Vec<str> = [], pub outcome: MutationOutcome = .None }
@@ -347,80 +347,124 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
     let vaults = proj.find_tools("vault")
     let ts_id = if todosets.is_empty() { 0i64 } else { todosets[0].id }
 
-    let todo_sets: Vec<CachedTodos> = []
-    for tool in todosets {
-        if api.list_todoset_todos(proj, tool, completed) is .Some((ls, tds)) {
-            todo_sets.push(CachedTodos { tool_id: tool.id, lists: ls, todos: tds })
-        } else { failed.push("to-dos (${api.last_error})") }
-    }
-    if !todo_sets.is_empty() {
-        out.todos = .Some((todo_sets[0].lists.clone(), todo_sets[0].todos.clone()))
-        out.todo_sets = .Some(todo_sets.clone())
-    } else if todosets.is_empty() {
-        out.todos = .Some(([], [])); out.todo_sets = .Some([])
-    }
+    scope {
+        let t_hc = fork { let c = api.fork_child_for("/hill"); let r: Option<BcHillChart> = if ts_id > 0 { c.get_hill_chart(ts_id) } else { .Some(BcHillChart {}) }; (move r, move c) }
+        let todo_results = std.tasks.for_n_bounded(todosets.len(), 4u64) { si =>
+            let tool = todosets[si].clone(); let c = api.fork_child_for("/todosets/${tool.id}")
+            let r = c.list_todoset_todos(proj.clone(), tool, completed)
+            (move r, tool.id, move c)
+        }
+        let card_results = std.tasks.for_n_bounded(boards_kb.len(), 4u64) { ki =>
+            let tool = boards_kb[ki].clone(); let c = api.fork_child_for("/card_tables/${tool.id}")
+            let r = c.get_card_table(tool.id)
+            (move r, tool.id, move c)
+        }
+        let chat_results = std.tasks.for_n_bounded(chats.len(), 4u64) { ci =>
+            let tool = chats[ci].clone(); let c = api.fork_child_for("/chats/${tool.id}")
+            let r = c.list_chat_lines(tool.id)
+            (move r, tool.id, move c)
+        }
+        let board_results = std.tasks.for_n_bounded(boards_mb.len(), 4u64) { bi =>
+            let tool = boards_mb[bi].clone(); let c = api.fork_child_for("/message_boards/${tool.id}")
+            let r = c.list_messages(tool.id)
+            (move r, tool.id, move c)
+        }
+        let sched_results = std.tasks.for_n_bounded(schedules.len(), 4u64) { si =>
+            let tool = schedules[si].clone(); let c = api.fork_child_for("/schedules/${tool.id}")
+            let r = c.list_schedule_entries(tool.id)
+            (move r, tool.id, move c)
+        }
+        let q_results = std.tasks.for_n_bounded(questions.len(), 4u64) { qi =>
+            let tool = questions[qi].clone(); let c = api.fork_child_for("/questionnaires/${tool.id}")
+            let r = c.list_questions(tool.id)
+            (move r, tool.id, move c)
+        }
+        let vault_results = std.tasks.for_n_bounded(vaults.len(), 4u64) { vi =>
+            let tool = vaults[vi].clone(); let c = api.fork_child_for("/vaults/${tool.id}")
+            let vs = c.list_vaults(tool.id); let ds = c.list_documents(tool.id); let us = c.list_uploads(tool.id)
+            (move vs, move ds, move us, tool.id, move c)
+        }
+        let (r_hc, a_hc) = std.tasks.Task.join_ok(move t_hc)
+        api.absorb(a_hc)
+        out.hill_chart = check_section(move r_hc, "hill chart", api, mut failed)
 
-    let card_tables: Vec<CachedCards> = []
-    for tool in boards_kb {
-        if api.get_card_table(tool.id) is .Some(tbl) { card_tables.push(CachedCards { tool_id: tool.id, table: tbl }) }
-        else { failed.push("cards (${api.last_error})") }
-    }
-    if !card_tables.is_empty() { out.card_table = .Some(card_tables[0].table.clone()) }
-    else if boards_kb.is_empty() { out.card_table = .Some(BcCardTable {}) }
-    out.card_tables = .Some(move card_tables)
+        let todo_sets: Vec<CachedTodos> = []
+        for tr in todo_results {
+            let (got, tid, cc) = tr.clone(); api.absorb(cc)
+            if got is .Some((ls, tds)) { todo_sets.push(CachedTodos { tool_id: tid, lists: ls, todos: tds }) }
+            else { failed.push("to-dos (${api.last_error})") }
+        }
+        if !todo_sets.is_empty() {
+            out.todos = .Some((todo_sets[0].lists.clone(), todo_sets[0].todos.clone()))
+            out.todo_sets = .Some(todo_sets.clone())
+        } else if todosets.is_empty() {
+            out.todos = .Some(([], [])); out.todo_sets = .Some([])
+        }
 
-    let chat_sets: Vec<CachedChat> = []
-    for tool in chats {
-        if api.list_chat_lines(tool.id) is .Some(lines) { chat_sets.push(CachedChat { tool_id: tool.id, lines: move lines }) }
-        else { failed.push("Campfire (${api.last_error})") }
-    }
-    if !chat_sets.is_empty() { out.chat_lines = .Some(chat_sets[0].lines.clone()) }
-    else if chats.is_empty() { out.chat_lines = .Some([]) }
-    out.chats = .Some(move chat_sets)
+        let card_tables: Vec<CachedCards> = []
+        for cr in card_results {
+            let (got, tid, cc) = cr.clone(); api.absorb(cc)
+            if got is .Some(tbl) { card_tables.push(CachedCards { tool_id: tid, table: tbl }) }
+            else { failed.push("cards (${api.last_error})") }
+        }
+        if !card_tables.is_empty() { out.card_table = .Some(card_tables[0].table.clone()) }
+        else if boards_kb.is_empty() { out.card_table = .Some(BcCardTable {}) }
+        out.card_tables = .Some(move card_tables)
 
-    let board_sets: Vec<CachedMessages> = []
-    for tool in boards_mb {
-        if api.list_messages(tool.id) is .Some(msgs) { board_sets.push(CachedMessages { tool_id: tool.id, messages: move msgs }) }
-        else { failed.push("messages (${api.last_error})") }
-    }
-    if !board_sets.is_empty() { out.messages = .Some(board_sets[0].messages.clone()) }
-    else if boards_mb.is_empty() { out.messages = .Some([]) }
-    out.boards = .Some(move board_sets)
+        let chat_sets: Vec<CachedChat> = []
+        for chr in chat_results {
+            let (got, tid, cc) = chr.clone(); api.absorb(cc)
+            if got is .Some(lines) { chat_sets.push(CachedChat { tool_id: tid, lines: move lines }) }
+            else { failed.push("Campfire (${api.last_error})") }
+        }
+        if !chat_sets.is_empty() { out.chat_lines = .Some(chat_sets[0].lines.clone()) }
+        else if chats.is_empty() { out.chat_lines = .Some([]) }
+        out.chats = .Some(move chat_sets)
 
-    let sched_sets: Vec<CachedSchedule> = []
-    for tool in schedules {
-        if api.list_schedule_entries(tool.id) is .Some(entries) { sched_sets.push(CachedSchedule { tool_id: tool.id, entries: move entries }) }
-        else { failed.push("schedule (${api.last_error})") }
-    }
-    if !sched_sets.is_empty() { out.schedule = .Some(sched_sets[0].entries.clone()) }
-    else if schedules.is_empty() { out.schedule = .Some([]) }
-    out.schedules = .Some(move sched_sets)
+        let board_sets: Vec<CachedMessages> = []
+        for br in board_results {
+            let (got, tid, cc) = br.clone(); api.absorb(cc)
+            if got is .Some(msgs) { board_sets.push(CachedMessages { tool_id: tid, messages: move msgs }) }
+            else { failed.push("messages (${api.last_error})") }
+        }
+        if !board_sets.is_empty() { out.messages = .Some(board_sets[0].messages.clone()) }
+        else if boards_mb.is_empty() { out.messages = .Some([]) }
+        out.boards = .Some(move board_sets)
 
-    let q_sets: Vec<CachedQuestions> = []
-    for tool in questions {
-        if api.list_questions(tool.id) is .Some(qs) { q_sets.push(CachedQuestions { tool_id: tool.id, questions: move qs }) }
-        else { failed.push("check-ins (${api.last_error})") }
-    }
-    if !q_sets.is_empty() { out.questions = .Some(q_sets[0].questions.clone()) }
-    else if questions.is_empty() { out.questions = .Some([]) }
-    out.questionnaires = .Some(move q_sets)
+        let sched_sets: Vec<CachedSchedule> = []
+        for sr in sched_results {
+            let (got, tid, cc) = sr.clone(); api.absorb(cc)
+            if got is .Some(entries) { sched_sets.push(CachedSchedule { tool_id: tid, entries: move entries }) }
+            else { failed.push("schedule (${api.last_error})") }
+        }
+        if !sched_sets.is_empty() { out.schedule = .Some(sched_sets[0].entries.clone()) }
+        else if schedules.is_empty() { out.schedule = .Some([]) }
+        out.schedules = .Some(move sched_sets)
 
-    let vault_sets: Vec<CachedVault> = []
-    for tool in vaults {
-        let vs = api.list_vaults(tool.id); let ds = api.list_documents(tool.id); let us = api.list_uploads(tool.id)
-        if vs is .Some(v) && ds is .Some(d) && us is .Some(u) {
-            vault_sets.push(CachedVault { tool_id: tool.id, vaults: v, documents: d, uploads: u })
-        } else { failed.push("docs (${api.last_error})") }
-    }
-    if !vault_sets.is_empty() {
-        out.vaults = .Some(vault_sets[0].vaults.clone()); out.documents = .Some(vault_sets[0].documents.clone()); out.uploads = .Some(vault_sets[0].uploads.clone())
-    } else if vaults.is_empty() {
-        out.vaults = .Some([]); out.documents = .Some([]); out.uploads = .Some([])
-    }
-    out.vault_tools = .Some(move vault_sets)
+        let q_sets: Vec<CachedQuestions> = []
+        for qr in q_results {
+            let (got, tid, cc) = qr.clone(); api.absorb(cc)
+            if got is .Some(qs) { q_sets.push(CachedQuestions { tool_id: tid, questions: move qs }) }
+            else { failed.push("check-ins (${api.last_error})") }
+        }
+        if !q_sets.is_empty() { out.questions = .Some(q_sets[0].questions.clone()) }
+        else if questions.is_empty() { out.questions = .Some([]) }
+        out.questionnaires = .Some(move q_sets)
 
-    if ts_id > 0 { out.hill_chart = check_section(api.get_hill_chart(ts_id), "hill chart", api, mut failed) }
-    else { out.hill_chart = .Some(BcHillChart {}) }
+        let vault_sets: Vec<CachedVault> = []
+        for vr in vault_results {
+            let (vs, ds, us, tid, cc) = vr.clone(); api.absorb(cc)
+            if vs is .Some(v) && ds is .Some(d) && us is .Some(u) {
+                vault_sets.push(CachedVault { tool_id: tid, vaults: v, documents: d, uploads: u })
+            } else { failed.push("docs (${api.last_error})") }
+        }
+        if !vault_sets.is_empty() {
+            out.vaults = .Some(vault_sets[0].vaults.clone()); out.documents = .Some(vault_sets[0].documents.clone()); out.uploads = .Some(vault_sets[0].uploads.clone())
+        } else if vaults.is_empty() {
+            out.vaults = .Some([]); out.documents = .Some([]); out.uploads = .Some([])
+        }
+        out.vault_tools = .Some(move vault_sets)
+    }
 
     out.synced_ms = host_wall_ms()
     out.error = sync_error_text(failed); out
@@ -599,13 +643,13 @@ pub fn execute_mutation(mut api: ApiClient, mut card_origins: Map<i64, i64>, mov
             let r = if is_card { api.create_card_step(parent_id, title) } else { api.create_todo_step(parent_id, title) }
             mut_rep(api, r.is_some(), .CreatedStep { parent_id, temp_id, draft: title, step: move r })
         }
-        .MoveCardHold { card_id, from_col_id, target_col_id, parent_col_id, enable_hold, target_title } => {
+        .MoveCardHold { card_id, from_col_id, target_col_id, parent_col_id, enable_hold, to_hold, target_title } => {
             let hold_id = target_col_id
             if enable_hold && hold_id <= 0 {
                 if api.enable_column_on_hold(parent_col_id) is .Some(col) { hold_id = col.on_hold_id }
             }
             let ok = hold_id > 0 && api.move_card(card_id, hold_id, 1)
-            mut_rep(api, ok, .MovedCardHold { card_id, from_col_id, target_col_id: hold_id, parent_col_id, hold_id, target_title })
+            mut_rep(api, ok, .MovedCardHold { card_id, from_col_id, target_col_id: hold_id, parent_col_id, hold_id, to_hold, target_title })
         }
     }
 }
@@ -736,10 +780,7 @@ pub fn WorkspaceStore.show_cached_tool(mut s: WorkspaceStore, tool_id: i64) {
 pub fn WorkspaceStore.sync_cur_into_cache(mut s: WorkspaceStore) needs { HostBridge } {
     let pid = s.loaded_project_id; if pid <= 0 { return }
     let pc = s.project_caches.get_cloned(pid) ?? ProjectCache { project_id: pid }
-    pc.todolists = s.cur_todolists.clone(); pc.todos = s.cur_todos.clone(); pc.hill_chart = s.cur_hill_chart.clone()
-    pc.card_table = s.cur_card_table.clone(); pc.chat_lines = s.cur_chat_lines.clone(); pc.messages = s.cur_messages.clone()
-    pc.schedule = s.cur_schedule.clone(); pc.questions = s.cur_questions.clone(); pc.vaults = s.cur_vaults.clone()
-    pc.documents = s.cur_documents.clone(); pc.uploads = s.cur_uploads.clone(); pc.synced_ms = s.project_synced_ms(pid)
+    pc.hill_chart = s.cur_hill_chart.clone(); pc.synced_ms = s.project_synced_ms(pid)
     let tid = s.active_tool_id
     if tid > 0 {
         for set in mut pc.todo_sets { if set.tool_id == tid { set.lists = s.cur_todolists.clone(); set.todos = s.cur_todos.clone() } }
@@ -751,6 +792,18 @@ pub fn WorkspaceStore.sync_cur_into_cache(mut s: WorkspaceStore) needs { HostBri
         for vt in mut pc.vault_tools {
             if vt.tool_id == tid { vt.vaults = s.cur_vaults.clone(); vt.documents = s.cur_documents.clone(); vt.uploads = s.cur_uploads.clone() }
         }
+    }
+    if !pc.todo_sets.is_empty() { pc.todolists = pc.todo_sets[0].lists.clone(); pc.todos = pc.todo_sets[0].todos.clone() }
+    else { pc.todolists = s.cur_todolists.clone(); pc.todos = s.cur_todos.clone() }
+    if !pc.card_tables.is_empty() { pc.card_table = pc.card_tables[0].table.clone() } else { pc.card_table = s.cur_card_table.clone() }
+    if !pc.chats.is_empty() { pc.chat_lines = pc.chats[0].lines.clone() } else { pc.chat_lines = s.cur_chat_lines.clone() }
+    if !pc.boards.is_empty() { pc.messages = pc.boards[0].messages.clone() } else { pc.messages = s.cur_messages.clone() }
+    if !pc.schedules.is_empty() { pc.schedule = pc.schedules[0].entries.clone() } else { pc.schedule = s.cur_schedule.clone() }
+    if !pc.questionnaires.is_empty() { pc.questions = pc.questionnaires[0].questions.clone() } else { pc.questions = s.cur_questions.clone() }
+    if !pc.vault_tools.is_empty() {
+        pc.vaults = pc.vault_tools[0].vaults.clone(); pc.documents = pc.vault_tools[0].documents.clone(); pc.uploads = pc.vault_tools[0].uploads.clone()
+    } else {
+        pc.vaults = s.cur_vaults.clone(); pc.documents = s.cur_documents.clone(); pc.uploads = s.cur_uploads.clone()
     }
     s.project_caches.insert(pid, move pc)
     s.persist_project(pid)

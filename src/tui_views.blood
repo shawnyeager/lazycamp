@@ -556,10 +556,6 @@ priv fn draw_project_todos(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
         draw_inline_input(mut v, "edit_due", "Due date", mut ui.compose_input, "today, tmrw, +3d, +1w, YYYY-MM-DD, clear")
         v.spacer(.fixed(1), .fixed(1))
     }
-    if ui.inline_mode == .AddStep {
-        draw_inline_input(mut v, "add_step", "Add step", mut ui.compose_input, "Step title")
-        v.spacer(.fixed(1), .fixed(1))
-    }
     if items.is_empty() { draw_empty_list(mut v, ui, store, "to-dos", if ui.show_completed_todos { "No to-dos" } else { "No open to-dos" }, "Press a to add a to-do · C to show completed"); return }
     v.scroll("todos_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
         let cur_lid = -1i64
@@ -594,10 +590,6 @@ priv fn draw_project_todos(mut v: tui.View<UiMsg>, mut ui: UiState, store: Works
 priv fn draw_project_cards(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
     let th = v.theme(); let cols = store.cur_card_table.columns
     if cols.is_empty() { draw_empty_list(mut v, ui, store, "cards", "No columns on this card table", "Press R to refresh"); return }
-    if ui.inline_mode == .AddStep {
-        draw_inline_input(mut v, "add_step_card", "Add step", mut ui.compose_input, "Step title")
-        v.spacer(.fixed(1), .fixed(1))
-    }
     let csel = clamp_sel(ui.card_col, cols.len())
     let avail_w = if v.width() > 30u16 { (v.width() - 28u16).to_u64() } else { 60u64 }
     let vis = std.num.clamp(avail_w / 26, 1, cols.len())

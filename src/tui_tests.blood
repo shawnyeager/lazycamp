@@ -1146,8 +1146,90 @@ test "pkg/tui card table and to-do completeness: steps, on-hold, Space done, com
         assert store.cur_todos.any { td => td.id == 590 }
         store.show_cached_tool(108)
         assert store.cur_card_table.columns[0].cards.any { c => c.id == 880 }
+        store.sync_cur_into_cache()
+        if store.project_caches.get_cloned(49254752) is .Some(pc) {
+            assert (pc.card_tables[0].table.columns[0].on_hold_cards.any { c => c.id == 801 })
+            assert (pc.card_table.columns[0].on_hold_cards.any { c => c.id == 801 })
+            assert !(pc.card_table.columns[0].cards.any { c => c.id == 880 })
+        }
         assert store.tool_holding(.CardTable, 880) == 108
         assert store.tool_holding(.Todos, 590) == 109
+
+        // On-hold HTTP 500 rollback restores both directions
+        store.cur_card_table = make_fixture_store().cur_card_table
+        store.show_cached_tool(102)
+        ui.active_tool_idx = if (tabs.find_index { t => t.kind == .CardTable && t.tool_id == 102 }) is .Some(ci) { ci } else { ui.active_tool_idx }
+        ui.card_col = 0; ui.show_on_hold = false; ui.focus = .Main; ui.set_sel(.Cards, 0)
+        let _ = handle_key_event(mut ui, mut store, 'W', 0, NOW_MS)
+        assert store.cur_card_table.columns[0].on_hold_cards.any { c => c.id == 801 }
+        apply_mutation_rep(mut ui, mut store, MutationRep { ok: false, error: "HTTP 500", outcome: .MovedCardHold { card_id: 801, from_col_id: 401, target_col_id: 411, parent_col_id: 401, hold_id: 411, to_hold: true, target_title: "On hold" } }, NOW_MS)
+        assert store.cur_card_table.columns[0].cards.any { c => c.id == 801 }
+        ui.show_on_hold = true; ui.set_sel(.Cards, 0)
+        let _ = handle_key_event(mut ui, mut store, 'W', 0, NOW_MS)
+        apply_mutation_rep(mut ui, mut store, MutationRep { ok: false, error: "HTTP 500", outcome: .MovedCardHold { card_id: 811, from_col_id: 411, target_col_id: 401, parent_col_id: 401, hold_id: 411, to_hold: false, target_title: "Triage" } }, NOW_MS)
+        assert store.cur_card_table.columns[0].on_hold_cards.any { c => c.id == 811 }
+
+        // Reopening a card already in Done does not treat Done as the origin column
+        ui.show_on_hold = false
+        store.cur_card_table.columns[2].cards.push(BcCard { id: 890, column_id: 403, title: "Already done" })
+        ui.card_col = 2; ui.set_sel(.Cards, 0)
+        let eff_reopen = handle_key_event(mut ui, mut store, ' ', 0, NOW_MS)
+        assert eff_reopen.mutation is .Some(.SetCompleted { todo_id: 890, done: false, known_origin_col: 0, .. })
+        assert store.cur_card_table.columns[0].cards.any { c => c.id == 890 }
+
+        let no_done = store.cur_card_table.clone()
+        store.cur_card_table.columns.retain { col => col.kind != "Kanban::DoneColumn" }
+        ui.card_col = 0; ui.set_sel(.Cards, 0)
+        let blocked_done = handle_key_event(mut ui, mut store, ' ', 0, NOW_MS)
+        assert blocked_done.mutation.is_none() && ui.toast_msg.contains("no Done column")
+        store.cur_card_table = no_done
+
+        // Details: 2/3/4 still focus panels when the item has fewer steps
+        store.show_cached_tool(101)
+        ui.inline_mode = .None
+        ui.scope = .Project; ui.active_tool_idx = 0; ui.focus = .Detail; ui.detail_open = true
+        ui.set_sel(.Todos, 0)
+        store.cur_todos[0].steps = [BcSubtask { id: 510, parent_id: 501, title: "Confirm checklist" }]
+        let _ = handle_key_event(mut ui, mut store, '2', 0, NOW_MS)
+        assert ui.focus == .Projects
+        ui.focus = .Detail
+        let _ = handle_key_event(mut ui, mut store, '3', 0, NOW_MS)
+        assert ui.focus == .Main
+        ui.focus = .Detail
+        let _ = handle_key_event(mut ui, mut store, '4', 0, NOW_MS)
+        assert ui.focus == .Detail
+
+        store.cur_todos[0].steps.push(BcSubtask { id: 511, parent_id: 501, title: "Second checklist" })
+        ui.focus = .Detail; ui.step_sel = 0
+        let _ = handle_key_event(mut ui, mut store, ']', 0, NOW_MS)
+        assert ui.step_sel == 1
+        let eff_step2 = handle_key_event(mut ui, mut store, ' ', 0, NOW_MS)
+        assert eff_step2.mutation is .Some(.SetStepCompleted { step_id: 511, done: true, .. })
+
+        // Cold-start Assignments: steps come from details, card steps use card endpoints
+        let cold = make_fixture_store()
+        cold.cur_todos = []; cold.cur_card_table = BcCardTable {}
+        cold.assignments.push(BcAssignment { id: 801, title: "Partner API onboarding", kind: "card", project_id: 49254752, project_name: "Northstar" })
+        cold.details.insert(801, ItemDetail { body: .Some(("<p>Card body</p>", [BcSubtask { id: 812, parent_id: 801, title: "Collect API keys" }])) })
+        let aui = UiState { scope: .Assignments, focus: .Detail, detail_open: true }
+        let today = today_in(aui.zone, NOW_MS)
+        for i in 0..visible_assignments(aui, cold, today).len() {
+            aui.set_sel(.Assignments, i)
+            if selected_id(aui, cold, today) == 801 { break }
+        }
+        assert selected_id(aui, cold, today) == 801
+        let eff_card_step = handle_key_event(mut aui, mut cold, '1', 0, NOW_MS)
+        assert eff_card_step.mutation is .Some(.SetStepCompleted { parent_id: 801, step_id: 812, is_card: true, .. })
+        let eff_space = handle_key_event(mut aui, mut cold, ' ', 0, NOW_MS)
+        assert eff_space.mutation is .Some(.SetStepCompleted { parent_id: 801, is_card: true, .. })
+        let _ = handle_key_event(mut aui, mut cold, 'a', 0, NOW_MS)
+        assert aui.inline_mode == .AddStep && aui.detail_open
+
+        ui.show_on_hold = false
+        ui.inline_mode = .AddStep; ui.focus = .Detail; ui.detail_open = true
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("Add step")
+        ui.inline_mode = .None
         assert_clean_frame(mut app, mut ui, store, NOW_MS)
         ui.overlay = .Help
         paint_frame(mut app.rt, mut ui, store, NOW_MS)

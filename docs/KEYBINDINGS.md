@@ -11,7 +11,7 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 | `j` / `k` or `↓` / `↑` | Move selection, scroll `[4]─Details` / Campfire, or step Calendar weeks (`±7d`) |
 | `J` / `K` or `PgDn` / `PgUp` | Scroll `[4]─Details` without leaving `[3]─Main` |
 | `g` / `G` | Jump to top or bottom of the active panel |
-| `[` / `]` or `Tab` / `Shift+Tab` | Switch inline panel tabs (filters in Workspace, tools in Projects) |
+| `[` / `]` or `Tab` / `Shift+Tab` | Switch inline panel tabs (filters in Workspace, tools in Projects). In `[4]─Details`, `[` / `]` or `p` / `n` select the previous / next step |
 | `Enter` | Open selected item, folder, or project, or focus `[4]─Details` |
 | `Esc` | Close modal/input, clear active `/` filter, go up a folder, or return to `[3]─Main` |
 
@@ -46,7 +46,7 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 | `Space` / `x` | Complete or reopen a to-do or Card Table card (moves the card to Done, or back to its origin column). In `[4]─Details`, toggles the selected step |
 | `u` | Undo last completion or trash (`PUT /recordings/{id}/status/active.json`) |
 | `a` | Add a to-do, card, message, doc, or calendar event inline. In `[4]─Details` on a to-do or card, add a step |
-| `1`–`9` | In `[4]─Details`, toggle that numbered step on the selected to-do or card |
+| `1`–`9` | In `[4]─Details`, toggle that numbered step when the item has that many steps. Otherwise `1`–`4` still focus panels |
 | `C` | Show or hide completed to-dos in the project To-dos tool (`GET /todolists/{id}/todos.json?completed=true`) |
 | `w` / `W` | On Card Table: `w` shows or hides the column On-hold drawer; `W` moves the selected card into or out of On-hold |
 | `Ctrl+E` | Open `$VISUAL` / `$EDITOR` for multi-line Markdown + `@mentions` (messages, docs, comments, Campfire, Pings, Check-ins; also works inside any inline composer) |

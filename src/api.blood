@@ -189,39 +189,83 @@ pub fn ApiClient.list_projects(mut cli: ApiClient, status: str) -> Option<Vec<Bc
 
 priv fn todos_path(base: str, completed: bool) -> str { if completed { "$base?completed=true" } else { base.clone() } }
 
-pub fn ApiClient.list_todoset_todos(mut cli: ApiClient, proj: BcProject, tool: BcDockTool, completed: bool) -> Option<(Vec<BcTodoList>, Vec<BcTodo>)> needs { HostBridge } {
-    let ts = cli.get_one("/todosets/${tool.id}.json", decode_todoset)?
-    let raw_lists = cli.list_all("/todosets/${tool.id}/todolists.json", MAX_PAGES, decode_todolists)?
-    let loose_open: Vec<BcTodo> = if ts.todos_count > 0 { cli.list_all("/buckets/${proj.id}/todosets/${tool.id}/todos.json", MAX_PAGES, decode_todos)? } else { [] }
-    let loose_done: Vec<BcTodo> = if completed && ts.completed_loose_todos_count > 0 { cli.list_all(todos_path("/buckets/${proj.id}/todosets/${tool.id}/todos.json", true), MAX_PAGES, decode_todos)? } else { [] }
+pub fn ApiClient.list_todoset_todos(mut cli: ApiClient, proj: BcProject, tool: BcDockTool, completed: bool) -> Option<(Vec<BcTodoList>, Vec<BcTodo>)> needs { HostBridge, std.tasks.Tasks } {
+    let ts_opt: Option<BcTodoSet> = .None; let tl_opt: Option<Vec<BcTodoList>> = .None
+    scope {
+        let t_ts = fork { let c = cli.fork_child_for("/todosets/${tool.id}"); let r = c.get_one("/todosets/${tool.id}.json", decode_todoset); (move r, move c) }
+        let t_tl = fork { let c = cli.fork_child_for("/todosets/${tool.id}/todolists"); let r = c.list_all("/todosets/${tool.id}/todolists.json", MAX_PAGES, decode_todolists); (move r, move c) }
+        let (r_ts, a_ts) = std.tasks.Task.join_ok(move t_ts)
+        let (r_tl, a_tl) = std.tasks.Task.join_ok(move t_tl)
+        cli.absorb(a_ts); cli.absorb(a_tl)
+        ts_opt = move r_ts; tl_opt = move r_tl
+    }
+    let .Some(ts) = move ts_opt else { return .None }
+    let .Some(raw_lists) = move tl_opt else { return .None }
+    let loose_open: Vec<BcTodo> = []; let loose_done: Vec<BcTodo> = []
+    scope {
+        let t_open = fork {
+            let c = cli.fork_child_for("/todosets/${tool.id}/todos")
+            let r: Option<Vec<BcTodo>> = if ts.todos_count > 0 { c.list_all("/buckets/${proj.id}/todosets/${tool.id}/todos.json", MAX_PAGES, decode_todos) } else { .Some([]) }
+            (move r, move c)
+        }
+        let t_done = fork {
+            let c = cli.fork_child_for("/todosets/${tool.id}/todos/done")
+            let r: Option<Vec<BcTodo>> = if completed && ts.completed_loose_todos_count > 0 { c.list_all(todos_path("/buckets/${proj.id}/todosets/${tool.id}/todos.json", true), MAX_PAGES, decode_todos) } else { .Some([]) }
+            (move r, move c)
+        }
+        let (r_open, a_open) = std.tasks.Task.join_ok(move t_open)
+        let (r_done, a_done) = std.tasks.Task.join_ok(move t_done)
+        cli.absorb(a_open); cli.absorb(a_done)
+        let .Some(open_todos) = move r_open else { return .None }
+        let .Some(done_todos) = move r_done else { return .None }
+        loose_open = move open_todos; loose_done = move done_todos
+    }
     let out_lists: Vec<BcTodoList> = []; let out_todos: Vec<BcTodo> = []
     if ts.todos_count > 0 || (completed && ts.completed_loose_todos_count > 0) {
         out_lists.push(BcTodoList { id: tool.id, title: tool.title.clone(), is_todoset: true })
         out_todos.append_move(loose_open); out_todos.append_move(loose_done)
     }
-    for raw in raw_lists {
-        let list = raw.clone(); let open = open_in_ratio(list.completed_ratio)
+    let list_results = std.tasks.for_n_bounded(raw_lists.len(), 6u64) { (li: u64) -> (Option<(Vec<BcTodoList>, Vec<BcTodo>)>, ApiClient) =>
+        let list = raw_lists[li].clone(); let open = open_in_ratio(list.completed_ratio)
         let lid = list.id; let ltitle = list.title.clone()
-        out_lists.push(list)
+        let c = cli.fork_child_for("/todolists/${lid}")
+        let lists_out: Vec<BcTodoList> = [move list]; let todos_out: Vec<BcTodo> = []
         if open != .Some(0) {
-            let .Some(direct) = cli.list_all("/todolists/${lid}/todos.json", MAX_PAGES, decode_todos) else { return .None }
+            let .Some(direct) = c.list_all("/todolists/${lid}/todos.json", MAX_PAGES, decode_todos) else { return (.None, move c) }
             let grouped = open != .Some(direct.len().to_i64())
-            out_todos.append_move(direct)
-            if grouped {
-                let .Some(raw_groups) = cli.list_all("/todolists/${lid}/groups.json", MAX_PAGES, decode_todolists) else { return .None }
+            todos_out.append_move(direct)
+            if grouped || completed {
+                let .Some(raw_groups) = c.list_all("/todolists/${lid}/groups.json", MAX_PAGES, decode_todolists) else { return (.None, move c) }
                 for grp in raw_groups {
                     if open_in_ratio(grp.completed_ratio) == .Some(0) && !completed { continue }
-                    let g_open = if open_in_ratio(grp.completed_ratio) != .Some(0) { cli.list_all("/todolists/${grp.id}/todos.json", MAX_PAGES, decode_todos)? } else { [] }
-                    let g_done: Vec<BcTodo> = if completed { cli.list_all(todos_path("/todolists/${grp.id}/todos.json", true), MAX_PAGES, decode_todos)? } else { [] }
-                    out_todos.append_move(g_open); out_todos.append_move(g_done)
-                    let owned = grp.clone(); owned.parent_title = ltitle.clone(); out_lists.push(move owned)
+                    let g_open: Option<Vec<BcTodo>> = if open_in_ratio(grp.completed_ratio) != .Some(0) { c.list_all("/todolists/${grp.id}/todos.json", MAX_PAGES, decode_todos) } else { .Some([]) }
+                    let .Some(g_open_todos) = g_open else { return (.None, move c) }
+                    let g_done: Vec<BcTodo> = if completed {
+                        let .Some(done) = c.list_all(todos_path("/todolists/${grp.id}/todos.json", true), MAX_PAGES, decode_todos) else { return (.None, move c) }
+                        done
+                    } else { [] }
+                    todos_out.append_move(g_open_todos); todos_out.append_move(g_done)
+                    let owned = grp.clone(); owned.parent_title = ltitle.clone(); lists_out.push(move owned)
                 }
+            }
+        } else if completed {
+            let .Some(raw_groups) = c.list_all("/todolists/${lid}/groups.json", MAX_PAGES, decode_todolists) else { return (.None, move c) }
+            for grp in raw_groups {
+                let .Some(g_done) = c.list_all(todos_path("/todolists/${grp.id}/todos.json", true), MAX_PAGES, decode_todos) else { return (.None, move c) }
+                todos_out.append_move(g_done)
+                let owned = grp.clone(); owned.parent_title = ltitle.clone(); lists_out.push(move owned)
             }
         }
         if completed {
-            let .Some(done) = cli.list_all(todos_path("/todolists/${lid}/todos.json", true), MAX_PAGES, decode_todos) else { return .None }
-            out_todos.append_move(done)
+            let .Some(done) = c.list_all(todos_path("/todolists/${lid}/todos.json", true), MAX_PAGES, decode_todos) else { return (.None, move c) }
+            todos_out.append_move(done)
         }
+        (.Some((move lists_out, move todos_out)), move c)
+    }
+    for lr in list_results {
+        let (got, cc) = lr.clone(); cli.absorb(cc)
+        let .Some((ls, tds)) = move got else { return .None }
+        out_lists.append_move(ls); out_todos.append_move(tds)
     }
     .Some((move out_lists, move out_todos))
 }

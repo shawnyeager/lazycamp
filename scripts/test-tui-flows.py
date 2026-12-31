@@ -109,9 +109,14 @@ def routes(base):
         "/todosets/10.json": {"id": 10, "todos_count": 1, "todos_url": f"{base}/buckets/100/todosets/10/todos.json"},
         "/buckets/100/todosets/10/todos.json": [todo(3001, "Loose todo", parent=10)],
         "/todosets/11.json": {"id": 11, "todos_count": 0, "todos_url": f"{base}/buckets/100/todosets/11/todos.json"},
-        "/todosets/10/todolists.json": [tl(20, "Launch", "0/3")],
         "/todolists/20/todos.json": [todo(3002, "Direct todo", steps=[{"id": 3301, "title": "Draft outline", "completed": False}])],
         "/todolists/20/todos.json?completed=true": [todo(3006, "Finished launch todo", completed=True)],
+        "/todosets/10/todolists.json": [tl(20, "Launch", "0/3"), tl(23, "Shipped", "2/2")],
+        "/todolists/23/todos.json": [],
+        "/todolists/23/groups.json": [dict(tl(24, "Wrap", "2/2"), parent={"id": 23})],
+        "/todolists/23/todos.json?completed=true": [],
+        "/todolists/24/todos.json": [],
+        "/todolists/24/todos.json?completed=true": [todo(3007, "Finished grouped todo", parent=24, completed=True)],
         "/todolists/20/groups.json": [dict(tl(21, "Phase two", "0/2"), parent={"id": 20})],
         "/todolists/21/todos.json": [todo(3003, "Grouped todo A", parent=21), todo(3004, "Grouped todo B", parent=21)],
         "/todosets/11/todolists.json": [tl(22, "Reading", "0/1")],
@@ -146,14 +151,17 @@ def routes(base):
             {"id": 65, "title": "Inbox", "type": "Kanban::Triage", "cards_url": f"{base}/card_tables/lists/65/cards.json"}]},
         "/card_tables/lists/61/cards.json": [card(600 + i, f"Card {i:02d}", 61, steps=[{"id": 6100, "title": "Card step", "completed": False}] if i == 0 else None) for i in range(20)],
         "/card_tables/lists/62/cards.json": [card(650, "Existing card", 62)],
-        "/card_tables/lists/63/cards.json": [],
+        "/card_tables/lists/63/cards.json": [card(680, "Already done", 63)],
         "/card_tables/lists/65/cards.json": [card(660, "Ops card", 65)],
         "/card_tables/lists/71/cards.json": [card(670, "Held card", 71)],
         "/card_tables/cards/650.json": card(650, "Existing card", 62),
         "/card_tables/cards/2000.json": card(2000, "Shauna lead", 61),
         "/card_tables/cards/600.json": card(600, "Card 00", 61, steps=[{"id": 6100, "title": "Card step", "completed": False}]),
+        "/card_tables/cards/680.json": card(680, "Already done", 63),
         "/card_tables/columns/61.json": {"id": 61, "parent": {"id": 60, "type": "Kanban::Board"},
                                          "on_hold": {"id": 71, "cards_count": 1, "cards_url": f"{base}/card_tables/lists/71/cards.json"}},
+        "/card_tables/columns/62.json": {"id": 62, "parent": {"id": 60, "type": "Kanban::Board"}},
+        "/card_tables/columns/63.json": {"id": 63, "parent": {"id": 60, "type": "Kanban::Board"}},
         "/todos/3002.json": todo(3002, "Direct todo", steps=[{"id": 3301, "title": "Draft outline", "completed": False}]),
         "/questionnaires/90/questions.json": [{"id": 901, "title": "What did you ship today?", "paused": False,
                                                "answers_count": 1, "schedule": {"summary": "Every weekday"}}],
@@ -581,6 +589,10 @@ def card_todo_completeness_flows(t, api):
     assert "Direct todo" in t.selected(), f"expected Direct todo selected: {t.selected()}"
     t.key("4")
     t.see("Draft outline")
+    t.key("2")
+    t.key("3")
+    t.key("4")
+    t.see("Draft outline")
     t.key("1")
     t.see("Completed step")
     end = time.time() + 3
@@ -597,6 +609,7 @@ def card_todo_completeness_flows(t, api):
     t.key("Escape")
     t.key("C")
     t.see("Finished launch todo")
+    t.see("Finished grouped todo")
     t.key("C")
     t.key("]")
     t.key("]")
@@ -607,13 +620,31 @@ def card_todo_completeness_flows(t, api):
     t.see("Held card")
     t.key("w")
     t.see("Card 00")
+    api.wfail = True
+    t.key("W")
+    t.see("failed", 2.5)
+    for _ in range(24):
+        if "Card 00" in t.selected():
+            break
+        t.key("j")
+    t.see("Card 00")
+    assert "Card 00" in t.selected(), f"expected Card 00 restored after hold rollback: {t.selected()}"
+    api.wfail = False
     t.key("W")
     time.sleep(0.4)
     assert any(p == "/card_tables/cards/600/moves.json" and w.get("column_id") == 71 for _, p, w in api.writes), api.writes
     t.key("w")
     t.see("Card 00")
     t.key("j")
+    time.sleep(0.1)
     assert "Card 00" in t.selected(), f"expected Card 00 selected in on-hold: {t.selected()}"
+    api.wfail = True
+    t.key("W")
+    t.see("failed", 2.5)
+    t.see("Card 00")
+    t.key("j")
+    assert "Card 00" in t.selected(), f"expected Card 00 still selected after hold rollback: {t.selected()}"
+    api.wfail = False
     t.key("W")
     time.sleep(0.3)
     t.key("w")
@@ -630,6 +661,22 @@ def card_todo_completeness_flows(t, api):
     t.see("Reopened")
     time.sleep(0.4)
     assert any(p == "/card_tables/cards/600/moves.json" and w.get("column_id") == 63 for _, p, w in api.writes), api.writes
+    t.key("l")
+    t.key("l")
+    t.see("Already done")
+    t.key("Space")
+    t.see("Reopened")
+    time.sleep(0.4)
+    reopen = [w.get("column_id") for _, p, w in api.writes if p == "/card_tables/cards/680/moves.json"]
+    assert reopen and reopen[-1] != 63, reopen
+    t.key("h")
+    t.key("h")
+    t.key("g")
+    for _ in range(24):
+        if "Card 00" in t.selected():
+            break
+        t.key("j")
+    assert "Card 00" in t.selected(), f"expected Card 00 selected before details: {t.selected()}"
     t.key("4")
     t.see("Card step")
     t.key("1")
@@ -643,6 +690,17 @@ def card_todo_completeness_flows(t, api):
             break
         t.key("]")
     t.see("Ops card")
+    t.key("Space")
+    t.see("no Done column")
+    t.key("[")
+    t.key("[")
+    t.key("[")
+    t.see("Card 00")
+    t.key("g")
+    for _ in range(24):
+        if "Card 00" in t.selected():
+            break
+        t.key("j")
     api.wfail = True
     t.key("Space")
     t.see("Could not", 2.5)
