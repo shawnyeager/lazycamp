@@ -87,7 +87,14 @@ namespace lazycamp
 
 @derive(std.Eq, std.Json) pub struct BcPing {
     pub id: i64 = 0, pub title: str = "", pub named: bool = false, pub lines_url: str = "", pub updated_at: str = ""
-    pub people: Vec<BcPerson> = [], pub last_preview: str = "", pub unread_count: i64 = 0
+    pub people: Vec<BcPerson> = [], pub last_preview: str = "", pub unread_count: i64 = 0, pub app_url: str = ""
+}
+
+@derive(std.Eq, std.Json) pub struct BcBookmark {
+    pub id: i64 = 0, pub recording_id: i64 = 0, pub title: str = "", pub kind: str = ""
+    pub project_id: i64 = 0, pub project_name: str = "", pub app_url: str = ""
+    pub parent_id: i64 = 0, pub parent_title: str = "", pub parent_type: str = ""
+    pub updated_at: str = "", pub excerpt: str = ""
 }
 
 @derive(std.Eq, std.Json) pub struct BcMessage {

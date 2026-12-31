@@ -1,0 +1,39 @@
+/// OSC-52 clipboard yank for local terminals, tmux, and SSH sessions.
+namespace lazycamp
+
+pub fn osc52_payload(text: str) -> str {
+    std.enc.base64_str(std.bytes.of_str(text).view_of(), .Standard)
+}
+
+pub fn osc52_plain(text: str) -> str {
+    "\x1b]52;c;${osc52_payload(text)}\x07"
+}
+
+pub fn osc52_tmux(text: str) -> str {
+    let inner = osc52_plain(text)
+    let doubled = inner.replace("\x1b", "\x1b\x1b")
+    "\x1bPtmux;${doubled}\x1b\\"
+}
+
+pub fn osc52_sequence(text: str, in_tmux: bool) -> str {
+    if in_tmux { osc52_tmux(text) } else { osc52_plain(text) }
+}
+
+pub fn yank_clipboard(text: str) -> bool needs { HostBridge } {
+    if text.is_empty() { return false }
+    let in_tmux = if host_env("TMUX") is .Some(v) { !v.trim().is_empty() } else { false }
+    host_write_out(osc52_sequence(text, in_tmux))
+    true
+}
+
+test "osc-52 encodes payload and wraps tmux passthrough" {
+    assert osc52_payload("Hi") == "SGk="
+    let plain = osc52_plain("https://3.basecamp.com/1")
+    assert plain.starts_with("\x1b]52;c;") && plain.ends_with("\x07")
+    assert plain.contains(osc52_payload("https://3.basecamp.com/1"))
+    let wrapped = osc52_tmux("Hi")
+    assert wrapped.starts_with("\x1bPtmux;") && wrapped.ends_with("\x1b\\")
+    assert wrapped.contains("\x1b\x1b]52;c;SGk=\x07")
+    assert osc52_sequence("Hi", false) == osc52_plain("Hi")
+    assert osc52_sequence("Hi", true) == wrapped
+}

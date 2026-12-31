@@ -199,6 +199,10 @@ priv fn ApiClient.list_chat_at(mut cli: ApiClient, path: str) -> Option<Vec<BcCh
 // ==================== HIGH-LEVEL BASECAMP 4/5 ENDPOINTS ====================
 
 pub fn ApiClient.fetch_authorization(mut cli: ApiClient) -> Option<BcAuthInfo> needs { HostBridge } {
+    if host_env("LAZYCAMP_AUTH_URL") is .Some(raw) {
+        let url = raw.trim()
+        if !url.is_empty() { return cli.get_one(url, decode_auth_info) }
+    }
     if cli.get_one("https://3.basecampapi.com/authorization.json", decode_auth_info) is .Some(a) { return .Some(move a) }
     cli.get_one("https://launchpad.37signals.com/authorization.json", decode_auth_info)
 }
@@ -384,6 +388,18 @@ pub fn ApiClient.post_chat_line(mut cli: ApiClient, chat_id: i64, content: str, 
     cli.post_one("/chats/${chat_id}/lines.json", encode_post_chat_line(content, is_html), decode_chat_line)
 }
 pub fn ApiClient.list_pings(mut cli: ApiClient) -> Option<Vec<BcPing>> needs { HostBridge } { cli.list_all("/circles.json", 1, decode_pings) }
+pub fn ApiClient.create_ping(mut cli: ApiClient, person_id: i64) -> Option<BcPing> needs { HostBridge } {
+    cli.post_one("/circles.json", encode_create_ping(person_id), decode_ping)
+}
+pub fn ApiClient.list_bookmarks(mut cli: ApiClient) -> Option<Vec<BcBookmark>> needs { HostBridge } {
+    cli.list_all("/my/bookmarks.json", MAX_PAGES, decode_bookmarks)
+}
+pub fn ApiClient.set_bookmark(mut cli: ApiClient, recording_id: i64, bookmarked: bool) -> (bool, Option<BcBookmark>) needs { HostBridge } {
+    if bookmarked {
+        let r = cli.post("/recordings/${recording_id}/bookmark.json", "")
+        if r.ok { (true, .Some(decode_bookmark(r.body))) } else { (false, .None) }
+    } else { (cli.delete("/recordings/${recording_id}/bookmark.json").ok, .None) }
+}
 pub fn ApiClient.list_ping_lines(mut cli: ApiClient, url: str) -> Option<Vec<BcChatLine>> needs { HostBridge } { cli.list_chat_at(url) }
 pub fn ApiClient.post_ping_line(mut cli: ApiClient, url: str, content: str, is_html: bool) -> Option<BcChatLine> needs { HostBridge } {
     cli.post_one(url, encode_post_chat_line(content, is_html), decode_chat_line)

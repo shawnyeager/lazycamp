@@ -18,7 +18,7 @@
 5. **Direct File Downloads, Email Forwards & Doors** ([#5](https://github.com/shawnyeager/lazycamp/issues/5))
    - Done, not yet released: streaming **downloads** (`d`), Docs **trash & undo** (`D` / `u`), **Email Forwards**, and **Doors**.
 6. **Personal Workflow Polish** ([#6](https://github.com/shawnyeager/lazycamp/issues/6))
-   - **Bookmarks** (`B` toggle + workspace view), **Start New Ping** from People/Pings, in-TUI **multi-account switcher**, and OSC-52 clipboard yank (`y`).
+   - Shipped on `feat/6-personal-workflow-polish`: API-backed **Bookmarks**, **Start New Ping**, in-TUI **account switcher**, and OSC-52 **yank** (`y`).
 
 ## Explicit Non-Goals (Use `o` to Open in Browser or `basecamp` CLI for Scripting)
 

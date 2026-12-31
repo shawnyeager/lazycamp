@@ -38,6 +38,7 @@ pub struct GlobalSyncPayload {
     pub assignments: Option<Vec<BcAssignment>> = .None, pub notifications: Option<Vec<BcNotification>> = .None
     pub schedule: Option<Vec<BcScheduleEntry>> = .None
     pub people: Option<Vec<BcPerson>> = .None, pub pings: Option<Vec<BcPing>> = .None, pub activity: Option<Vec<BcActivityEvent>> = .None
+    pub bookmarks: Option<Vec<BcBookmark>> = .None
     pub synced_ms: i64 = 0
 }
 
@@ -110,6 +111,9 @@ pub enum MutationReq {
     SetStepCompleted { parent_id: i64, step_id: i64, done: bool, is_card: bool, title: str }
     CreateStep { parent_id: i64, is_card: bool, title: str, temp_id: i64 }
     MoveCardHold { card_id: i64, from_col_id: i64, target_col_id: i64, parent_col_id: i64, enable_hold: bool, to_hold: bool, target_title: str }
+    SetBookmark { recording_id: i64, bookmarked: bool, title: str, prev: Vec<BcBookmark> }
+    CreatePing { person_id: i64, person_name: str }
+    Retarget { base_url: str, epoch: u64 }
 }
 
 pub enum MutationOutcome {
@@ -145,6 +149,8 @@ pub enum MutationOutcome {
     StepCompleted { parent_id: i64, step_id: i64, done: bool, title: str }
     CreatedStep { parent_id: i64, temp_id: i64, draft: str, step: Option<BcSubtask> }
     MovedCardHold { card_id: i64, from_col_id: i64, target_col_id: i64, parent_col_id: i64, hold_id: i64, to_hold: bool, target_title: str }
+    BookmarkSet { recording_id: i64, bookmarked: bool, title: str, prev: Vec<BcBookmark>, bookmark: Option<BcBookmark> }
+    CreatedPing { person_id: i64, person_name: str, ping: Option<BcPing> }
 }
 
 pub struct MutationRep { pub ok: bool = false, pub error: str = "", pub fresh_tokens: Vec<str> = [], pub outcome: MutationOutcome = .None }
@@ -164,6 +170,8 @@ pub struct WorkspaceStore {
     pub folders: Map<i64, FolderContents> = Map.new()
     pub active_tool_id: i64 = 0
     pub ping_lines: Map<i64, Vec<BcChatLine>> = Map.new()
+    pub bookmarks: Vec<BcBookmark> = []
+    pub accounts: Vec<BcAccount> = []
     pub question_answers: Map<i64, Vec<BcQuestionAnswer>> = Map.new()
     pub details: Map<i64, ItemDetail> = Map.new()
     pub card_origins: Map<i64, i64> = Map.new()
@@ -199,7 +207,7 @@ pub fn WorkspaceStore.init(api_url_override: str, account_override: i64, hydrate
     }
     let db_path = if api_url_override.is_empty() { cache_db_path(platform, config.account_id) } else { "" }
     let acct = if !config.account_name.is_empty() { config.account_name.clone() } else if config.account_id > 0 { "Basecamp #${config.account_id}" } else { "Basecamp" }
-    let api = ApiClient.new(effective_api_base(config), creds.access_token, config.user_agent)
+    let api = ApiClient.new(scoped_api_base(config), creds.access_token, config.user_agent)
     api.can_refresh_cli_token = creds.source == "basecamp-cli"
     let store = WorkspaceStore {
         authenticated,
@@ -225,6 +233,7 @@ pub fn WorkspaceStore.load_from_cache(mut s: WorkspaceStore) needs { HostBridge 
             "people" => if (try std.json.decode<Vec<BcPerson>>(payload)) is .Ok(v) { s.people = move v }
             "pings" => if (try std.json.decode<Vec<BcPing>>(payload)) is .Ok(v) { s.pings = move v }
             "activity" => if (try std.json.decode<Vec<BcActivityEvent>>(payload)) is .Ok(v) { s.activity = move v }
+            "bookmarks" => if (try std.json.decode<Vec<BcBookmark>>(payload)) is .Ok(v) { s.bookmarks = move v }
             _ => if scope.starts_with("proj:") {
                 let pid = parse_i64_or(scope[5..], 0)
                 if pid > 0 && (try std.json.decode<ProjectCache>(payload)) is .Ok(pc) { s.project_caches.insert(pid, move pc) }
@@ -272,6 +281,7 @@ pub fn fetch_global_sync_with(mut api: ApiClient) -> GlobalSyncPayload needs { H
         let t_ppl  = fork { let c = api.fork_child_for("/people"); let r = c.list_people(); (move r, move c) }
         let t_ping = fork { let c = api.fork_child_for("/circles"); let r = c.list_pings(); (move r, move c) }
         let t_act  = fork { let c = api.fork_child_for("/reports/progress"); let r = c.list_activity_timeline(); (move r, move c) }
+        let t_bmk  = fork { let c = api.fork_child_for("/my/bookmarks"); let r = c.list_bookmarks(); (move r, move c) }
 
         let (r_asgn, a_asgn) = std.tasks.Task.join_ok(move t_asgn)
         let (r_notf, a_notf) = std.tasks.Task.join_ok(move t_notf)
@@ -281,14 +291,16 @@ pub fn fetch_global_sync_with(mut api: ApiClient) -> GlobalSyncPayload needs { H
         let (r_ppl, a_ppl)   = std.tasks.Task.join_ok(move t_ppl)
         let (r_ping, a_ping) = std.tasks.Task.join_ok(move t_ping)
         let (r_act, a_act)   = std.tasks.Task.join_ok(move t_act)
+        let (r_bmk, a_bmk)   = std.tasks.Task.join_ok(move t_bmk)
 
         out.assignments = check_section(move r_asgn, "assignments", a_asgn, mut failed)
         out.notifications = check_section(move r_notf, "notifications", a_notf, mut failed)
         out.projects = check_section(move r_proj, "projects", a_proj, mut failed)
         out.me = check_section(move r_me, "profile", a_me, mut failed)
         out.schedule = move r_sch; out.people = move r_ppl; out.pings = move r_ping; out.activity = move r_act
+        out.bookmarks = move r_bmk
         api.absorb(a_asgn); api.absorb(a_notf); api.absorb(a_proj); api.absorb(a_me)
-        api.absorb(a_sch); api.absorb(a_ppl); api.absorb(a_ping); api.absorb(a_act)
+        api.absorb(a_sch); api.absorb(a_ppl); api.absorb(a_ping); api.absorb(a_act); api.absorb(a_bmk)
     }
     out.synced_ms = host_wall_ms()
     out.error = sync_error_text(failed)
@@ -297,7 +309,7 @@ pub fn fetch_global_sync_with(mut api: ApiClient) -> GlobalSyncPayload needs { H
 
 /// Progressive 2-phase parallel global sync for the TUI: emits Phase 1 (Assignments + Projects) the moment they
 /// arrive so the first screen & initial item detail hydrate immediately while remaining endpoints finish concurrently.
-pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<SyncRep>) -> bool needs { HostBridge, std.tasks.Tasks } {
+pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<TaggedRep>, epoch: u64) -> bool needs { HostBridge, std.tasks.Tasks } {
     api.offline = false
     let ok_send = true
     let (win_s, win_e) = upcoming_schedule_window()
@@ -310,6 +322,7 @@ pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<SyncRep>) 
         let t_ppl  = fork { let c = api.fork_child_for("/people"); let r = c.list_people(); (move r, move c) }
         let t_ping = fork { let c = api.fork_child_for("/circles"); let r = c.list_pings(); (move r, move c) }
         let t_act  = fork { let c = api.fork_child_for("/reports/progress"); let r = c.list_activity_timeline(); (move r, move c) }
+        let t_bmk  = fork { let c = api.fork_child_for("/my/bookmarks"); let r = c.list_bookmarks(); (move r, move c) }
 
         let failed: Vec<str> = []
         let (r_asgn, a_asgn) = std.tasks.Task.join_ok(move t_asgn)
@@ -318,7 +331,7 @@ pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<SyncRep>) 
         let projs = check_section(move r_proj, "projects", a_proj, mut failed)
         if asgn.is_some() || projs.is_some() {
             let p1 = GlobalSyncPayload { assignments: move asgn, projects: move projs, synced_ms: host_wall_ms() }
-            if rep_sink.try_send(.Global { payload: move p1, final_phase: false }).is_err() { ok_send = false }
+            if rep_sink.try_send(TaggedRep { epoch, rep: .Global { payload: move p1, final_phase: false } }).is_err() { ok_send = false }
         }
 
         let (r_notf, a_notf) = std.tasks.Task.join_ok(move t_notf)
@@ -327,15 +340,16 @@ pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<SyncRep>) 
         let (r_ppl, a_ppl)   = std.tasks.Task.join_ok(move t_ppl)
         let (r_ping, a_ping) = std.tasks.Task.join_ok(move t_ping)
         let (r_act, a_act)   = std.tasks.Task.join_ok(move t_act)
+        let (r_bmk, a_bmk)   = std.tasks.Task.join_ok(move t_bmk)
         let notf = check_section(move r_notf, "notifications", a_notf, mut failed)
         let me = check_section(move r_me, "profile", a_me, mut failed)
-        api.absorb(a_asgn); api.absorb(a_proj); api.absorb(a_notf); api.absorb(a_me); api.absorb(a_sch); api.absorb(a_ppl); api.absorb(a_ping); api.absorb(a_act)
+        api.absorb(a_asgn); api.absorb(a_proj); api.absorb(a_notf); api.absorb(a_me); api.absorb(a_sch); api.absorb(a_ppl); api.absorb(a_ping); api.absorb(a_act); api.absorb(a_bmk)
         if ok_send {
             let p2 = GlobalSyncPayload {
                 error: sync_error_text(failed), me: move me, notifications: move notf, schedule: move r_sch,
-                people: move r_ppl, pings: move r_ping, activity: move r_act, synced_ms: host_wall_ms(),
+                people: move r_ppl, pings: move r_ping, activity: move r_act, bookmarks: move r_bmk, synced_ms: host_wall_ms(),
             }
-            if rep_sink.try_send(.Global { payload: move p2, final_phase: true }).is_err() { ok_send = false }
+            if rep_sink.try_send(TaggedRep { epoch, rep: .Global { payload: move p2, final_phase: true } }).is_err() { ok_send = false }
         }
     }
     ok_send
@@ -490,7 +504,7 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
         }
         if !inbox_sets.is_empty() { out.forwards = .Some(inbox_sets[0].forwards.clone()) }
         else if inboxes.is_empty() { out.forwards = .Some([]) }
-        out.inboxes = .Some(move inbox_sets)
+        if inbox_sets.len() == inboxes.len() { out.inboxes = .Some(move inbox_sets) }
 
         api.absorb(a_doors)
         if check_section(move r_doors, "doors", a_doors, mut failed) is .Some(ds) { out.doors = .Some(proj.with_dock_doors(move ds)) }
@@ -681,6 +695,18 @@ pub fn execute_mutation(mut api: ApiClient, mut card_origins: Map<i64, i64>, mov
             let ok = hold_id > 0 && api.move_card(card_id, hold_id, 1)
             mut_rep(api, ok, .MovedCardHold { card_id, from_col_id, target_col_id: hold_id, parent_col_id, hold_id, to_hold, target_title })
         }
+        .SetBookmark { recording_id, bookmarked, title, prev } => {
+            let (ok, bookmark) = api.set_bookmark(recording_id, bookmarked)
+            mut_rep(api, ok, .BookmarkSet { recording_id, bookmarked, title, prev, bookmark: move bookmark })
+        }
+        .CreatePing { person_id, person_name } => {
+            let r = api.create_ping(person_id)
+            mut_rep(api, r.is_some(), .CreatedPing { person_id, person_name, ping: move r })
+        }
+        .Retarget { base_url, .. } => {
+            api.base_url = base_url; api.etags = Map.new(); api.bodies = Map.new(); api.offline = false
+            MutationRep { ok: true }
+        }
     }
 }
 
@@ -736,6 +762,7 @@ pub fn WorkspaceStore.apply_global_sync_partial(mut s: WorkspaceStore, move p: G
     if move p.people is .Some(v) { s.people = move v }
     if move p.pings is .Some(v) { s.pings = move v }
     if move p.activity is .Some(v) { s.activity = move v }
+    if move p.bookmarks is .Some(v) { s.bookmarks = move v }
 }
 
 pub fn WorkspaceStore.apply_global_sync(mut s: WorkspaceStore, move p: GlobalSyncPayload) needs { HostBridge } {
@@ -751,6 +778,7 @@ pub fn WorkspaceStore.apply_global_sync(mut s: WorkspaceStore, move p: GlobalSyn
     if !s.people.is_empty() { batch.push(("people", std.json.encode(s.people))) }
     if !s.pings.is_empty() { batch.push(("pings", std.json.encode(s.pings))) }
     if !s.activity.is_empty() { batch.push(("activity", std.json.encode(s.activity))) }
+    batch.push(("bookmarks", std.json.encode(s.bookmarks)))
     s.persist(batch)
 }
 
@@ -873,6 +901,73 @@ pub fn WorkspaceStore.tool_holding(s: WorkspaceStore, tool: ProjectTool, recordi
 
 pub fn WorkspaceStore.project_synced_ms(s: WorkspaceStore, pid: i64) -> i64 { if s.project_caches.get_view(pid) is .Some(pc) { pc.synced_ms } else { 0 } }
 pub fn WorkspaceStore.find_project(s: WorkspaceStore, pid: i64) -> Option<BcProject> { for p in s.projects { if p.id == pid { return .Some(p.clone()) } }; .None }
+
+pub fn WorkspaceStore.find_direct_ping(s: WorkspaceStore, person_id: i64) -> Option<BcPing> {
+    for p in s.pings {
+        let others: Vec<BcPerson> = [ x.clone() for x in p.people if x.id != s.me.id ]
+        if others.len() == 1 && others[0].id == person_id { return .Some(p.clone()) }
+        if p.people.len() == 1 && p.people[0].id == person_id { return .Some(p.clone()) }
+    }
+    .None
+}
+
+pub fn WorkspaceStore.is_bookmarked(s: WorkspaceStore, recording_id: i64) -> bool {
+    recording_id > 0 && s.bookmarks.any { b => b.recording_id == recording_id }
+}
+
+pub fn WorkspaceStore.set_bookmark_local(mut s: WorkspaceStore, bookmark: BcBookmark, bookmarked: bool) {
+    if bookmarked {
+        if s.is_bookmarked(bookmark.recording_id) { return }
+        let next: Vec<BcBookmark> = [bookmark.clone()]
+        next.append_move(move s.bookmarks)
+        s.bookmarks = move next
+    } else {
+        s.bookmarks.retain { b => b.recording_id != bookmark.recording_id }
+    }
+}
+
+pub fn WorkspaceStore.upsert_bookmark(mut s: WorkspaceStore, bookmark: BcBookmark) {
+    if bookmark.recording_id <= 0 { return }
+    if (s.bookmarks.find_index { b => b.recording_id == bookmark.recording_id }) is .Some(i) { s.bookmarks[i] = bookmark.clone() }
+    else {
+        let next: Vec<BcBookmark> = [bookmark.clone()]
+        next.append_move(move s.bookmarks)
+        s.bookmarks = move next
+    }
+}
+
+pub fn WorkspaceStore.upsert_ping(mut s: WorkspaceStore, ping: BcPing) {
+    if (s.pings.find_index { p => p.id == ping.id }) is .Some(i) { s.pings[i] = ping.clone() }
+    else {
+        let next: Vec<BcPing> = [ping.clone()]
+        next.append_move(move s.pings)
+        s.pings = move next
+    }
+}
+
+pub fn WorkspaceStore.clear_account_state(mut s: WorkspaceStore) {
+    s.projects = []; s.assignments = []; s.notifications = []; s.unread_count = 0
+    s.pings = []; s.activity = []; s.people = []; s.bookmarks = []
+    s.project_caches = Map.new(); s.details = Map.new(); s.search_results = []; s.search_error = ""; s.search_query_done = ""
+    s.global_schedule = []; s.folders = Map.new(); s.ping_lines = Map.new(); s.question_answers = Map.new()
+    s.loaded_project_id = 0; s.cur_todolists = []; s.cur_todos = []; s.cur_hill_chart = BcHillChart {}
+    s.cur_card_table = BcCardTable {}; s.cur_chat_lines = []; s.cur_messages = []; s.cur_schedule = []
+    s.cur_questions = []; s.cur_vaults = []; s.cur_documents = []; s.cur_uploads = []
+    s.card_origins = Map.new(); s.last_sync_ms = 0; s.sync_errors = Map.new(); s.last_error = ""; s.me = BcPerson {}
+}
+
+pub fn WorkspaceStore.switch_account(mut s: WorkspaceStore, account_id: i64, account_name: str) needs { HostBridge } {
+    if account_id <= 0 { return }
+    s.config.account_id = account_id
+    s.config.account_name = account_name.clone()
+    if s.config.api_base_url.is_empty() { let _ = save_config(s.platform, s.config) }
+    s.account_name = if !account_name.is_empty() { account_name.clone() } else { "Basecamp #${account_id}" }
+    s.cache_path = if s.config.api_base_url.is_empty() { cache_db_path(s.platform, account_id) } else { "" }
+    s.clear_account_state()
+    s.api.base_url = scoped_api_base(s.config)
+    s.api.etags = Map.new(); s.api.bodies = Map.new(); s.api.offline = false
+    if !s.cache_path.is_empty() { s.load_from_cache() }
+}
 
 pub fn WorkspaceStore.refresh_global(mut s: WorkspaceStore) needs { HostBridge, std.tasks.Tasks } {
     if !s.authenticated { return }

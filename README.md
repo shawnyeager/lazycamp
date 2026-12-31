@@ -13,7 +13,7 @@
   <a href="https://blood.so"><img src="https://img.shields.io/badge/built_with-Blood_0.0.28-c92a3e.svg" alt="Built with Blood 0.0.28"></a>
   <a href="https://madewithblood.com"><img src="https://img.shields.io/badge/showcase-madewithblood.com-8b1e2d.svg" alt="Made with Blood"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.1.0--alpha.1-orange.svg" alt="v0.1.0-alpha.1"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.2.0--alpha.1-orange.svg" alt="v0.2.0-alpha.1"></a>
   <a href="TESTING.md"><img src="https://img.shields.io/badge/alpha_testing-guide-green.svg" alt="Alpha Testing Guide"></a>
 </p>
 
@@ -29,8 +29,8 @@
 
 | Binary | Language | Targets | Uncompressed |
 |---|---|---|---:|
-| **`lazycamp`** (Omarchy native) | **Blood `0.0.28`** | Linux `x86_64` (`1.8 MB` `.tar.gz` w/ icons) | **3.7 MB** |
-| **`lazycamp.com`** (Cosmopolitan APE) | **Blood `0.0.28`** | **Dual-arch `x86_64` + `aarch64`** (Linux, macOS, Windows, BSD + Mbed TLS 3.6.8 + CA roots) | **9.8 MB** |
+| **`lazycamp`** (Omarchy native) | **Blood `0.0.28`** | Linux `x86_64` (`1.9 MB` `.tar.gz` w/ icons) | **4.0 MB** |
+| **`lazycamp.com`** (Cosmopolitan APE) | **Blood `0.0.28`** | **Dual-arch `x86_64` + `aarch64`** (Linux, macOS, Windows, BSD + Mbed TLS 3.6.8 + CA roots) | **11 MB** |
 | `lazydocker` | Go | Single-arch Linux `x86_64` | 13 MB |
 | `lazygit` | Go | Single-arch Linux `x86_64` | 22 MB |
 | `basecamp` CLI | Go | Single-arch Linux `x86_64` | 51 MB |
@@ -69,7 +69,7 @@
 ## What's Inside
 
 - **4-Panel Cockpit** — `[1]─Workspace`, `[2]─Projects`, `[3]─Main`, and `[4]─Details` with `+`/`_` zoom, `Ctrl+K` command palette, `/` universal search, clickable OSC-8 links, and searchable `?` help.
-- **Global & Project Calendar** — interactive Month Grid + Day Agenda merging events, recurring occurrences, and due assignments, with participants, clickable `Join meeting` links, and inline `a`/`e`/`D` CRUD.
+- **Global & Project Calendar** — interactive Month Grid + Day Agenda merging events, recurring occurrences, and due tasks, with participants, clickable `Join meeting` links, and inline `a`/`e`/`D` CRUD.
 - **Core Basecamp 5 Coverage** — Tasks, Notifications (with Bubble-ups), Calendar & Schedule, Pings, Activity, People, To-dos, Braille Hill Charts, Kanban Card Tables, Message Board, Campfire, Check-ins, Docs & Files (with downloads), Email Forwards, Doors, Comments, and Emoji Boosts.
 - **Instant & Offline-First** — `0 ms` cached startup (`0600` local snapshot), 8-slot HTTP/1.1 keep-alive TLS pool, optimistic non-blocking writes with rollback, and automatic background sync.
 - **Clean Companion to `basecamp-cli`** — shares your `basecamp auth login` session (with auto account discovery & `401` refresh) and keeps a razor-thin CLI (`sync`, `auth`, `doctor`, `platform`, `version`) with zero command overlap.
@@ -79,13 +79,13 @@
 
 ## Install
 
-**Omarchy Linux / Linux `x86_64`** (native `3.7 MB` binary + theme-adaptable icons + launcher):
+**Omarchy Linux / Linux `x86_64`** (native `4.0 MB` binary + theme-adaptable icons + launcher):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts/install.sh | sh
 ```
 
-**macOS (Apple Silicon & Intel), Linux `aarch64`, or BSD** (single-file `9.8 MB` Fat APE):
+**macOS (Apple Silicon & Intel), Linux `aarch64`, or BSD** (single-file `11 MB` Fat APE):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts/install.sh | sh -s -- --ape
