@@ -126,12 +126,12 @@ namespace lazycamp
 }
 
 @derive(std.Eq, std.Json) pub struct BcDocument {
-    pub id: i64 = 0, pub vault_id: i64 = 0, pub project_id: i64 = 0, pub title: str = "", pub content: str = "", pub status: str = ""
+    pub id: i64 = 0, pub vault_id: i64 = 0, pub parent_title: str = "", pub project_id: i64 = 0, pub title: str = "", pub content: str = "", pub status: str = ""
     pub creator: BcPerson = BcPerson {}, pub comments_count: i64 = -1, pub boosts_count: i64 = 0, pub updated_at: str = "", pub app_url: str = ""
 }
 
 @derive(std.Eq, std.Json) pub struct BcUpload {
-    pub id: i64 = 0, pub vault_id: i64 = 0, pub title: str = "", pub filename: str = "", pub content_type: str = "", pub byte_size: i64 = 0
+    pub id: i64 = 0, pub vault_id: i64 = 0, pub parent_title: str = "", pub title: str = "", pub filename: str = "", pub content_type: str = "", pub byte_size: i64 = 0
     pub description: str = "", pub download_url: str = "", pub creator: BcPerson = BcPerson {}, pub comments_count: i64 = -1, pub created_at: str = "", pub app_url: str = ""
 }
 

@@ -389,7 +389,7 @@ pub fn decode_vaults(json: str) -> Vec<BcVault> { jd_list(json, read_vault) }
 
 priv fn read_document(n: std.json.DocNode) -> BcDocument {
     BcDocument {
-        id: jd_int(n, "id"), vault_id: jd_sub_int(n, "parent", "id"), project_id: jd_sub_int(n, "bucket", "id"),
+        id: jd_int(n, "id"), vault_id: jd_sub_int(n, "parent", "id"), parent_title: jd_sub_str(n, "parent", "title"), project_id: jd_sub_int(n, "bucket", "id"),
         title: jd_str(n, "title"), content: jd_str(n, "content"), status: jd_str(n, "status"),
         creator: jd_person(n, "creator"), comments_count: jd_count(n, "comments_count"),
         boosts_count: jd_int(n, "boosts_count"), updated_at: jd_str(n, "updated_at"), app_url: jd_str(n, "app_url"),
@@ -400,12 +400,13 @@ pub fn decode_documents(json: str) -> Vec<BcDocument> { jd_list(json, read_docum
 
 priv fn read_upload(n: std.json.DocNode) -> BcUpload {
     BcUpload {
-        id: jd_int(n, "id"), vault_id: jd_sub_int(n, "parent", "id"), title: jd_str2(n, "title", "filename"),
+        id: jd_int(n, "id"), vault_id: jd_sub_int(n, "parent", "id"), parent_title: jd_sub_str(n, "parent", "title"), title: jd_str2(n, "title", "filename"),
         filename: jd_str2(n, "filename", "title"), content_type: jd_str(n, "content_type"),
         byte_size: jd_int(n, "byte_size"), description: jd_str(n, "description"), download_url: jd_str(n, "download_url"),
         creator: jd_person(n, "creator"), comments_count: jd_count(n, "comments_count"), created_at: jd_str(n, "created_at"), app_url: jd_str(n, "app_url"),
     }
 }
+pub fn decode_upload(json: str) -> BcUpload { jd_one(json, read_upload) }
 pub fn decode_uploads(json: str) -> Vec<BcUpload> { jd_list(json, read_upload) }
 
 priv fn read_inbox_forward(n: std.json.DocNode) -> BcInboxForward {

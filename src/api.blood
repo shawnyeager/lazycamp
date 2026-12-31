@@ -297,6 +297,9 @@ pub fn ApiClient.list_todoset_todos(mut cli: ApiClient, proj: BcProject, tool: B
 }
 
 pub fn ApiClient.get_todo(mut cli: ApiClient, id: i64) -> Option<BcTodo> needs { HostBridge } { cli.get_one("/todos/${id}.json", decode_todo) }
+pub fn ApiClient.get_document(mut cli: ApiClient, id: i64) -> Option<BcDocument> needs { HostBridge } { cli.get_one("/documents/${id}.json", decode_document) }
+pub fn ApiClient.get_message(mut cli: ApiClient, id: i64) -> Option<BcMessage> needs { HostBridge } { cli.get_one("/messages/${id}.json", decode_message) }
+pub fn ApiClient.get_upload(mut cli: ApiClient, id: i64) -> Option<BcUpload> needs { HostBridge } { cli.get_one("/uploads/${id}.json", decode_upload) }
 pub fn ApiClient.create_todo_step(mut cli: ApiClient, todo_id: i64, title: str) -> Option<BcSubtask> needs { HostBridge } {
     cli.post_one("/recordings/${todo_id}/subtasks.json", encode_create_step(title), decode_subtask)
 }

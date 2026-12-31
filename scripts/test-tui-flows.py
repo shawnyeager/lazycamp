@@ -79,13 +79,14 @@ def doc(i, title, vault=40):
     if i == 400:
         paras = "".join(f"<p>Paragraph {k} of long handbook text.</p>" for k in range(45))
         body = f"<h2>Overview</h2><p>First needle appears here.</p>{paras}<p>Second needle sits at the bottom.</p>"
-    return {"id": i, "title": title, "content": body, "creator": BOB, "parent": {"id": vault},
+    parent_title = "Strategy" if vault == 41 else "Docs & Files"
+    return {"id": i, "title": title, "content": body, "creator": BOB, "parent": {"id": vault, "title": parent_title},
             "updated_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/documents/{i}"}
 
 
 def upload(base, i, filename, kind="ok"):
     return {"id": i, "title": filename, "filename": filename, "content_type": "application/octet-stream", "byte_size": len(BLOB),
-            "creator": BOB, "parent": {"id": 41}, "created_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/uploads/{i}",
+            "creator": BOB, "parent": {"id": 41, "title": "Strategy"}, "created_at": "2026-01-10T03:00:00Z", "app_url": f"{APP}/uploads/{i}",
             "download_url": f"{base}/buckets/100/uploads/{i}/download/{kind}"}
 
 
@@ -352,6 +353,30 @@ class Api:
                 if m := re.fullmatch(r"/todos/(\d+)\.json", p):
                     t = BY_ID.get(int(m[1]))
                     return self.send(200, t) if t and t["type"] == "todo" else self.send(404, {})
+                if m := re.fullmatch(r"/documents/(\d+)\.json", p):
+                    want = int(m[1])
+                    for key, rows in api.routes.items():
+                        if key.endswith("/documents.json") and isinstance(rows, list):
+                            for row in rows:
+                                if row.get("id") == want:
+                                    return self.send(200, row)
+                    return self.send(404, {})
+                if m := re.fullmatch(r"/messages/(\d+)\.json", p):
+                    want = int(m[1])
+                    for key, rows in api.routes.items():
+                        if key.endswith("/messages.json") and isinstance(rows, list):
+                            for row in rows:
+                                if row.get("id") == want:
+                                    return self.send(200, row)
+                    return self.send(404, {})
+                if m := re.fullmatch(r"/uploads/(\d+)\.json", p):
+                    want = int(m[1])
+                    for key, rows in api.routes.items():
+                        if key.endswith("/uploads.json") and isinstance(rows, list):
+                            for row in rows:
+                                if row.get("id") == want:
+                                    return self.send(200, row)
+                    return self.send(404, {})
                 if m := re.fullmatch(r"/recordings/(\d+)/comments\.json", p):
                     return self.send(200, [{"id": 9, "content": f"<p>Comment on {m[1]}</p>", "creator": BOB,
                                             "created_at": "2026-01-10T03:00:00Z"}])
@@ -1339,7 +1364,7 @@ def global_search_and_jump_to_context(t, api):
     t.type("strategy")
     t.key("Enter")
     t.see("Nested doc")
-    t.see("Deep strategy note")
+    t.see("Doc body 499")
     assert "/search.json" in api.gets, f"expected /search.json call: {api.gets}"
     t.key("Enter")
     t.see("Docs › Strategy")
@@ -1380,6 +1405,75 @@ def global_search_and_jump_to_context(t, api):
     t.key("f")
     t.see("Direct todo")
     assert "Direct todo" in t.selected(), f"expected Direct todo selected after Activity jump: {t.selected()}"
+
+
+@check
+def main_g_and_G_jump_tasks_and_docs(t, api):
+    t.see("Task 00")
+    t.wait("Syncing", gone=True)
+    t.project()
+    t.see("Direct todo")
+    t.key("G")
+    last = t.selected()
+    t.key("g")
+    assert "Direct todo" in t.selected() or "Loose todo" in t.selected() or "Grouped todo" in t.selected(), t.selected()
+    first = t.selected()
+    assert first != last, f"G then g did not move Tasks selection: {first!r} vs {last!r}"
+    t.key("G")
+    assert t.selected() == last, f"G did not return to last Task: {t.selected()!r} vs {last!r}"
+    t.key("]")
+    t.see("Root doc 00")
+    t.key("G")
+    assert "Root doc 39" in t.selected(), f"G did not select last Doc: {t.selected()}"
+    t.key("g")
+    assert "Strategy" in t.selected() or "Root doc 00" in t.selected(), f"g did not select first Docs row: {t.selected()}"
+
+
+@check
+def bookmarked_document_shows_fetched_body(t, api):
+    api.bookmarks = [{
+        "id": 9001, "created_at": "2026-02-01T00:00:00Z", "updated_at": "2026-02-01T00:00:00Z",
+        "recording": {"id": 499, "title": "Nested doc", "type": "Document", "bucket": BUCKET,
+                      "parent": {"id": 41, "title": "Strategy", "type": "Vault"},
+                      "app_url": f"{APP}/documents/499"},
+    }]
+    t.see("Task 00")
+    t.wait("Syncing", gone=True)
+    t.key("R")
+    t.wait("Syncing", gone=True)
+    t.workspace_row(7)
+    t.see("Nested doc")
+    t.wait("Syncing", gone=True)
+    t.see("Doc body 499", 6.0)
+    assert "No description." not in t.screen(), t.screen()
+    assert "/documents/499.json" in api.gets, api.gets
+
+
+@check
+def notification_f_opens_nested_document_folder(t, api):
+    api.routes["/my/readings.json"] = {
+        "unreads": [{
+            "id": 77, "title": "Nested doc", "type": "Document", "section": "inbox", "bucket_name": "Harbor",
+            "creator": BOB, "unread_count": 1, "readable_sgid": "sgid77", "content_excerpt": "Deep strategy note",
+            "created_at": "2026-01-10T03:00:00Z", "updated_at": "2026-01-10T03:00:00Z",
+            "app_url": f"{APP}/documents/499",
+        }],
+        "reads": [], "memories": [], "bubble_ups": [], "bubble_ups_count": 0, "scheduled_bubble_ups": [],
+    }
+    t.see("Task 00")
+    t.wait("Syncing", gone=True)
+    t.key("R")
+    t.wait("Syncing", gone=True)
+    t.workspace_row(1)
+    t.see("Nested doc")
+    t.key("f")
+    t.see("Docs › Strategy", 6.0)
+    t.see("Nested doc")
+    assert "Nested doc" in t.selected(), f"expected Nested doc selected after notification jump: {t.selected()}"
+    t.key("Escape")
+    t.see("Strategy/")
+    t.see("Root doc 00")
+    assert "/documents/499.json" in api.gets, api.gets
 
 
 def run_custom_env_checks(api):
@@ -1695,6 +1789,31 @@ def run_custom_env_checks(api):
         assert not api.writes, api.writes
         return t
 
+    def read_only_stays_visible_during_sync(home):
+        t = Tui(api, home, extra_args="--read-only")
+        t.see("Task 00")
+        t.wait("Syncing", gone=True)
+        api.delay = 0.8
+        t.key("R")
+        t.see("Syncing", 2.0)
+        assert "RO" in t.screen(), t.screen()
+        t.wait("Syncing", gone=True, timeout=6.0)
+        api.delay = 0
+        return t
+
+    def unauthenticated_cached_startup_shows_not_signed_in(home):
+        t = Tui(api, home)
+        t.see("Task 00")
+        t.wait("Syncing", gone=True)
+        t.key("q")
+        time.sleep(0.3)
+        t.tm("kill-server")
+        t = Tui(api, home, extra_env={"BASECAMP_TOKEN": "", "LAZYCAMP_TOKEN": ""})
+        t.see("Task 00", 6.0)
+        t.see("Not signed in")
+        t.see("cached")
+        return t
+
     def read_only_downloads_to_xdg_dir(home):
         t = Tui(api, home, extra_env={"XDG_DOWNLOAD_DIR": f"{home}/new/inbox"}, extra_args="--read-only")
         t.see("Task 00")
@@ -1709,6 +1828,8 @@ def run_custom_env_checks(api):
         assert not api.writes, api.writes
         return t
 
+    run_one("read_only_stays_visible_during_sync", read_only_stays_visible_during_sync)
+    run_one("unauthenticated_cached_startup_shows_not_signed_in", unauthenticated_cached_startup_shows_not_signed_in)
     run_one("read_only_downloads_to_xdg_dir", read_only_downloads_to_xdg_dir)
     run_one("auto_background_poll_timer", auto_background_poll_timer)
     run_one("omarchy_live_theme_hot_reload", omarchy_live_theme_hot_reload)

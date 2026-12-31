@@ -1134,7 +1134,7 @@ priv fn draw_detail_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Worksp
                 else if body is .Some((html, steps)) {
                     if html.is_empty() { v.text("No description.", foreground: th.faint.foreground, italic: true) }
                     else { draw_rich_lines_marked(mut v, mut ui, render_rich_html(html, prose_cols), dquery, true) }
-                    if !steps.is_empty() || item.body_at != .Here || store.find_todo(item.recording_id).is_some() || store.find_card(item.recording_id).is_some() {
+                    if !steps.is_empty() || item.body_at == .Todo || item.body_at == .Card || store.find_todo(item.recording_id).is_some() || store.find_card(item.recording_id).is_some() {
                         v.spacer(.fixed(1), .fixed(1)); v.text("Steps", foreground: th.title.foreground, bold: true)
                         let si = 0u64
                         for st in steps {
@@ -1258,15 +1258,16 @@ priv fn draw_rich_lines_marked(mut v: tui.View<UiMsg>, mut ui: UiState, lines: V
 priv fn status_right_text(ui: UiState, store: WorkspaceStore, now_ms: i64) -> (str, ui.tokens.PackedColor) {
     let th = ui.palette.tui_theme; let key = sync_key(ui, store)
     let ember_fg = pack_rgb(ui.palette.orange)
-    if ui.pending_writes > 0 { return ("${campfire_sync_glyph(ui.spinner_tick)} Saving (${ui.pending_writes})", ember_fg) }
-    if !ui.downloads.is_empty() { return ("${campfire_sync_glyph(ui.spinner_tick)} Downloading ${fit_str(ui.downloads[0], 24)} · ${format_bytes(ui.download_bytes)}", ember_fg) }
-    if ui.search_loading { return ("${campfire_sync_glyph(ui.spinner_tick)} Searching", ember_fg) }
-    if ui.syncing { return ("${campfire_sync_glyph(ui.spinner_tick)} Syncing", ember_fg) }
-    if !(store.sync_errors.get_cloned(key) ?? "").is_empty() { return ("Sync error · R", th.danger.foreground) }
+    let ro = if ui.read_only { "RO · " } else { "" }
+    if ui.pending_writes > 0 { return ("${ro}${campfire_sync_glyph(ui.spinner_tick)} Saving (${ui.pending_writes})", ember_fg) }
+    if !ui.downloads.is_empty() { return ("${ro}${campfire_sync_glyph(ui.spinner_tick)} Downloading ${fit_str(ui.downloads[0], 24)} · ${format_bytes(ui.download_bytes)}", ember_fg) }
+    if ui.search_loading { return ("${ro}${campfire_sync_glyph(ui.spinner_tick)} Searching", ember_fg) }
+    if ui.syncing { return ("${ro}${campfire_sync_glyph(ui.spinner_tick)} Syncing", ember_fg) }
+    if !(store.sync_errors.get_cloned(key) ?? "").is_empty() { return ("${ro}Sync error · R", th.danger.foreground) }
+    if !store.authenticated && store.has_cached_data() { return ("${ro}Not signed in · cached", th.warn.foreground) }
     let synced_ms = if key < 0 { (store.folders.get_cloned(-key) ?? FolderContents {}).synced_ms } else if key > 0 { store.project_synced_ms(key) } else { store.last_sync_ms }
     let age = format_sync_age(synced_ms, now_ms)
     let zoom = match ui.screen_mode { .Normal => "", .Half => "Half · ", .Full => "Full · " }
-    let ro = if ui.read_only { "RO · " } else { "" }
     let dr = if !ui.saved_editor_draft.is_empty() { "Draft · " } else { "" }
     ("${zoom}${ro}${dr}lazycamp · ${if !age.is_empty() { age } else { ui.palette.name }}", th.faint.foreground)
 }
