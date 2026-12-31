@@ -952,7 +952,7 @@ pub fn WorkspaceStore.clear_account_state(mut s: WorkspaceStore) {
     s.global_schedule = []; s.folders = Map.new(); s.ping_lines = Map.new(); s.question_answers = Map.new()
     s.loaded_project_id = 0; s.cur_todolists = []; s.cur_todos = []; s.cur_hill_chart = BcHillChart {}
     s.cur_card_table = BcCardTable {}; s.cur_chat_lines = []; s.cur_messages = []; s.cur_schedule = []
-    s.cur_questions = []; s.cur_vaults = []; s.cur_documents = []; s.cur_uploads = []
+    s.cur_questions = []; s.cur_vaults = []; s.cur_documents = []; s.cur_uploads = []; s.cur_forwards = []; s.cur_doors = []
     s.card_origins = Map.new(); s.last_sync_ms = 0; s.sync_errors = Map.new(); s.last_error = ""; s.me = BcPerson {}
 }
 

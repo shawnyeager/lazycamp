@@ -2392,6 +2392,7 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
             let now_ms = host_wall_ms(); let mono_ms = host_mono_ms()
 
             while rep_ch.try_recv() is .Ok(tagged) {
+                if tagged.rep is .Download { rep: drep } { apply_download_rep(mut ui, drep, now_ms); dirty = true; continue }
                 if tagged.epoch != ui.account_epoch { continue }
                 let rep = tagged.rep
                 let today = today_in(ui.zone, now_ms); let kept = selected_id(ui, store, today); let jumped = false

@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://blood.so"><img src="https://img.shields.io/badge/built_with-Blood_0.0.28-c92a3e.svg" alt="Built with Blood 0.0.28"></a>
-  <a href="https://madewithblood.com"><img src="https://img.shields.io/badge/showcase-madewithblood.com-8b1e2d.svg" alt="Made with Blood"></a>
+  <a href="https://madewithblood.com/p/shawnyeager/lazycamp"><img src="https://img.shields.io/badge/showcase-madewithblood.com-8b1e2d.svg" alt="Made with Blood"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.2.0--alpha.1-orange.svg" alt="v0.2.0-alpha.1"></a>
   <a href="TESTING.md"><img src="https://img.shields.io/badge/alpha_testing-guide-green.svg" alt="Alpha Testing Guide"></a>

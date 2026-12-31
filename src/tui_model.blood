@@ -668,7 +668,7 @@ pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option
             let b = visible_bookmarks(ui, store)[row]
             parts = [search_kind_label(b.kind), b.project_name.clone(), b.parent_title.clone(), if b.updated_at.is_empty() { "" } else { format_short_timestamp(b.updated_at, today) }]
             let body_at: BodySource = if b.kind == "Todo" { .Todo } else if b.kind == "Kanban::Card" { .Card } else { .Here }
-            SelectedItem { recording_id: b.recording_id, title: b.title.clone(), app_url: b.app_url.clone(), body_at, body_html: b.excerpt.clone() }
+            SelectedItem { recording_id: b.recording_id, title: b.title.clone(), app_url: b.app_url.clone(), body_at, body_html: b.excerpt.clone(), is_forward: b.kind.starts_with("Inbox::"), is_door: b.kind == "Door" }
         }
         .Todos => {
             let td = visible_project_todos(ui, store)[row]
