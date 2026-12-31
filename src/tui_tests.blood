@@ -1236,3 +1236,68 @@ test "pkg/tui card table and to-do completeness: steps, on-hold, Space done, com
         assert app.contains("Quit")
     }
 }
+
+test "pkg/tui d downloads files, keeps due dates on to-dos and cards, and works in read-only mode" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        let file = "<bc-attachment href=\"https://storage.3.basecamp.com/1/blobs/k/download/plan.pdf\" filename=\"plan.pdf\"></bc-attachment>"
+        let second = "<bc-attachment href=\"https://storage.3.basecamp.com/1/blobs/z/download/map.png\" filename=\"map.png\"></bc-attachment>"
+        store.cur_uploads = [BcUpload { id: 962, title: "Logo", filename: "logo.png", byte_size: 1281, description: file.clone(), download_url: "https://3.basecampapi.com/1/uploads/962/download/logo.png" }]
+        store.cur_messages[0].content = file.clone()
+        let ui = UiState { scope: .Project, active_project_id: 49254752, active_tool_idx: 7, read_only: true, term_cols: 132u16, term_rows: 36u16 }
+        let app = tui.TestApp.new<UiMsg>(132u16, 36u16)
+        app.rt.set_theme(ui.palette.tui_theme.clone())
+
+        // An upload saves its own file even when its notes carry attachments, from [3] and [4]
+        ui.set_sel(.Docs, 1)
+        for pane in [FocusPane.Main, FocusPane.Detail] {
+            ui.focus = pane
+            let eff = handle_key_event(mut ui, mut store, 'd', 0, NOW_MS)
+            assert eff.download is .Some(DownloadReq { url: "https://3.basecampapi.com/1/uploads/962/download/logo.png", filename: "logo.png", dest_dir: dir }) && !dir.is_empty()
+            assert eff.mutation.is_none() && ui.toast_msg.contains("Downloading logo.png")
+        }
+
+        // A doc without files says so
+        ui.focus = .Main; ui.set_sel(.Docs, 0)
+        let none = handle_key_event(mut ui, mut store, 'd', 0, NOW_MS)
+        assert none.download.is_none() && ui.toast_msg.contains("No files to download")
+
+        // One attachment saves at once. A second one, from a comment, opens a picker
+        let tabs = enabled_project_tabs(store.projects[0], true)
+        if (tabs.find_index { t => t.kind == .Messages }) is .Some(mi) { ui.active_tool_idx = mi }
+        let one = handle_key_event(mut ui, mut store, 'd', 0, NOW_MS)
+        assert one.download is .Some(DownloadReq { filename: "plan.pdf", .. })
+        store.append_comment_local(701, BcComment { id: 992, recording_id: 701, content: "$file$second" })
+        let _ = handle_key_event(mut ui, mut store, 'd', 0, NOW_MS)
+        assert ui.overlay == .Downloads
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert app.contains("Download File") && app.contains("plan.pdf") && app.contains("map.png")
+        let _ = handle_key_event(mut ui, mut store, 'j', 0, NOW_MS)
+        let picked = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        assert ui.overlay == .None && picked.download is .Some(DownloadReq { filename: "map.png", .. })
+
+        // Results name the saved file, or the file that failed, in the order asked
+        ui.downloads = ["map.png", "gone.pdf"]
+        apply_download_rep(mut ui, DownloadRep { ok: true, status: 200, bytes: 1281, path: "/home/ada/Downloads/map (1).png" }, NOW_MS)
+        assert ui.toast_msg == "Saved map (1).png (1.3 KB) to /home/ada/Downloads" && ui.downloads == ["gone.pdf"]
+        paint_frame(mut app.rt, mut ui, store, NOW_MS + 10_000)
+        assert app.contains("Downloading gone.pdf")
+        apply_download_rep(mut ui, DownloadRep { status: 404, error: "HTTP 404" }, NOW_MS)
+        assert ui.toast_msg == "Could not download gone.pdf: HTTP 404" && ui.downloads.is_empty()
+
+        // To-dos and cards keep the due-date editor
+        let rw = UiState { scope: .Assignments, active_project_id: 49254752 }
+        for pane in [FocusPane.Main, FocusPane.Detail] {
+            rw.focus = pane; rw.inline_mode = .None
+            let due = handle_key_event(mut rw, mut store, 'd', 0, NOW_MS)
+            assert due.download.is_none() && rw.inline_mode == .EditDue && rw.compose_target_id == 501
+        }
+        rw = UiState { scope: .Project, active_project_id: 49254752 }
+        for kind in [ProjectTool.Todos, ProjectTool.CardTable] {
+            if (tabs.find_index { t => t.kind == kind }) is .Some(ti) { rw.active_tool_idx = ti }
+            rw.inline_mode = .None
+            let _ = handle_key_event(mut rw, mut store, 'd', 0, NOW_MS)
+            assert rw.inline_mode == .EditDue
+        }
+    }
+}

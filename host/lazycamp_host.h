@@ -40,6 +40,13 @@ int64_t bc_fs_file_mtime(const uint8_t *path, size_t path_len);
 // Binary req: [u32 timeout_ms][u8 flags][u32 mlen][m][u32 ulen][u][u32 nh][k,v...][u32 blen][body]
 // Binary resp: [i32 status][u32 hlen][u32 blen][u32 elen][headers_json][body][err]
 int64_t bc_http_request(const uint8_t *req_bin, size_t req_len, uint8_t *resp_out, size_t resp_cap);
+// Stream a GET to a new file in dir (created if missing); name must be one sanitized path component.
+// Never replaces a file and leaves nothing behind on failure. resp needs 4608 bytes; never returns -needed.
+// Binary resp: [i32 status][u32 bytes][u32 plen][u32 elen][path][err]
+int64_t bc_http_download_file(const uint8_t *req_bin, size_t req_len, const uint8_t *dir, size_t dir_len,
+                              const uint8_t *name, size_t name_len, uint8_t *out, size_t out_cap);
+int64_t bc_http_download_bytes(void);
+void    bc_http_download_abort(void);
 
 // Desktop / Basecamp CLI auth / external editor helpers
 int32_t bc_os_open_url(const uint8_t *url, size_t url_len);

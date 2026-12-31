@@ -108,3 +108,15 @@ test "models decode upcoming schedule report with events, occurrences, and assig
     let enc = encode_schedule_entry("Retro", "2026-12-30T14:00:00", "2026-12-30T15:00:00", false, "")
     assert enc.contains("\"summary\":\"Retro\"") && enc.contains("\"all_day\":false")
 }
+
+test "download names are one safe path component" {
+    let cases: Vec<(str, str)> = [
+        ("report.pdf", "report.pdf"), ("../../etc/passwd", "etc_passwd"), ("a/b\\c", "a_b_c"), (".hidden", "hidden"),
+        ("..", "download"), ("/", "download"), ("", "download"), ("  \t ", "download"), ("C:\\Windows\\win.ini", "C__Windows_win.ini"),
+        ("a\u{0}b\n\u{1B}[31mc.txt", "ab [31mc.txt"), ("invoice\u{202E}fdp.exe", "invoicefdp.exe"), ("a..b...pdf", "a.b.pdf"),
+        ("dir/../x.txt", "dir_x.txt"), ("trailing. . ", "trailing"), ("Q1: plan?.md", "Q1_ plan_.md"), ("caf\u{E9} \u{1F525}.png", "caf\u{E9} \u{1F525}.png"),
+    ]
+    for c in cases { assert sanitize_filename(c.0) == c.1 }
+    let long = sanitize_filename("${std.text.repeat("\u{E9}", 300)}.pdf")
+    assert long.len() <= 200 && long.starts_with("\u{E9}") && long.ends_with("\u{E9}.pdf")
+}

@@ -304,3 +304,9 @@ test "markdown_to_html handles UTF-8 @José, @Bob Jones surname guard, inline tr
     assert roundtrip.contains("<bc-attachment sgid=\"sgid-file-plan\"></bc-attachment>")
     assert markdown_to_html("First para\n\nSecond para", people) == "<div>First para</div><div><br></div><div>Second para</div>"
 }
+
+test "rich text lists its files and skips mentions, embeds and unlinked attachments" {
+    let html = "<div><bc-attachment sgid=\"a\" content-type=\"image/png\" href=\"https://storage.3.basecamp.com/1/blobs/k/download/logo%201.png\" filename=\"logo &amp; mark.png\"><figure><img src=\"x\"></figure></bc-attachment><bc-attachment content-type=\"application/vnd.basecamp.mention\" href=\"https://x.test/p\" filename=\"Bob\"></bc-attachment><bc-attachment content-type=\"application/vnd.basecamp.opengraph-embed\" href=\"https://x.test/page\" filename=\"page\"></bc-attachment><bc-attachment sgid=\"b\" filename=\"no-link.pdf\"></bc-attachment><bc-attachment href=\"javascript:alert(1)\" filename=\"evil.pdf\"></bc-attachment><BC-ATTACHMENT HREF='https://3.basecampapi.com/1/b.zip' FILENAME='b.zip'/></div>"
+    assert html_attachments(html) == [("logo & mark.png", "https://storage.3.basecamp.com/1/blobs/k/download/logo%201.png"), ("b.zip", "https://3.basecampapi.com/1/b.zip")]
+    assert html_attachments("<p>None</p>").is_empty() && html_attachments("<bc-attachment href=\"https://x").is_empty()
+}

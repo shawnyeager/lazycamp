@@ -7,7 +7,7 @@ namespace lazycamp
 @derive(Copy, Eq) pub enum Scope { Assignments, Notifications, Calendar, Pings, Activity, People, Search, Project }
 @derive(Copy, Eq) pub enum ProjectTool { Todos, CardTable, Messages, Campfire, Schedule, Checkins, Docs, HillChart }
 @derive(Copy, Eq) pub enum InlineMode { None, Filter, ProjectFilter, DetailSearch, GlobalSearch, AddTodo, EditTodo, AddCard, EditCard, AddMessage, EditMessage, AddDocument, EditDocument, EditComment, EditDue, AddSchedule, EditSchedule, Chat, PingChat, Comment, CheckinReply, BoostPick, AddStep }
-@derive(Copy, Eq) pub enum OverlayMode { None, Palette, Help, Links, Assignees, Campfire }
+@derive(Copy, Eq) pub enum OverlayMode { None, Palette, Help, Links, Downloads, Assignees, Campfire }
 @derive(Copy, Eq) pub enum DocKind { Folder, Document, Upload }
 @derive(Copy, Eq) pub enum BodySource { Here, Todo, Card }
 @derive(Copy, Eq) pub enum ListKind { None, Assignments, Notifications, Calendar, Pings, Activity, People, Search, Todos, Cards, Messages, Schedule, Checkins, Docs, HillDots }
@@ -60,11 +60,11 @@ pub struct ScrollMarks {
 
 pub struct DocEntry {
     pub kind: DocKind = .Document, pub id: i64 = 0, pub title: str = "", pub size: str = ""
-    pub body_html: str = "", pub creator: str = "", pub updated_at: str = "", pub app_url: str = "", pub comments_count: i64 = -1
+    pub body_html: str = "", pub creator: str = "", pub updated_at: str = "", pub app_url: str = "", pub download_url: str = "", pub comments_count: i64 = -1
 }
 
 pub struct SelectedItem {
-    pub recording_id: i64 = 0, pub title: str = "", pub meta: str = "", pub app_url: str = ""
+    pub recording_id: i64 = 0, pub title: str = "", pub meta: str = "", pub app_url: str = "", pub download_url: str = ""
     pub body_at: BodySource = .Here, pub body_html: str = "", pub steps: Vec<BcSubtask> = [], pub comments_count: i64 = -1
     pub is_folder: bool = false, pub is_ping: bool = false, pub is_checkin: bool = false, pub is_person: bool = false
 }
@@ -104,6 +104,8 @@ pub struct UiState {
     pub assignee_picked: Vec<i64> = [], pub assignee_target_id: i64 = 0, pub assignee_target_title: str = ""
     pub assignee_target_kind: TrashKind = .Todo
     pub syncing: bool = false, pub pending_writes: u64 = 0, pub spinner_tick: u64 = 0
+    /// Names of files being saved, oldest first. The worker takes them in order.
+    pub downloads: Vec<str> = [], pub download_bytes: i64 = 0
     pub toast_msg: str = "", pub toast_kind: tui.kit.ToastKind = .Info, pub toast_until_ms: i64 = 0
     pub last_completed: i64 = 0, pub last_trashed: Option<TrashBackup> = .None
     pub show_completed_todos: bool = false, pub show_on_hold: bool = false, pub step_sel: u64 = 0
@@ -481,7 +483,7 @@ pub fn visible_doc_entries(ui: UiState, store: WorkspaceStore) -> Vec<DocEntry> 
     }
     for u in fc.uploads {
         if !filtering || matches_filter(ui.filter_query, "${u.title} ${u.filename} ${u.creator.name} ${html_to_plain(u.description)}") {
-            out.push(DocEntry { kind: .Upload, id: u.id, title: u.filename.clone(), size: format_bytes(u.byte_size), body_html: u.description.clone(), creator: u.creator.name.clone(), updated_at: u.created_at.clone(), app_url: if u.app_url.is_empty() { u.download_url.clone() } else { u.app_url.clone() }, comments_count: u.comments_count })
+            out.push(DocEntry { kind: .Upload, id: u.id, title: u.filename.clone(), size: format_bytes(u.byte_size), body_html: u.description.clone(), creator: u.creator.name.clone(), updated_at: u.created_at.clone(), app_url: if u.app_url.is_empty() { u.download_url.clone() } else { u.app_url.clone() }, download_url: u.download_url.clone(), comments_count: u.comments_count })
         }
     }
     out
@@ -657,7 +659,7 @@ pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option
         _ => {
             let e = visible_doc_entries(ui, store)[row]
             parts = [e.creator.clone(), format_short_timestamp(e.updated_at, today), e.size.clone()]
-            SelectedItem { recording_id: e.id, title: e.title.clone(), app_url: e.app_url.clone(), body_html: e.body_html.clone(), comments_count: e.comments_count, is_folder: e.kind == .Folder }
+            SelectedItem { recording_id: e.id, title: e.title.clone(), app_url: e.app_url.clone(), download_url: e.download_url.clone(), body_html: e.body_html.clone(), comments_count: e.comments_count, is_folder: e.kind == .Folder }
         }
     }
     parts.retain { p => !p.is_empty() }
@@ -696,15 +698,36 @@ pub fn wanted_detail(ui: UiState, store: WorkspaceStore, today: Today) -> Option
     .Some(DetailReq { recording_id: item.recording_id, body_at: item.body_at, has_comments, asked_ms: 0 })
 }
 
+priv fn item_htmls(store: WorkspaceStore, item: SelectedItem) -> Vec<str> {
+    if item.is_checkin { return [ a.content.clone() for a in store.question_answers.get_cloned(item.recording_id) ?? [] ] }
+    let htmls: Vec<str> = []
+    let known = store.details.get_cloned(item.recording_id) ?? ItemDetail {}
+    if item.body_at == .Here { htmls.push(item.body_html.clone()) } else if known.body is .Some((h, _)) { htmls.push(h) }
+    for c in known.comments ?? [] { htmls.push(c.content.clone()) }
+    htmls
+}
+
+/// Unique `(filename, url)` files the selected item offers: an upload's own file, or attachments in its text and comments.
+pub fn item_downloads(ui: UiState, store: WorkspaceStore, today: Today) -> Vec<(str, str)> {
+    let .Some(item) = selected_item(ui, store, today) else { return [] }
+    if !item.download_url.is_empty() { return [(item.title.clone(), item.download_url.clone())] }
+    let out: Vec<(str, str)> = []
+    for html in item_htmls(store, item) {
+        for file in html_attachments(html) { if !out.any({ f => f.1 == file.1 }) { out.push(file.clone()) } }
+    }
+    out
+}
+
+/// Rows of the open picker: files to save, or links to open.
+pub fn overlay_links(ui: UiState, store: WorkspaceStore, today: Today) -> Vec<(str, str)> {
+    if ui.overlay == .Downloads { item_downloads(ui, store, today) } else { item_external_links(ui, store, today) }
+}
+
 /// Unique `(label, url)` links found in the selected item's body and loaded comments.
 pub fn item_external_links(ui: UiState, store: WorkspaceStore, today: Today) -> Vec<(str, str)> {
     let .Some(item) = selected_item(ui, store, today) else { return [] }
-    let htmls: Vec<str> = []
-    let known = store.details.get_cloned(item.recording_id) ?? ItemDetail {}
-    if item.body_at == .Here { htmls.push(item.body_html) } else if known.body is .Some((h, _)) { htmls.push(h) }
-    for c in known.comments ?? [] { htmls.push(c.content.clone()) }
     let out: Vec<(str, str)> = []; let seen: Vec<str> = []
-    for html in htmls {
+    for html in item_htmls(store, item) {
         for line in render_rich_html(html, 0) {
             for sp in line.spans {
                 if !sp.href.is_empty() && !seen.contains(sp.href) {

@@ -52,6 +52,10 @@ pub fn ApiClient.absorb(mut cli: ApiClient, child: ApiClient) {
     if !child.last_error.is_empty() { cli.last_error = child.last_error.clone() }
 }
 
+priv fn http_error_text(status: i32) -> str {
+    if status == 401 { "HTTP 401 (session expired — run `basecamp auth login`)" } else { "HTTP $status" }
+}
+
 priv fn header_get(headers_json: str, key: str) -> str { (try std.json.Cursor.new(headers_json).str_or(key, "")).ok() ?? "" }
 
 priv fn push_fresh_token(mut cli: ApiClient, tok: str) {
@@ -123,7 +127,7 @@ pub fn ApiClient.request(mut cli: ApiClient, method: str, path_or_url: str, body
             if !etag.is_empty() { cli.etags.insert(url.clone(), move etag); cli.bodies.insert(url.clone(), resp.body.clone()) }
         }
         let is_ok = resp.status >= 200 && resp.status < 300
-        let err = if is_ok { "" } else if resp.status == 401 { "HTTP 401 (session expired — run `basecamp auth login`)" } else { "HTTP ${resp.status}" }
+        let err = if is_ok { "" } else { http_error_text(resp.status) }
         if !is_ok { host_log("http ${method} ${url} -> ${resp.status} (${elapsed}ms) ${err}") }
         cli.last_error = err.clone()
         return ApiResult {
@@ -140,6 +144,24 @@ pub fn ApiClient.get(mut cli: ApiClient, path: str) -> ApiResult needs { HostBri
 pub fn ApiClient.post(mut cli: ApiClient, path: str, body: str) -> ApiResult needs { HostBridge } { cli.request("POST", path, body) }
 pub fn ApiClient.put(mut cli: ApiClient, path: str, body: str) -> ApiResult needs { HostBridge } { cli.request("PUT", path, body) }
 pub fn ApiClient.delete(mut cli: ApiClient, path: str) -> ApiResult needs { HostBridge } { cli.request("DELETE", path, "") }
+
+/// Streams one file to disk without buffering it in Blood. Changes nothing in Basecamp, so `--read-only` allows it.
+pub fn ApiClient.download(mut cli: ApiClient, req: DownloadReq) -> DownloadRep needs { HostBridge } {
+    let url = api_file_url(cli.base_url, req.url)
+    let rep = cli.download_once(url, req)
+    if rep.status == 401 && cli.can_refresh_cli_token && host_basecamp_cli_token() is .Some(fresh) && !fresh.is_empty() && fresh != cli.token {
+        cli.token = move fresh
+        rep = cli.download_once(url, req)
+    }
+    if !rep.ok && rep.error.is_empty() { rep.error = http_error_text(rep.status) }
+    if !rep.ok { host_log("download ${url} -> ${rep.status}: ${rep.error}") }
+    rep
+}
+
+priv fn ApiClient.download_once(cli: ApiClient, url: str, req: DownloadReq) -> DownloadRep needs { HostBridge } {
+    let hdrs: Vec<(str, str)> = [("User-Agent", cli.user_agent.clone()), ("Authorization", "Bearer ${cli.token}")]
+    host_download_file(encode_http_req("GET", url, hdrs, "", cli.timeout_ms, true).view_of(), req.dest_dir, req.filename)
+}
 
 priv const MAX_PAGES: u64 = 100
 

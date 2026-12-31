@@ -117,7 +117,7 @@ pub fn draw_lazycamp(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceSt
         match ui.overlay {
             .Palette => draw_palette_overlay(mut v, mut ui, store)
             .Help => draw_help_overlay(mut v, mut ui)
-            .Links => draw_links_overlay(mut v, mut ui, store, today)
+            .Links | .Downloads => draw_links_overlay(mut v, mut ui, store, today)
             .Assignees => draw_assignees_overlay(mut v, mut ui, store)
             .Campfire => draw_campfire_overlay(mut v)
             .None => ()
@@ -1213,6 +1213,7 @@ priv fn status_right_text(ui: UiState, store: WorkspaceStore, now_ms: i64) -> (s
     let th = ui.palette.tui_theme; let key = sync_key(ui, store)
     let ember_fg = pack_rgb(ui.palette.orange)
     if ui.pending_writes > 0 { return ("${campfire_sync_glyph(ui.spinner_tick)} Saving (${ui.pending_writes})", ember_fg) }
+    if !ui.downloads.is_empty() { return ("${campfire_sync_glyph(ui.spinner_tick)} Downloading ${fit_str(ui.downloads[0], 24)} · ${format_bytes(ui.download_bytes)}", ember_fg) }
     if ui.search_loading { return ("${campfire_sync_glyph(ui.spinner_tick)} Searching", ember_fg) }
     if ui.syncing { return ("${campfire_sync_glyph(ui.spinner_tick)} Syncing", ember_fg) }
     if !(store.sync_errors.get_cloned(key) ?? "").is_empty() { return ("Sync error · R", th.danger.foreground) }
@@ -1254,6 +1255,7 @@ priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
     if ui.overlay == .Campfire { return [("Any key", "return to cockpit")] }
     if ui.overlay == .Help { return [("Type", "filter"), ("↑/↓", "scroll"), ("Esc", "close")] }
     if ui.overlay == .Assignees { return [("↑/↓", "move"), ("Space", "toggle"), ("Enter", "save"), ("Esc", "cancel")] }
+    if ui.overlay == .Downloads { return [("↑/↓", "select"), ("Enter", "save"), ("Esc", "close")] }
     if ui.overlay == .Palette || ui.overlay == .Links { return [("↑/↓", "select"), ("Enter", "open"), ("Esc", "close")] }
     if ui.inline_mode == .BoostPick { return [("1-8", "pick boost"), ("Esc", "cancel")] }
     if ui.inline_mode != .None {
@@ -1467,17 +1469,18 @@ priv fn draw_help_overlay(mut v: tui.View<UiMsg>, mut ui: UiState) {
 }
 
 priv fn draw_links_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today) {
-    let th = v.theme(); let links = item_external_links(ui, store, today); let sel = clamp_sel(ui.links_sel, links.len())
+    let th = v.theme(); let links = overlay_links(ui, store, today); let sel = clamp_sel(ui.links_sel, links.len())
+    let saving = ui.overlay == .Downloads
     let max_rows = if v.height() > 10u16 { std.num.min((v.height() - 9u16).to_u64(), 16) } else { 6 }
-    tui.kit.modal(mut v, "links", "External Links", .{ width: .Fixed(68), height: .Hug, anchor: .Center, padding: .xy(2, 1) }) { v =>
-        if links.is_empty() { v.text("No external links in this item", foreground: th.faint.foreground); return }
+    tui.kit.modal(mut v, "links", if saving { "Download File" } else { "External Links" }, .{ width: .Fixed(68), height: .Hug, anchor: .Center, padding: .xy(2, 1) }) { v =>
+        if links.is_empty() { v.text(if saving { "No files in this item" } else { "No external links in this item" }, foreground: th.faint.foreground); return }
         v.scroll("links_list", width: .Fill, height: .fixed(std.num.clamp(links.len(), 1, max_rows).to_u16()), offset_y: ui.links_scroll, scrollbar: false) { v =>
             for i in 0..links.len() {
                 let lnk = links[i]; let is_sel = i == sel
                 v.row_keyed("lk_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: if is_sel { th.selected } else { th.overlay }, hover_background: th.selected) { v =>
                     v.text(if is_sel { "▸" } else { " " }, foreground: th.accent.foreground)
                     v.text_untrusted(lnk.0, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.link.foreground }, bold: is_sel, cut: .Right)
-                    v.text_untrusted(lnk.1, width: .fixed(28), align: .End, foreground: th.faint.foreground, cut: .Right)
+                    if !saving { v.text_untrusted(lnk.1, width: .fixed(28), align: .End, foreground: th.faint.foreground, cut: .Right) }
                 }
                 v.on_click(.OpenLink { idx: i })
                 if is_sel { ui.marks.link_row = v.last_node_index() }
