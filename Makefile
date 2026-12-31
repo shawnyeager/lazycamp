@@ -1,6 +1,6 @@
 BLOOD ?= $(shell command -v blood 2>/dev/null || echo $(HOME)/.blood/bin/blood)
 
-.PHONY: all setup check lint test omarchy cosmo verify flows clean
+.PHONY: all setup check lint test omarchy cosmo verify flows screenshots clean
 
 all: omarchy cosmo
 
@@ -27,6 +27,9 @@ flows:
 
 verify:
 	./scripts/verify-all.sh
+
+screenshots: omarchy
+	./scripts/capture-screenshots.py
 
 clean:
 	rm -rf dist build target
