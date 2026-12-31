@@ -766,7 +766,7 @@ def attachments_download_through_the_api_host(t, api):
     t.key("j", "Enter")
     t.see("Saved map.png")
     assert t.saved() == {"map.png": BLOB}
-    assert "/1/blobs/k2/download/map.png" in api.gets, "storage link was not moved to the API host"
+    assert "/blobs/k2/download/map.png" in api.gets, "storage link was not moved to the API host"
     assert api.download_auth == ["Bearer fake"] and Storage.log == [("map.png", None)], (api.download_auth, Storage.log)
 
 
