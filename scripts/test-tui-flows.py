@@ -707,6 +707,31 @@ def attachments_download_through_the_api_host(t, api):
 
 
 @check
+def docs_trash_and_undo(t, api):
+    t.project(1)
+    t.pick("Root doc 07")
+    t.key("D")
+    t.see("Trashed Root doc 07")
+    t.key("Escape")
+    t.see("Root doc 08")
+    assert "Root doc 07" not in t.selected() and "◦ Root doc 07" not in t.screen()
+    t.key("u")
+    t.see("Restored Root doc 07")
+    assert "Root doc 07" in t.selected(), t.selected()
+    time.sleep(0.4)
+    assert [w[:2] for w in api.writes] == [("PUT", "/recordings/407/status/trashed.json"), ("PUT", "/recordings/407/status/active.json")], api.writes
+    # Nested folder, refused by the server: the doc comes back
+    t.key("g", "/", "C-u")
+    t.type("Strategy")
+    t.key("Enter", "Enter")
+    t.see("Nested doc")
+    api.wfail = True
+    t.key("D")
+    t.see("Could not trash Nested doc", 2.5)
+    assert "Nested doc" in t.selected(), t.selected()
+
+
+@check
 def chat_is_chronological(t, api):
     t.project(3)
     t.see("chat line 29")

@@ -1301,3 +1301,54 @@ test "pkg/tui d downloads files, keeps due dates on to-dos and cards, and works 
         }
     }
 }
+
+test "pkg/tui D trashes a doc and u restores it where it came from" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.active_tool_id = 106
+        store.cur_vaults = [BcVault { id: 72, title: "Brand" }]
+        store.cur_uploads = [BcUpload { id: 962, filename: "logo.png" }]
+        store.folders.insert(72, FolderContents { documents: [BcDocument { id: 73, title: "Logo rules" }, BcDocument { id: 74, title: "Fonts" }] })
+        let ui = UiState { scope: .Project, active_project_id: 49254752, active_tool_idx: 7, term_cols: 132u16, term_rows: 36u16 }
+        let app = tui.TestApp.new<UiMsg>(132u16, 36u16)
+
+        // Folders and files stay put
+        for row in [0u64, 2] {
+            ui.set_sel(.Docs, row)
+            let kept = handle_key_event(mut ui, mut store, 'D', 0, NOW_MS)
+            assert kept.mutation.is_none() && ui.toast_msg.contains("Only docs")
+        }
+
+        // Root doc: trash from [3], undo with u
+        ui.set_sel(.Docs, 1)
+        let eff = handle_key_event(mut ui, mut store, 'D', 0, NOW_MS)
+        assert eff.mutation is .Some(.TrashRecording { backup: root }) && root.recording_id == 961 && root.kind == .Document
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert !app.contains("· Onboarding Runbook") && app.contains("Trashed Onboarding Runbook")
+        let undo = handle_key_event(mut ui, mut store, 'u', 0, NOW_MS)
+        assert undo.mutation is .Some(.RestoreRecording { backup: back }) && back.recording_id == 961
+        assert selected_id(ui, store, today_in(ui.zone, NOW_MS)) == 961 && store.find_document(961, 0).is_some()
+
+        // Undo from another tool leaves that tool's list alone. The next sync shows the doc again
+        let _ = handle_key_event(mut ui, mut store, 'D', 0, NOW_MS)
+        store.active_tool_id = 110; store.cur_documents = [BcDocument { id: 990, title: "Second vault" }]
+        let _ = handle_key_event(mut ui, mut store, 'u', 0, NOW_MS)
+        assert [ d.id for d in store.cur_documents ] == [990i64]
+        store.active_tool_id = 106; store.cur_documents = []
+
+        // Nested doc: trash from [4], and a refused trash puts it back
+        ui.set_sel(.Docs, 0)
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ENTER, 0, NOW_MS)
+        ui.focus = .Detail
+        let nested = handle_key_event(mut ui, mut store, 'D', 0, NOW_MS)
+        let .Some(.TrashRecording { backup }) = nested.mutation else { assert false; return }
+        assert backup.recording_id == 73 && [ e.id for e in visible_doc_entries(ui, store) ] == [74i64]
+        apply_mutation_rep(mut ui, mut store, MutationRep { ok: false, error: "HTTP 500", outcome: .TrashedRecording { backup } }, NOW_MS)
+        assert [ e.id for e in visible_doc_entries(ui, store) ] == [74i64, 73] && store.cur_documents.is_empty()
+        assert ui.toast_msg.contains("Could not trash Logo rules") && ui.last_trashed.is_none()
+
+        let ro = UiState { scope: .Project, active_project_id: 49254752, active_tool_idx: 7, folder_path: ui.folder_path.clone(), read_only: true }
+        let blocked = handle_key_event(mut ro, mut store, 'D', 0, NOW_MS)
+        assert blocked.mutation.is_none() && ro.toast_msg.contains("Read-only") && visible_doc_entries(ro, store).len() == 2
+    }
+}

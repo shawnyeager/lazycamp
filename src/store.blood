@@ -65,12 +65,14 @@ pub struct SearchRep { pub req: SearchReq = SearchReq {}, pub results: Vec<BcSea
 pub struct ItemDetail { pub body: Option<(str, Vec<BcSubtask>)> = .None, pub assignees: Option<Vec<BcPerson>> = .None, pub comments: Option<Vec<BcComment>> = .None, pub boosts: Option<Vec<BcBoost>> = .None, pub error: str = "", pub stale: bool = false, pub body_asked: bool = false, pub commented_ms: i64 = 0 }
 
 @derive(Copy, Eq)
-pub enum TrashKind { Todo, Card, Message, Schedule }
+pub enum TrashKind { Todo, Card, Message, Schedule, Document }
 
 pub struct TrashBackup {
     pub recording_id: i64 = 0, pub project_id: i64 = 0, pub kind: TrashKind = .Todo, pub title: str = ""
     pub assignment: Option<BcAssignment> = .None, pub todo: Option<BcTodo> = .None, pub card: Option<BcCard> = .None
     pub message: Option<BcMessage> = .None, pub schedule: Option<BcScheduleEntry> = .None
+    /// A document lives in `folder_id`, or at the root of vault tool `tool_id` when `folder_id` is 0.
+    pub document: Option<BcDocument> = .None, pub folder_id: i64 = 0, pub tool_id: i64 = 0
 }
 
 pub enum MutationReq {
@@ -1176,6 +1178,10 @@ pub fn WorkspaceStore.remove_recording_local(mut s: WorkspaceStore, backup: Tras
         }
         .Message => { s.cur_messages.retain { m => m.id != id } }
         .Schedule => { s.remove_schedule_local(backup.project_id, id) }
+        .Document => {
+            if backup.folder_id == 0 { s.cur_documents.retain { d => d.id != id } }
+            else if s.folders.get_cloned(backup.folder_id) is .Some(fc) { fc.documents.retain { d => d.id != id }; s.folders.insert(backup.folder_id, move fc) }
+        }
     }
 }
 
@@ -1200,12 +1206,20 @@ pub fn WorkspaceStore.restore_recording_local(mut s: WorkspaceStore, backup: Tra
     }
     if backup.message is .Some(m) && !s.cur_messages.any({ x => x.id == id }) { s.cur_messages.push(m.clone()) }
     if backup.schedule is .Some(ev) { s.upsert_schedule_local(backup.project_id, ev.clone()) }
+    if backup.document is .Some(doc) {
+        if backup.folder_id == 0 {
+            let showing = s.loaded_project_id == backup.project_id && s.active_tool_id == backup.tool_id
+            if showing && !s.cur_documents.any({ x => x.id == id }) { s.cur_documents.push(doc.clone()) }
+        } else if s.folders.get_cloned(backup.folder_id) is .Some(fc) && !fc.documents.any({ x => x.id == id }) {
+            fc.documents.push(doc.clone()); s.folders.insert(backup.folder_id, move fc)
+        }
+    }
 }
 
 pub fn WorkspaceStore.persist_recording_caches(mut s: WorkspaceStore, kind: TrashKind) needs { HostBridge } {
     match kind {
         .Todo | .Card => { s.persist_assignments(); s.sync_cur_into_cache() }
-        .Message => { s.sync_cur_into_cache() }
+        .Message | .Document => { s.sync_cur_into_cache() }
         .Schedule => { s.persist([("schedule", std.json.encode(s.global_schedule))]); s.sync_cur_into_cache() }
     }
 }

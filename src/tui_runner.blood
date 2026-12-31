@@ -594,6 +594,11 @@ priv fn queue_trash_recording(mut ui: UiState, mut store: WorkspaceStore, kind: 
             backup.message = store.find_message(id)
             backup.title = if backup.message is .Some(m) { m.subject.clone() } else { "" }
         }
+        .Document => {
+            backup.folder_id = open_folder_id(ui); backup.tool_id = store.active_tool_id
+            backup.document = store.find_document(id, backup.folder_id)
+            backup.title = if backup.document is .Some(d) { d.title.clone() } else { "" }
+        }
         .Schedule => { return UiEffect {} }
     }
     if backup.title.is_empty() { return UiEffect {} }
@@ -1034,7 +1039,7 @@ priv fn handle_side_panel_key(mut ui: UiState, mut store: WorkspaceStore, code: 
         if selected_item(ui, store, today) is .Some(it) && it.recording_id > 0 && !it.is_folder && !it.is_ping && !it.is_checkin && !it.is_person { start_compose(mut ui, .Comment, it.recording_id, now_ms) }
     } else if code == 'e' {
         if in_schedule_view(ui, store) { return handle_schedule_key(mut ui, mut store, 'e', 0, today, now_ms) }
-        if selected_doc_entry(ui, store) is .Some(de) && de.kind == .Document { begin_edit_document(mut ui, store, de.id, now_ms); return UiEffect {} }
+        if selected_doc_entry(ui, store).is_some() { return handle_project_tool_key(mut ui, mut store, .Docs, code, false, today, now_ms) }
         if selected_editable_kind(ui, store, today) is .Some((id, kind)) {
             if kind == .Message { begin_edit_message(mut ui, store, id, now_ms) } else { begin_edit_item(mut ui, store, id, kind, now_ms) }
         }
@@ -1046,6 +1051,7 @@ priv fn handle_side_panel_key(mut ui: UiState, mut store: WorkspaceStore, code: 
         if selected_editable_kind(ui, store, today) is .Some((id, kind)) && (kind == .Todo || kind == .Card) { begin_assignee_picker(mut ui, store, id, kind, now_ms) }
     } else if code == 'D' {
         if in_schedule_view(ui, store) { return handle_schedule_key(mut ui, mut store, 'D', 0, today, now_ms) }
+        if selected_doc_entry(ui, store).is_some() { return handle_project_tool_key(mut ui, mut store, .Docs, code, false, today, now_ms) }
         if selected_editable_kind(ui, store, today) is .Some((id, kind)) { return queue_trash_recording(mut ui, mut store, kind, id, now_ms) }
     } else if code == 'f' {
         return jump_from_selected_context(mut ui, mut store, today, now_ms)
@@ -1138,6 +1144,9 @@ priv fn handle_project_tool_key(mut ui: UiState, mut store: WorkspaceStore, open
             if code == 'a' { begin_add_document(mut ui, store, now_ms) }
             else if code == 'e' {
                 if selected_doc_entry(ui, store) is .Some(de) && de.kind == .Document { begin_edit_document(mut ui, store, de.id, now_ms) }
+            } else if code == 'D' && selected_doc_entry(ui, store) is .Some(de) {
+                if de.kind == .Document { return queue_trash_recording(mut ui, mut store, .Document, de.id, now_ms) }
+                ui.set_toast(.Info, "Only docs can be trashed here (press o for Basecamp)", now_ms)
             }
         }
         .Schedule => ()

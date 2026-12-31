@@ -1316,7 +1316,11 @@ priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
                     h.append_move([("c", "comment"), ("[ ]", "tool")]); h
                 }
                 .Docs => {
-                    let h: Vec<(str, str)> = [("j/k", "move"), ("a", "new"), ("e", "edit"), ("Ctrl+E", "$$EDITOR")]
+                    let h: Vec<(str, str)> = [("j/k", "move"), ("a", "new")]
+                    if selected_doc_entry(ui, store) is .Some(de) {
+                        match de.kind { .Document => h.append_move([("e", "edit"), ("Ctrl+E", "$$EDITOR"), ("D", "trash")]), .Upload => h.push(("d", "download")), .Folder => h.push(("Enter", "open")) }
+                    }
+                    if has_undo { h.push(("u", "undo")) }
                     if !ui.folder_path.is_empty() { h.push(("Esc", "up")) }
                     h.append_move([("[ ]", "tool"), ("/", "filter")]); h
                 }
