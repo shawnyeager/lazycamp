@@ -2,6 +2,15 @@
 
 All notable changes to **lazycamp** will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **File downloads, Docs trash, Email Forwards & Doors** ([#5](https://github.com/shawnyeager/lazycamp/issues/5)):
+  - `d` streams an upload or attachment (up to 32 MB) to `$XDG_DOWNLOAD_DIR` or `~/Downloads` in the background, including in `--read-only`. An existing file is never replaced, and a failed download leaves nothing behind. To-dos and cards keep `d` for due dates.
+  - `D` trashes a Doc and `u` restores it, in root and nested folders.
+  - Email Forwards tab with sender, text, and replies (`GET /inboxes/{id}/inbox_forwards.json`, `GET /inbox_forwards/{id}/replies.json`). Replies are read-only in the API.
+  - Doors tab (`GET /buckets/{id}/dock/doors.json`) where `Enter` or `o` opens the outside link.
+
 ## [0.2.0-alpha.1] - 2026-12-30
 
 ### Added

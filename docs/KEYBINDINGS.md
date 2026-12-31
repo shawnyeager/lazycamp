@@ -12,7 +12,7 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 | `J` / `K` or `PgDn` / `PgUp` | Scroll `[4]─Details` without leaving `[3]─Main` |
 | `g` / `G` | Jump to top or bottom of the active panel |
 | `[` / `]` or `Tab` / `Shift+Tab` | Switch inline panel tabs (filters in Workspace, tools in Projects). In `[4]─Details`, `[` / `]` or `p` / `n` select the previous / next step |
-| `Enter` | Open selected item, folder, or project, or focus `[4]─Details` |
+| `Enter` | Open selected item, folder, project, or Door, or focus `[4]─Details` |
 | `Esc` | Close modal/input, clear active `/` filter, go up a folder, or return to `[3]─Main` |
 
 ## Views, Zoom & Jump
@@ -52,10 +52,10 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 | `Ctrl+E` | Open `$VISUAL` / `$EDITOR` for multi-line Markdown + `@mentions` (messages, docs, comments, Campfire, Pings, Check-ins; also works inside any inline composer) |
 | `@` + `Tab` | Autocomplete `@Name` mentions from cached team people (expands to `<bc-attachment sgid="...">` on submit) |
 | `e` / `E` | Edit selected to-do, card, message, doc, or calendar event (`E` in `[4]─Details` edits your latest comment; in Notifications: mark read / mark all read) |
-| `d` | Quick due-date editor on to-dos & cards (`today`, `tmrw`, `+3d`, `+1w`, `YYYY-MM-DD`, or `clear`) |
+| `d` | On to-dos & cards, quick due-date editor (`today`, `tmrw`, `+3d`, `+1w`, `YYYY-MM-DD`, or `clear`). On anything else, download its file to `$XDG_DOWNLOAD_DIR` or `~/Downloads`: an upload in Docs & Files, or an attachment in the item's text or comments. Several files open a picker. Works in `--read-only` |
 | `A` | Fuzzy multi-select assignee picker on to-dos & cards (`Space` toggle, `Enter` save) |
-| `D` | Trash selected to-do, card, message, or calendar event (undoable with `u`) |
-| `c` | Comment on the selected item |
+| `D` | Trash selected to-do, card, message, doc, or calendar event (undoable with `u`) |
+| `c` | Comment on the selected item. Email Forward replies are read-only in Basecamp's API, so use `o` to reply in the browser |
 | `b` | Add an Emoji Boost (`1`–`8`) |
 | `i` / `r` | Write in Campfire or Ping / answer a Check-in |
 | `H` / `L` | Move selected Kanban card left/right, or nudge Hill Chart dot by `5%` |
@@ -64,7 +64,7 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 
 | Key | Action |
 |---|---|
-| `o` | Open selected item in Basecamp in your default browser |
+| `o` | Open selected item in Basecamp in your default browser. On a Door, open the outside link it points to |
 | `O` | Open external link(s) from `[4]─Details` (mouse click also works on rendered OSC-8 links) |
 | `R` | Sync now (automatic polling also runs every `LAZYCAMP_POLL_SECONDS`, default `60`s) |
 | `?` | Open searchable keyboard reference |

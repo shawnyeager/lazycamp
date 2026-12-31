@@ -67,12 +67,13 @@ Please try these flows and let us know what felt great, slow, confusing, or brok
    - Press `/` in `[2]─Projects` to filter projects.
    - Open a long Document or Message, focus `[4]─Details` (`4` or `Enter`), press `/`, type a word, and cycle matches with `n` / `N`.
 4. **Calendar & Schedule**: Open **`Calendar`** in `[1]─Workspace`, navigate days/weeks (`h/j/k/l`), step months (`<` / `>`), jump back to Today (`t`), switch between Month Grid and Agenda (`]` or `v`), inspect event participants & `Join meeting` links in `[4]─Details`, and try `a` / `e` / `D` on a test event.
-5. **Project tools**: Press `[` / `]` inside a project to step through To-dos, Hill Chart, Card Table, Messages, Campfire, Schedule, Check-ins, and Docs & Files (open a nested folder with `Enter`, go up with `Esc`). Duplicate dock tools get their own tab labeled with the tool title. On To-dos, `C` shows completed items so you can reopen them with `Space`. On Card Table, `Space` / `x` completes a card to Done, `w` opens the On-hold drawer, and `W` moves a card into or out of On-hold. In `[4]─Details`, `1`–`9` toggles a numbered step and `a` adds a step.
-6. **External links**: Press `o` (open in Basecamp), `O` (extract external links from the item), or click a rendered link in your terminal.
-7. **Omarchy live themes & icons** (Omarchy users) or `--theme blood`:
+5. **Project tools**: Press `[` / `]` inside a project to step through To-dos, Hill Chart, Card Table, Messages, Campfire, Schedule, Check-ins, Docs & Files (open a nested folder with `Enter`, go up with `Esc`), Email Forwards, and Doors. An Email Forward shows its sender, text, and replies in `[4]─Details`. `Enter` or `o` on a Door opens the outside link. Duplicate dock tools get their own tab labeled with the tool title. On To-dos, `C` shows completed items so you can reopen them with `Space`. On Card Table, `Space` / `x` completes a card to Done, `w` opens the On-hold drawer, and `W` moves a card into or out of On-hold. In `[4]─Details`, `1`–`9` toggles a numbered step and `a` adds a step.
+6. **Downloads**: Press `d` on a file in Docs & Files, or on a message, doc, or Email Forward with an attachment. The file lands in `$XDG_DOWNLOAD_DIR` or `~/Downloads`, a second copy becomes `file (1).pdf`, and `d` works in `--read-only`. Check that the file opens correctly.
+7. **External links**: Press `o` (open in Basecamp), `O` (extract external links from the item), or click a rendered link in your terminal.
+8. **Omarchy live themes & icons** (Omarchy users) or `--theme blood`:
    - Switch Omarchy themes (`omarchy theme set ...`) while `lazycamp` is open — the TUI palette should hot-reload within ~500 ms.
    - Switch Omarchy icon sets (`omarchy icons set Papercraft` / `Arcade` / `Original`) and check the launcher (`Super + Space`) and window titlebar icon.
-8. **Writes (optional, without `--read-only`)**: Complete & undo (`Space`, `u`) a test to-do, add a boost (`b`), add/edit/trash a test calendar event (`a`/`e`/`D`), or post a comment (`c`) on a scratch item.
+9. **Writes (optional, without `--read-only`)**: Complete & undo (`Space`, `u`) a test to-do, trash & restore (`D`, `u`) a test doc, add a boost (`b`), add/edit/trash a test calendar event (`a`/`e`/`D`), or post a comment (`c`) on a scratch item.
 
 ---
 
@@ -81,7 +82,8 @@ Please try these flows and let us know what felt great, slow, confusing, or brok
 These are already tracked in [ROADMAP.md](ROADMAP.md)—no need to re-report unless you hit a crash:
 
 - **Multi-line `$EDITOR` authoring & `@mentions` (`Ctrl+E` / `@` + `Tab`)**: Press `Ctrl+E` directly (or inside an inline composer) to compose/edit messages, docs, comments, Campfire, Pings, and Check-ins in `$VISUAL`/`$EDITOR` as Markdown with `@Name` completion (`<bc-attachment sgid="...">`); drafts are preserved if submission fails and blocked in `--read-only`.
-- **Read-only attachments**: Files and uploads open via browser (`o`); direct TUI file downloads and uploads are not wired yet.
+- **Attachments**: `d` downloads files up to 32 MB. Use `o` for larger ones. Uploading files is not wired yet.
+- **Email Forward replies**: Basecamp's API lists replies but cannot create them, so `c` points you to the browser (`o`).
 - **Global server search (`S` / `Ctrl+K`)**: Press `S` (or type an unmatched query in `Ctrl+K`) to query `GET /search.json` across projects with type (`[ ]`) and project (`p`) filters, then press `Enter` (or `f` from Tasks/Notifications/Calendar/Activity) to jump straight into the recording's project & tool.
 
 ---
