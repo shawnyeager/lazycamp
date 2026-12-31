@@ -119,6 +119,8 @@ pub fn draw_lazycamp(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceSt
             .Help => draw_help_overlay(mut v, mut ui)
             .Links => draw_links_overlay(mut v, mut ui, store, today)
             .Assignees => draw_assignees_overlay(mut v, mut ui, store)
+            .Accounts => draw_accounts_overlay(mut v, mut ui, store)
+            .PingPick => draw_ping_pick_overlay(mut v, mut ui, store)
             .Campfire => draw_campfire_overlay(mut v)
             .None => ()
         }
@@ -238,7 +240,7 @@ priv fn draw_left_column(mut v: tui.View<UiMsg>, mut ui: UiState, store: Workspa
 priv fn draw_workspace_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore) {
     let th = v.theme(); let focused = ui.focus == .Workspace
     let open_n = open_assignments_count(store); let active_ws = workspace_row_from_scope(ui.scope)
-    v.col_keyed("panel_ws", width: .Fill, height: if ui.screen_mode == .Full { .Fill } else { .fixed(9) }, border: .Rounded, border_color: if focused { th.border_focus } else { th.border }, background: th.base) { v =>
+    v.col_keyed("panel_ws", width: .Fill, height: if ui.screen_mode == .Full { .Fill } else { .fixed(10) }, border: .Rounded, border_color: if focused { th.border_focus } else { th.border }, background: th.base) { v =>
         let rows: Vec<(str, str, bool, Scope)> = [
             ("Tasks", if open_n > 0 { "${open_n}" } else { "" }, false, .Assignments),
             ("Notifications", if store.unread_count > 0 { "${store.unread_count}" } else { "" }, store.unread_count > 0, .Notifications),
@@ -247,6 +249,7 @@ priv fn draw_workspace_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wor
             ("Activity", "", false, .Activity),
             ("People", if !store.people.is_empty() { "${store.people.len()}" } else { "" }, false, .People),
             ("Search", if !store.search_results.is_empty() { "${store.search_results.len()}" } else { "" }, false, .Search),
+            ("Bookmarks", if !store.bookmarks.is_empty() { "${store.bookmarks.len()}" } else { "" }, false, .Bookmarks),
         ]
         for i in 0..rows.len() {
             let r = rows[i]
@@ -262,7 +265,7 @@ priv fn draw_workspace_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wor
     }
     v.on_click(.Focus { pane: .Workspace })
     if v.last_node_index() is .Some(node) {
-        ui.panels.push(PanelChrome { node, focused, number: "1", title: "Workspace", footer: "${(if focused { ui.workspace_sel } else { active_ws ?? ui.workspace_sel }) + 1} of 7" })
+        ui.panels.push(PanelChrome { node, focused, number: "1", title: "Workspace", footer: "${(if focused { ui.workspace_sel } else { active_ws ?? ui.workspace_sel }) + 1} of 8" })
     }
 }
 
@@ -318,6 +321,7 @@ priv fn main_panel_meta(ui: UiState, store: WorkspaceStore, today: Today) -> (st
         .Calendar => ("Calendar", ["Calendar", "Agenda"], ui.cal_tab % 2, if ui.cal_tab % 2 == 0 { "${month_short(effective_cal_date(ui, today).month)} ${effective_cal_date(ui, today).day} · ${base}" } else { move base })
         .Search => ("Search", ["All", "To-dos", "Cards", "Messages", "Docs", "Schedule"], ui.search_tab % 6, if ui.search_loading { "Searching…" } else { move base })
         .Pings => ("Pings", [], 0, move base), .Activity => ("Activity", [], 0, move base), .People => ("People", [], 0, move base)
+        .Bookmarks => ("Bookmarks", [], 0, move base)
         .Project => {
             let .Some(proj) = active_project(ui, store) else { return ("Project", [], 0, "0 items") }
             let tabs = enabled_project_tabs(proj, !store.cur_hill_chart.dots.is_empty())
@@ -355,6 +359,7 @@ priv fn draw_main_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Workspac
             .Activity => draw_activity_body(mut v, mut ui, store, today, focused)
             .People => draw_people_body(mut v, mut ui, store, focused)
             .Search => draw_search_body(mut v, mut ui, store, today, focused)
+            .Bookmarks => draw_bookmarks_body(mut v, mut ui, store, today, focused)
             .Project => draw_project_body(mut v, mut ui, store, today, focused)
         }
     }
@@ -471,6 +476,18 @@ priv fn draw_people_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: Workspa
             }
             v.on_click(.SelectRow { idx: i })
             if is_sel { ui.marks.row = v.last_node_index() }
+        }
+    }
+}
+
+priv fn draw_bookmarks_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore, today: Today, focused: bool) {
+    let th = v.theme(); let items = visible_bookmarks(ui, store); let sel = clamp_sel(ui.sel(.Bookmarks), items.len())
+    if items.is_empty() { draw_empty_list(mut v, ui, store, "bookmarks", "No bookmarks yet", "Press B on a recording to save it here"); return }
+    v.scroll("bmk_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
+        for i in 0..items.len() {
+            let b = items[i]
+            let sub = "    ${search_kind_label(b.kind)}${if b.project_name.is_empty() { "" } else { " · ${b.project_name}" }}"
+            draw_two_line_row(mut v, mut ui, "bm_${b.recording_id}_${i}", i, i == sel, focused, "★", th.accent.foreground, b.title, false, b.updated_at, today, sub)
         }
     }
 }
@@ -1254,6 +1271,7 @@ priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
     if ui.overlay == .Campfire { return [("Any key", "return to cockpit")] }
     if ui.overlay == .Help { return [("Type", "filter"), ("↑/↓", "scroll"), ("Esc", "close")] }
     if ui.overlay == .Assignees { return [("↑/↓", "move"), ("Space", "toggle"), ("Enter", "save"), ("Esc", "cancel")] }
+    if ui.overlay == .Accounts || ui.overlay == .PingPick { return [("↑/↓", "move"), ("Enter", "open"), ("Esc", "cancel")] }
     if ui.overlay == .Palette || ui.overlay == .Links { return [("↑/↓", "select"), ("Enter", "open"), ("Esc", "close")] }
     if ui.inline_mode == .BoostPick { return [("1-8", "pick boost"), ("Esc", "cancel")] }
     if ui.inline_mode != .None {
@@ -1290,10 +1308,11 @@ priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
                 if has_undo { h.push(("u", "undo")) }
                 h.append_move([("[ ]", "calendar"), ("/", "filter")]); h
             }
-            .Pings => [("j/k", "move"), ("i", "reply"), ("l", "thread"), ("/", "filter")]
+            .Pings => [("j/k", "move"), ("a", "new"), ("i", "reply"), ("l", "thread"), ("/", "filter")]
             .Activity => [("j/k", "move"), ("f", "project"), ("l", "details"), ("/", "filter"), ("+", "zoom")]
-            .People => [("j/k", "move"), ("l", "details"), ("/", "filter"), ("+", "zoom")]
+            .People => [("j/k", "move"), ("i", "ping"), ("l", "details"), ("/", "filter")]
             .Search => [("j/k", "move"), ("Enter", "jump"), ("/", "query"), ("[ ]", "type"), ("p", "scope"), ("l", "details")]
+            .Bookmarks => [("j/k", "move"), ("Enter", "jump"), ("f", "project"), ("B", "unbookmark"), ("/", "filter")]
             .Project => match active_project_tool(ui, store) {
                 .Todos => {
                     let h: Vec<(str, str)> = [("j/k", "move"), ("Space", "done")]
@@ -1512,6 +1531,52 @@ priv fn draw_assignees_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: W
                 }
                 v.on_click(.ToggleAssignee { person_id: p.id })
                 if is_sel { ui.marks.assignee_row = v.last_node_index() }
+            }
+        }
+    }
+}
+
+priv fn draw_accounts_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore) {
+    let th = v.theme(); let accounts = filtered_accounts(ui, store); let sel = clamp_sel(ui.account_sel, accounts.len())
+    let max_rows = if v.height() > 12u16 { std.num.min((v.height() - 11u16).to_u64(), 16) } else { 5 }
+    tui.kit.modal(mut v, "accounts", "Switch account", .{ width: .Fixed(58), height: .Hug, anchor: .Center, padding: .xy(2, 1) }) { v =>
+        tui.text_input_themed(mut v, "account_in", mut ui.account_input, "Filter accounts…", .{ width: .Fill, background: th.raised, placeholder_color: th.faint.foreground })
+        v.divider(axis: .Horizontal, foreground: th.border)
+        if accounts.is_empty() { v.text("No matching accounts", foreground: th.faint.foreground); return }
+        v.scroll("account_list", width: .Fill, height: .fixed(std.num.clamp(accounts.len(), 1, max_rows).to_u16()), offset_y: ui.account_scroll, scrollbar: false) { v =>
+            for i in 0..accounts.len() {
+                let a = accounts[i]; let is_sel = i == sel; let current = a.id == store.config.account_id
+                v.row_keyed("ac_${a.id}_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: if is_sel { th.selected } else { th.overlay }, hover_background: th.selected) { v =>
+                    v.text(if is_sel { "▸" } else { " " }, foreground: th.accent.foreground)
+                    v.text(if current { "●" } else { " " }, foreground: th.ok.foreground)
+                    v.text_untrusted(if a.name.is_empty() { "Account #${a.id}" } else { a.name.clone() }, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel, cut: .Right)
+                    v.text("${a.id}", foreground: th.faint.foreground)
+                }
+                v.on_click(.PickAccount { account_id: a.id })
+                if is_sel { ui.marks.account_row = v.last_node_index() }
+            }
+        }
+    }
+}
+
+priv fn draw_ping_pick_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: WorkspaceStore) {
+    let th = v.theme(); let people = filtered_ping_people(ui, store); let sel = clamp_sel(ui.ping_pick_sel, people.len())
+    let max_rows = if v.height() > 12u16 { std.num.min((v.height() - 11u16).to_u64(), 16) } else { 5 }
+    tui.kit.modal(mut v, "ping_pick", "Start a Ping", .{ width: .Fixed(58), height: .Hug, anchor: .Center, padding: .xy(2, 1) }) { v =>
+        tui.text_input_themed(mut v, "ping_in", mut ui.ping_pick_input, "Filter people by name…", .{ width: .Fill, background: th.raised, placeholder_color: th.faint.foreground })
+        v.divider(axis: .Horizontal, foreground: th.border)
+        if people.is_empty() { v.text("No matching people", foreground: th.faint.foreground); return }
+        v.scroll("ping_pick_list", width: .Fill, height: .fixed(std.num.clamp(people.len(), 1, max_rows).to_u16()), offset_y: ui.ping_pick_scroll, scrollbar: false) { v =>
+            for i in 0..people.len() {
+                let p = people[i]; let is_sel = i == sel
+                v.row_keyed("pk_${p.id}_${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: if is_sel { th.selected } else { th.overlay }, hover_background: th.selected) { v =>
+                    v.text(if is_sel { "▸" } else { " " }, foreground: th.accent.foreground)
+                    v.text_untrusted(p.initials(), width: .fixed(2), foreground: th.accent.foreground, bold: is_sel)
+                    v.text_untrusted(p.name, width: .Fill, foreground: if is_sel { th.title.foreground } else { th.text.foreground }, bold: is_sel, cut: .Right)
+                    if !p.title.is_empty() { v.text_untrusted(p.title, width: .fixed(14), align: .End, foreground: th.faint.foreground, cut: .Right) }
+                }
+                v.on_click(.PickPingPerson { person_id: p.id })
+                if is_sel { ui.marks.ping_pick_row = v.last_node_index() }
             }
         }
     }

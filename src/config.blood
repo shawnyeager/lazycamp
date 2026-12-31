@@ -83,6 +83,22 @@ pub fn clear_credentials(platform: PlatformInfo) -> bool needs { HostBridge } {
     host_delete_file(credentials_file_path(platform))
 }
 
+pub fn strip_account_suffix(base: str) -> str {
+    let s = base.clone()
+    let .Ok(slash) = try std.text.rfind(s, "/") else { return s }
+    if slash + 1 >= s.len() { return s }
+    let tail = s[(slash + 1)..]
+    if tail.is_empty() { return s }
+    for c in tail.chars() { let cp: u32 = c; if cp < 48 || cp > 57 { return s } }
+    if slash == 0 { s } else { "${s[0..slash]}" }
+}
+
+pub fn scoped_api_base(cfg: AppConfig) -> str {
+    let base = effective_api_base(cfg)
+    if cfg.api_base_url.is_empty() || cfg.account_id <= 0 { return base }
+    "${strip_account_suffix(base)}/${cfg.account_id}"
+}
+
 pub fn effective_api_base(cfg: AppConfig) -> str {
     if !cfg.api_base_url.is_empty() {
         let s = cfg.api_base_url.clone()
@@ -107,4 +123,6 @@ test "config json roundtrip" {
     assert back.account_id == 1234567 && back.account_name == "Acme Studio"
     assert back.theme == "periphery" && back.last_project_id == 99
     assert effective_api_base(back) == "https://3.basecampapi.com/1234567"
+    let mock = AppConfig { account_id: 2, api_base_url: "http://127.0.0.1:9/1" }
+    assert scoped_api_base(mock) == "http://127.0.0.1:9/2"
 }

@@ -4,13 +4,13 @@ namespace lazycamp
 
 @derive(Copy, Eq) pub enum FocusPane { Workspace, Projects, Main, Detail }
 @derive(Copy, Eq) pub enum ScreenMode { Normal, Half, Full }
-@derive(Copy, Eq) pub enum Scope { Assignments, Notifications, Calendar, Pings, Activity, People, Search, Project }
+@derive(Copy, Eq) pub enum Scope { Assignments, Notifications, Calendar, Pings, Activity, People, Search, Bookmarks, Project }
 @derive(Copy, Eq) pub enum ProjectTool { Todos, CardTable, Messages, Campfire, Schedule, Checkins, Docs, HillChart }
 @derive(Copy, Eq) pub enum InlineMode { None, Filter, ProjectFilter, DetailSearch, GlobalSearch, AddTodo, EditTodo, AddCard, EditCard, AddMessage, EditMessage, AddDocument, EditDocument, EditComment, EditDue, AddSchedule, EditSchedule, Chat, PingChat, Comment, CheckinReply, BoostPick, AddStep }
-@derive(Copy, Eq) pub enum OverlayMode { None, Palette, Help, Links, Assignees, Campfire }
+@derive(Copy, Eq) pub enum OverlayMode { None, Palette, Help, Links, Assignees, Campfire, Accounts, PingPick }
 @derive(Copy, Eq) pub enum DocKind { Folder, Document, Upload }
 @derive(Copy, Eq) pub enum BodySource { Here, Todo, Card }
-@derive(Copy, Eq) pub enum ListKind { None, Assignments, Notifications, Calendar, Pings, Activity, People, Search, Todos, Cards, Messages, Schedule, Checkins, Docs, HillDots }
+@derive(Copy, Eq) pub enum ListKind { None, Assignments, Notifications, Calendar, Pings, Activity, People, Search, Todos, Cards, Messages, Schedule, Checkins, Docs, HillDots, Bookmarks }
 
 @derive(Copy, Eq)
 pub struct PendingJump { pub project_id: i64 = 0, pub tool: ProjectTool = .Todos, pub recording_id: i64 = 0, pub folder_id: i64 = 0 }
@@ -35,6 +35,8 @@ pub enum UiMsg {
     PalettePick { cmd_id: u32 }
     OpenLink { idx: u64 }
     ToggleAssignee { person_id: i64 }
+    PickAccount { account_id: i64 }
+    PickPingPerson { person_id: i64 }
     CloseOverlay
     Refresh
     Quit
@@ -55,6 +57,7 @@ pub struct PanelChrome {
 pub struct ScrollMarks {
     pub row: Option<u32> = .None, pub proj_row: Option<u32> = .None, pub palette_row: Option<u32> = .None
     pub help_row: Option<u32> = .None, pub link_row: Option<u32> = .None, pub assignee_row: Option<u32> = .None
+    pub account_row: Option<u32> = .None, pub ping_pick_row: Option<u32> = .None
     pub detail: Option<u32> = .None, pub chat: Option<u32> = .None, pub detail_match: Option<u32> = .None
 }
 
@@ -75,8 +78,8 @@ pub struct UiState {
     pub detail_open: bool = false, pub folder_path: Vec<Folder> = []
     pub assign_tab: u64 = 0, pub notif_tab: u64 = 0, pub cal_tab: u64 = 0, pub search_tab: u64 = 0
     pub cal_date: SimpleDate = SimpleDate { year: 0, month: 0, day: 0 }, pub cal_day_sel: u64 = 0
-    /// Per-`ListKind` selected row index (15 slots) plus active Kanban column.
-    pub sels: Vec<u64> = Vec.filled(15, 0), pub card_col: u64 = 0
+    /// Per-`ListKind` selected row index (16 slots) plus active Kanban column.
+    pub sels: Vec<u64> = Vec.filled(16, 0), pub card_col: u64 = 0
     pub list_scroll: u32 = 0, pub proj_scroll: u32 = 0, pub palette_scroll: u32 = 0, pub help_scroll: u32 = 0, pub links_scroll: u32 = 0, pub assignee_scroll: u32 = 0
     pub detail_scroll: u32 = 0, pub detail_max: u32 = 0, pub detail_for: i64 = 0
     pub chat_scroll: u32 = 0, pub chat_max: u32 = 0
@@ -103,18 +106,21 @@ pub struct UiState {
     pub assignee_input: tui.TextInputState = tui.TextInputState.single_line(), pub assignee_sel: u64 = 0
     pub assignee_picked: Vec<i64> = [], pub assignee_target_id: i64 = 0, pub assignee_target_title: str = ""
     pub assignee_target_kind: TrashKind = .Todo
+    pub account_input: tui.TextInputState = tui.TextInputState.single_line(), pub account_sel: u64 = 0, pub account_scroll: u32 = 0
+    pub ping_pick_input: tui.TextInputState = tui.TextInputState.single_line(), pub ping_pick_sel: u64 = 0, pub ping_pick_scroll: u32 = 0
     pub syncing: bool = false, pub pending_writes: u64 = 0, pub spinner_tick: u64 = 0
     pub toast_msg: str = "", pub toast_kind: tui.kit.ToastKind = .Info, pub toast_until_ms: i64 = 0
     pub last_completed: i64 = 0, pub last_trashed: Option<TrashBackup> = .None
     pub show_completed_todos: bool = false, pub show_on_hold: bool = false, pub step_sel: u64 = 0
     pub palette: Palette = default_dark_palette(), pub zone: Zone = Zone {}
     pub follow_omarchy: bool = true, pub read_only: bool = false, pub running: bool = true, pub term_cols: u16 = 120, pub term_rows: u16 = 34
+    pub account_epoch: u64 = 0
 }
 
 priv fn list_slot(k: ListKind) -> u64 {
     match k {
         .None => 0, .Assignments => 1, .Notifications => 2, .Calendar => 3, .Pings => 4, .Activity => 5, .People => 6,
-        .Todos => 7, .Cards => 8, .Messages => 9, .Schedule => 10, .Checkins => 11, .Docs => 12, .HillDots => 13, .Search => 14,
+        .Todos => 7, .Cards => 8, .Messages => 9, .Schedule => 10, .Checkins => 11, .Docs => 12, .HillDots => 13, .Search => 14, .Bookmarks => 15,
     }
 }
 
@@ -131,12 +137,14 @@ pub fn UiState.active_toast(ui: UiState, now_ms: i64) -> Option<(tui.kit.ToastKi
 }
 
 pub fn scope_from_workspace_row(row: u64) -> Scope {
-    match row { 0 => .Assignments, 1 => .Notifications, 2 => .Calendar, 3 => .Pings, 4 => .Activity, 5 => .People, _ => .Search }
+    match row { 0 => .Assignments, 1 => .Notifications, 2 => .Calendar, 3 => .Pings, 4 => .Activity, 5 => .People, 6 => .Search, _ => .Bookmarks }
 }
 
 pub fn workspace_row_from_scope(s: Scope) -> Option<u64> {
-    match s { .Assignments => .Some(0), .Notifications => .Some(1), .Calendar => .Some(2), .Pings => .Some(3), .Activity => .Some(4), .People => .Some(5), .Search => .Some(6), .Project => .None }
+    match s { .Assignments => .Some(0), .Notifications => .Some(1), .Calendar => .Some(2), .Pings => .Some(3), .Activity => .Some(4), .People => .Some(5), .Search => .Some(6), .Bookmarks => .Some(7), .Project => .None }
 }
+
+pub const WORKSPACE_LAST_ROW: u64 = 7
 
 pub fn search_tab_types(tab: u64) -> Vec<str> {
     match tab % 6 {
@@ -321,6 +329,23 @@ pub fn visible_people(ui: UiState, store: WorkspaceStore) -> Vec<BcPerson> {
     out
 }
 
+pub fn visible_bookmarks(ui: UiState, store: WorkspaceStore) -> Vec<BcBookmark> {
+    let out: Vec<BcBookmark> = []
+    for b in store.bookmarks { if matches_filter(ui.filter_query, "${b.title} ${b.kind} ${b.project_name} ${b.parent_title}") { out.push(b.clone()) } }
+    out
+}
+
+pub fn filtered_accounts(ui: UiState, store: WorkspaceStore) -> Vec<BcAccount> {
+    let q = ui.account_input.text()
+    [ a.clone() for a in store.accounts if matches_filter(q, "${a.name} ${a.id} ${a.product}") ]
+}
+
+pub fn filtered_ping_people(ui: UiState, store: WorkspaceStore) -> Vec<BcPerson> {
+    let q = ui.ping_pick_input.text()
+    let src: Vec<BcPerson> = if !store.people.is_empty() { store.people.clone() } else { [] }
+    [ p.clone() for p in src if p.id != store.me.id && matches_filter(q, "${p.name} ${p.title} ${p.company} ${p.email}") ]
+}
+
 pub fn filtered_assignee_people(ui: UiState, store: WorkspaceStore) -> Vec<BcPerson> {
     let q = ui.assignee_input.text()
     let src: Vec<BcPerson> = if !store.people.is_empty() { store.people.clone() } else if store.me.id > 0 { [store.me.clone()] } else { [] }
@@ -489,7 +514,7 @@ pub fn visible_doc_entries(ui: UiState, store: WorkspaceStore) -> Vec<DocEntry> 
 
 pub fn active_list(ui: UiState, store: WorkspaceStore) -> ListKind {
     match ui.scope {
-        .Assignments => .Assignments, .Notifications => .Notifications, .Calendar => .Calendar, .Pings => .Pings, .Activity => .Activity, .People => .People, .Search => .Search,
+        .Assignments => .Assignments, .Notifications => .Notifications, .Calendar => .Calendar, .Pings => .Pings, .Activity => .Activity, .People => .People, .Search => .Search, .Bookmarks => .Bookmarks,
         .Project => match active_project_tool(ui, store) {
             .Todos => .Todos, .CardTable => .Cards, .Messages => .Messages, .Campfire => .None,
             .Schedule => .Schedule, .Checkins => .Checkins, .Docs => .Docs, .HillChart => .HillDots,
@@ -525,6 +550,7 @@ priv fn row_ids(ui: UiState, store: WorkspaceStore, today: Today) -> Vec<i64> {
         .Activity => [ ev.id for ev in visible_activity(ui, store) ]
         .People => [ p.id for p in visible_people(ui, store) ]
         .Search => [ r.id for r in store.search_results ]
+        .Bookmarks => [ b.recording_id for b in visible_bookmarks(ui, store) ]
         .Todos => [ td.id for td in visible_project_todos(ui, store) ]
         .Cards => if store.cur_card_table.columns.is_empty() { [] } else { [ c.id for c in visible_column_cards(ui, store.cur_card_table.columns[clamp_sel(ui.card_col, store.cur_card_table.columns.len())]) ] }
         .Messages => [ m.id for m in visible_messages(ui, store) ]
@@ -588,7 +614,7 @@ pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option
         .Pings => {
             let p = visible_pings(ui, store)[row]
             parts = ["${p.people.len()} participants", if p.updated_at.is_empty() { "" } else { format_short_timestamp(p.updated_at, today) }]
-            SelectedItem { recording_id: p.id, title: ping_display_name(p, store.me.id), comments_count: 0, is_ping: true }
+            SelectedItem { recording_id: p.id, title: ping_display_name(p, store.me.id), app_url: p.app_url.clone(), comments_count: 0, is_ping: true }
         }
         .Activity => {
             let ev = visible_activity(ui, store)[row]
@@ -611,6 +637,12 @@ pub fn selected_item(ui: UiState, store: WorkspaceStore, today: Today) -> Option
             parts = [search_kind_label(r.kind), r.project_name.clone(), r.parent_title.clone(), r.creator_name.clone(), if r.updated_at.is_empty() { "" } else { format_short_timestamp(r.updated_at, today) }]
             let body_at: BodySource = if r.kind == "Todo" { .Todo } else if r.kind == "Kanban::Card" { .Card } else { .Here }
             SelectedItem { recording_id: r.id, title: r.title.clone(), app_url: r.app_url.clone(), body_at, body_html: r.excerpt.clone(), comments_count: r.comments_count }
+        }
+        .Bookmarks => {
+            let b = visible_bookmarks(ui, store)[row]
+            parts = [search_kind_label(b.kind), b.project_name.clone(), b.parent_title.clone(), if b.updated_at.is_empty() { "" } else { format_short_timestamp(b.updated_at, today) }]
+            let body_at: BodySource = if b.kind == "Todo" { .Todo } else if b.kind == "Kanban::Card" { .Card } else { .Here }
+            SelectedItem { recording_id: b.recording_id, title: b.title.clone(), app_url: b.app_url.clone(), body_at, body_html: b.excerpt.clone() }
         }
         .Todos => {
             let td = visible_project_todos(ui, store)[row]
@@ -729,6 +761,8 @@ pub fn build_palette_commands(store: WorkspaceStore) -> Vec<tui.CommandSpec> {
         tui.CommandSpec { id: 5, title: "Activity", hint: "Recent timeline", shortcut: "", group: "Workspace" },
         tui.CommandSpec { id: 6, title: "People", hint: "${store.people.len()} team", shortcut: "", group: "Workspace" },
         tui.CommandSpec { id: 10, title: "Search Basecamp", hint: "Global server search", shortcut: "S", group: "Workspace" },
+        tui.CommandSpec { id: 11, title: "Bookmarks", hint: "${store.bookmarks.len()} saved", shortcut: "B", group: "Workspace" },
+        tui.CommandSpec { id: 12, title: "Switch account", hint: if store.account_name.is_empty() { "Change Basecamp account" } else { store.account_name.clone() }, shortcut: "", group: "Actions" },
         tui.CommandSpec { id: 3, title: "Sync with Basecamp", hint: "Refresh now", shortcut: "R", group: "Actions" },
         tui.CommandSpec { id: 7, title: "Toggle Zoom", hint: "Cycle Normal / Half / Full", shortcut: "+", group: "Actions" },
         tui.CommandSpec { id: 9, title: "Campfire", hint: "Cozy ASCII fire & embers", shortcut: "", group: "Actions" },
@@ -767,17 +801,17 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
             HelpEntry { key: "j / k", label: "Move selection down / up", section: "Panel" },
             HelpEntry { key: "[ ] · Tab", label: "Previous / next inline panel tab", section: "Panel" },
             HelpEntry { key: "Enter / l", label: "Focus details [4] or open folder", section: "Panel" },
-            HelpEntry { key: "Space / x", label: "Complete or reopen to-do / card assignment", section: "Panel" },
+            HelpEntry { key: "Space / x · C", label: "Complete/reopen to-do or card · C completed to-dos", section: "Panel" },
             HelpEntry { key: "u", label: "Undo last completion or trash", section: "Panel" },
-            HelpEntry { key: "a / i / r", label: "Add item/doc/event · Campfire/Ping · Check-in reply · C completed · w/W on-hold", section: "Panel" },
+            HelpEntry { key: "a / i / r", label: "Add item/Ping · Campfire · Check-in · People i/m Ping", section: "Panel" },
             HelpEntry { key: "e / d / A", label: "Edit title/doc · due date · assignees", section: "Panel" },
             HelpEntry { key: "D", label: "Trash selected to-do, card, message, or event", section: "Panel" },
             HelpEntry { key: "h/l · j/k", label: "Move list, Card cols, or Calendar days", section: "Panel" },
             HelpEntry { key: "< > · t · v · n/p", label: "Calendar month · Today · Grid/Agenda · day items", section: "Panel" },
-            HelpEntry { key: "H / L", label: "Move card left/right or nudge Hill ±5%", section: "Panel" },
+            HelpEntry { key: "H / L · w/W", label: "Move card / On-hold · nudge Hill ±5%", section: "Panel" },
             HelpEntry { key: "c / b", label: "Comment / Add emoji boost on selected item", section: "Panel" },
             HelpEntry { key: "e / E", label: "Mark notification read / mark all read", section: "Panel" },
-            HelpEntry { key: "f", label: "Jump to item in its project & tool context", section: "Panel" },
+            HelpEntry { key: "f / B / y", label: "Jump to project · bookmark · yank URL or title", section: "Panel" },
             HelpEntry { key: "/", label: "Search / filter current pane or document", section: "Panel" },
         ]
     }
@@ -785,7 +819,7 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
         HelpEntry { key: "1 / 2 / 3 / 4", label: "Focus panel [1]–[4]", section: "Global" },
         HelpEntry { key: "+ / _", label: "Zoom focused panel (Normal / Half / Full)", section: "Global" },
         HelpEntry { key: "Ctrl+B", label: "Toggle left navigation panels", section: "Global" },
-        HelpEntry { key: "Ctrl+K", label: "Jump to any project, view, or action", section: "Global" },
+        HelpEntry { key: "Ctrl+K", label: "Jump to any project, view, account, or action", section: "Global" },
         HelpEntry { key: "Ctrl+E", label: "Compose or edit in $$VISUAL/$$EDITOR (Markdown + @mentions)", section: "Global" },
         HelpEntry { key: "S", label: "Global Search across Basecamp", section: "Global" },
         HelpEntry { key: "o / O", label: "Open in Basecamp / external link in browser", section: "Global" },

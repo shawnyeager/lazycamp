@@ -23,6 +23,7 @@ ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
 
 ME = {"id": 1, "name": "Ada Tester", "email_address": "ada@harbor.test", "title": "Engineer", "attachable_sgid": "sgid-ada"}
 BOB = {"id": 2, "name": "Bob Builder", "email_address": "bob@harbor.test", "title": "Designer", "attachable_sgid": "sgid-bob"}
+CAROL = {"id": 3, "name": "Carol Danvers", "email_address": "carol@harbor.test", "title": "Pilot", "attachable_sgid": "sgid-carol"}
 BUCKET = {"id": 100, "name": "Harbor"}
 APP = "https://app.basecamp.com/1/buckets/100"
 TODAY = dt.datetime.now(dt.timezone(dt.timedelta(hours=-6))).date()
@@ -91,10 +92,16 @@ def routes(base):
 
     future = f"{day(10)}T13:30:00.000Z"
     return {
+        "/authorization.json": {"identity": ME, "accounts": [
+            {"id": 1, "name": "Harbor", "product": "bc3"},
+            {"id": 2, "name": "Northstar", "product": "bc3"},
+        ]},
         "/my/profile.json": ME,
-        "/people.json": [ME, BOB],
+        "/people.json": [ME, BOB, CAROL],
+        "/my/bookmarks.json": [],
         "/circles.json": [{"id": 800, "title": "Bob Builder", "lines_url": f"{base}/chats/800/lines.json",
-                           "people": [ME, BOB], "updated_at": "2026-01-10T03:00:00Z"}],
+                           "people": [BOB], "updated_at": "2026-01-10T03:00:00Z",
+                           "app_url": "https://app.basecamp.com/1/circles/800"}],
         "/chats/800/lines.json": [{"id": 801, "content": "Hey Ada ping hello", "type": "Chat::Lines::Text",
                                    "creator": BOB, "created_at": "2026-01-10T03:00:00Z"}],
         "/reports/progress.json": [{"id": 850, "action": "completed", "target": "Launch checklist",
@@ -200,8 +207,13 @@ class Api:
             def do_GET(self):
                 parsed = urllib.parse.urlparse(self.path)
                 p = parsed.path
+                account = 1
+                if m := re.fullmatch(r"/(\d+)(/.*)", p):
+                    account = int(m[1]); p = m[2]
+                    parsed = parsed._replace(path=p)
                 q = urllib.parse.parse_qs(parsed.query)
                 api.gets.append(p)
+                api.account = account
                 time.sleep(api.delay)
                 if api.fail and re.search(api.fail, p):
                     return self.send(500, {})
@@ -212,6 +224,15 @@ class Api:
                     if pg < api.paginate_pages:
                         hdrs["Link"] = f'<{api.base}/todolists/20/todos.json?page={pg + 1}>; rel="next"'
                     return self.send(200, [todo(4000 + pg, f"Page {pg:02d} todo")], hdrs)
+                if p == "/authorization.json":
+                    return self.send(200, api.routes["/authorization.json"])
+                if account == 2 and p == "/my/assignments.json":
+                    north = todo(9001, "Northstar only task")
+                    return self.send(200, {"priorities": [], "non_priorities": [north]})
+                if account == 2 and p == "/projects.json":
+                    return self.send(200, [{"id": 200, "name": "Northstar", "status": "active", "dock": []}])
+                if p == "/my/bookmarks.json":
+                    return self.send(200, api.bookmarks)
                 if p == "/search.json":
                     query = (q.get("q", [""])[0]).lower()
                     kinds = q.get("type_names[]", []) + q.get("type", [])
@@ -259,6 +280,8 @@ class Api:
 
             def write(self):
                 p = urllib.parse.urlparse(self.path).path
+                if m := re.fullmatch(r"/(\d+)(/.*)", p):
+                    p = m[2]
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
                 if api.wdelay > 0:
@@ -274,6 +297,29 @@ class Api:
                     return self.send(201, {"id": 9998, "title": body.get("title", "Step"), "completed": False})
                 if p.endswith("/on_hold.json"):
                     return self.send(200, {"id": 61, "on_hold": {"id": 71, "cards_count": 0, "cards_url": "/card_tables/lists/71/cards.json"}})
+                if m := re.fullmatch(r"/recordings/(\d+)/bookmark\.json", p):
+                    rid = int(m[1])
+                    if self.command == "DELETE":
+                        api.bookmarks = [b for b in api.bookmarks if b.get("recording", {}).get("id") != rid]
+                        return self.send(204, None)
+                    rec = BY_ID.get(rid) or {"id": rid, "title": f"Recording {rid}", "type": "Todo",
+                                            "bucket": BUCKET, "app_url": f"{APP}/todos/{rid}"}
+                    entry = {"id": 7000 + rid, "created_at": "2026-02-01T00:00:00Z", "updated_at": "2026-02-01T00:00:00Z",
+                             "recording": rec}
+                    api.bookmarks = [entry] + [b for b in api.bookmarks if b.get("recording", {}).get("id") != rid]
+                    return self.send(201, entry)
+                if p == "/circles.json" and self.command == "POST":
+                    ids = body.get("user_ids") or []
+                    pid = ids[0] if ids else 0
+                    person = BOB if pid == 2 else CAROL if pid == 3 else ME
+                    created = {"id": 8800 + pid, "title": person["name"], "people": [person],
+                               "lines_url": f"{api.base}/chats/{8800 + pid}/lines.json",
+                               "app_url": f"https://app.basecamp.com/1/circles/{8800 + pid}",
+                               "updated_at": "2026-02-01T00:00:00Z"}
+                    api.circles.append(created)
+                    api.routes["/circles.json"] = api.circles
+                    api.routes[f"/chats/{8800 + pid}/lines.json"] = []
+                    return self.send(201, created)
                 self.send(201, dict(body, id=9999, creator=ME, created_at="2026-02-01T00:00:00Z"))
 
             do_POST = do_PUT = do_DELETE = write
@@ -287,8 +333,10 @@ class Api:
     def reset(self):
         self.gets, self.writes, self.delay, self.wdelay, self.fail, self.wfail = [], [], 0, 0, "", False
         self.paginate_pages = 1
+        self.bookmarks, self.circles, self.account = [], [], 1
         if hasattr(self, "base"):
             self.routes = routes(self.base)
+            self.circles = list(self.routes["/circles.json"])
 
 
 class Tui:
@@ -297,6 +345,7 @@ class Tui:
         env = {"HOME": home, "XDG_CACHE_HOME": f"{home}/cache", "XDG_CONFIG_HOME": f"{home}/config",
                "XDG_STATE_HOME": f"{home}/state",
                "BASECAMP_TOKEN": "fake", "BASECAMP_ACCOUNT_ID": "1", "BASECAMP_API_URL": api.base,
+               "LAZYCAMP_AUTH_URL": f"{api.base}/authorization.json",
                "LAZYCAMP_POLL_SECONDS": "0",
                "TZ": "Etc/GMT+6", "TERM": "tmux-256color", "COLORTERM": "truecolor", "PATH": f"{home}/bin:/usr/bin:/bin"}
         if extra_env:
@@ -708,6 +757,121 @@ def card_todo_completeness_flows(t, api):
 
 
 @check
+def bookmarks_toggle_view_and_jump(t, api):
+    t.see("Task 00")
+    t.key("B")
+    t.see("Bookmarked")
+    end = time.time() + 3
+    while time.time() < end and not any(p.endswith("/bookmark.json") for _, p, _ in api.writes):
+        time.sleep(0.05)
+    assert any(m == "POST" and p.endswith("/bookmark.json") for m, p, _ in api.writes), api.writes
+    t.workspace_row(7)
+    t.see("Task 00")
+    t.key("Enter")
+    t.see("Harbor")
+
+
+@check
+def start_new_ping_from_people_and_pings(t, api):
+    t.see("Task 00")
+    t.workspace_row(5)
+    t.see("Bob Builder")
+    if "Ada Tester" in t.selected() or "Ada" in t.selected():
+        t.key("j")
+    t.key("i")
+    t.see("Bob Builder")
+    writes_before = len([1 for m, p, _ in api.writes if p.endswith("/circles.json")])
+    t.key("Escape")
+    t.workspace_row(3)
+    t.key("a")
+    t.see("Start a Ping")
+    t.type("j")
+    t.see("j")
+    t.key("Escape")
+    t.key("a")
+    t.see("Start a Ping")
+    t.key("Enter")
+    t.see("Bob Builder")
+    assert len([1 for m, p, _ in api.writes if p.endswith("/circles.json")]) == writes_before, api.writes
+    t.key("Escape")
+    t.workspace_row(5)
+    t.see("Carol Danvers")
+    for _ in range(4):
+        if "Carol" in t.selected():
+            break
+        t.key("j")
+    t.key("i")
+    end = time.time() + 3
+    while time.time() < end and not any(m == "POST" and p.endswith("/circles.json") for m, p, _ in api.writes):
+        time.sleep(0.05)
+    posts = [b for m, p, b in api.writes if m == "POST" and p.endswith("/circles.json")]
+    assert posts and posts[-1].get("user_ids") == [3], posts
+    t.see("Carol Danvers")
+
+
+@check
+def account_switcher_swaps_live_data(t, api):
+    t.see("Task 00")
+    t.key("C-k")
+    t.type("Switch account")
+    t.key("Enter")
+    t.see("Switch account")
+    t.see("Northstar")
+    t.key("Down")
+    t.key("Enter")
+    t.see("Northstar only task", 6.0)
+    assert "Task 00" not in t.screen()
+
+
+@check
+def bookmark_http_500_rolls_back(t, api):
+    t.see("Task 00")
+    api.wfail = True
+    t.key("B")
+    t.see("Could not bookmark", 3.0)
+    api.wfail = False
+    t.workspace_row(7)
+    t.see("0 items")
+    assert "Task 00" not in t.selected()
+
+
+@check
+def osc52_yank_emits_sequence(t, api):
+    t.see("Task 00")
+    log = tempfile.mktemp(prefix="osc52_")
+    t.tm("pipe-pane", "-t", "s", "-o", f"cat >> {shlex.quote(log)}")
+    t.key("y")
+    t.see("Copied URL to clipboard")
+    time.sleep(0.25)
+    raw = open(log, "rb").read() if os.path.exists(log) else b""
+    blob = raw + t.ansi().encode("utf-8", "replace")
+    assert b"]52;c;" in blob, blob[:400]
+    if os.path.exists(log):
+        os.remove(log)
+
+
+@check
+def read_only_blocks_bookmark_and_ping_but_allows_yank(t, api):
+    t.tm("kill-server")
+    home = tempfile.mkdtemp(prefix="bcflow_ro_")
+    os.mkdir(f"{home}/bin")
+    ro = Tui(api, home, extra_args="--read-only")
+    try:
+        ro.see("Task 00")
+        ro.key("B")
+        ro.see("Read-only")
+        ro.key("y")
+        ro.see("Copied URL to clipboard")
+        ro.workspace_row(3)
+        ro.key("a")
+        ro.see("Read-only")
+        assert not any(p.endswith("/bookmark.json") or p.endswith("/circles.json") for _, p, _ in api.writes), api.writes
+    finally:
+        ro.tm("kill-server")
+        shutil.rmtree(home, ignore_errors=True)
+
+
+@check
 def help_fits(t, api):
     t.see("Task 00")
     t.key("?")
@@ -715,7 +879,7 @@ def help_fits(t, api):
     scr = t.screen()
     assert "Quit" in scr, "help overlay clips its last row"
     # Verify modal stays front-most on z-axis: panel [3]'s right-border scrollbar must not slice through Help text!
-    assert "Complete or reopen to-do / card assignment" in scr, "panel chrome bled over Help modal"
+    assert "Complete/reopen to-do or card" in scr, "panel chrome bled over Help modal"
     assert "Move list, Card cols, or Calendar days" in scr, "panel scrollbar sliced through Help modal"
 
 

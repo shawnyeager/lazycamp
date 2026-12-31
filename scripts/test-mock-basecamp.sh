@@ -64,6 +64,10 @@ class MockBasecampHandler(http.server.BaseHTTPRequestHandler):
         self._check_headers()
         parsed = urllib.parse.urlparse(self.path)
         p = parsed.path
+        if p[:1] == "/" and "/" in p[1:]:
+            head, rest = p[1:].split("/", 1)
+            if head.isdigit():
+                p = "/" + rest
         q = urllib.parse.parse_qs(parsed.query)
         host = f"http://127.0.0.1:{self.server.server_address[1]}"
 
@@ -140,6 +144,10 @@ class MockBasecampHandler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(length).decode("utf-8") if length > 0 else ""
         data = json.loads(body) if body.strip() else {}
         p = urllib.parse.urlparse(self.path).path
+        if p[:1] == "/" and "/" in p[1:]:
+            head, rest = p[1:].split("/", 1)
+            if head.isdigit():
+                p = "/" + rest
 
         if p == "/todos/911/completion.json":
             STATE["todo_completed"] = True

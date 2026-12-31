@@ -2,6 +2,15 @@
 
 All notable changes to **lazycamp** will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Personal workflow polish** ([#6](https://github.com/shawnyeager/lazycamp/issues/6)):
+  - Bookmarks via Basecamp's public API (`GET /my/bookmarks.json`, `POST/DELETE /recordings/{id}/bookmark.json`) with optimistic `B` toggle, rollback, `--read-only` gate, and a `[1]─Workspace → Bookmarks` view.
+  - Start or reopen a 1:1 Ping from People (`i` / `m`) or Pings (`a`) using `POST /circles.json` `{ "user_ids": [id] }`, reusing an existing direct Ping when one is already cached.
+  - In-TUI account switcher (`Ctrl+K → Switch account`) that retargets all four background workers and reloads the per-account `0600` cache.
+  - OSC-52 yank (`y`) for the selected Basecamp URL or title, including tmux DCS passthrough and `--read-only`.
+
 ## [0.2.0-alpha.1] - 2026-12-30
 
 ### Added
