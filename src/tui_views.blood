@@ -240,7 +240,7 @@ priv fn draw_workspace_panel(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wor
     let open_n = open_assignments_count(store); let active_ws = workspace_row_from_scope(ui.scope)
     v.col_keyed("panel_ws", width: .Fill, height: if ui.screen_mode == .Full { .Fill } else { .fixed(9) }, border: .Rounded, border_color: if focused { th.border_focus } else { th.border }, background: th.base) { v =>
         let rows: Vec<(str, str, bool, Scope)> = [
-            ("Assignments", if open_n > 0 { "${open_n}" } else { "" }, false, .Assignments),
+            ("Tasks", if open_n > 0 { "${open_n}" } else { "" }, false, .Assignments),
             ("Notifications", if store.unread_count > 0 { "${store.unread_count}" } else { "" }, store.unread_count > 0, .Notifications),
             ("Calendar", if !store.global_schedule.is_empty() { "${store.global_schedule.len()}" } else { "" }, false, .Calendar),
             ("Pings", if !store.pings.is_empty() { "${store.pings.len()}" } else { "" }, false, .Pings),
@@ -313,7 +313,7 @@ priv fn main_panel_meta(ui: UiState, store: WorkspaceStore, today: Today) -> (st
     let (cur, total) = active_row_count(ui, store, today)
     let base = if total > 0 { "${cur} of ${total}" } else { "0 items" }
     match ui.scope {
-        .Assignments => ("Assignments", ["All", "Overdue", "Today", "Upcoming", "Done"], ui.assign_tab % 5, move base)
+        .Assignments => ("Tasks", ["All", "Overdue", "Today", "Upcoming", "Done"], ui.assign_tab % 5, move base)
         .Notifications => ("Notifications", ["All", "Unread", "Bubble-ups"], ui.notif_tab % 3, move base)
         .Calendar => ("Calendar", ["Calendar", "Agenda"], ui.cal_tab % 2, if ui.cal_tab % 2 == 0 { "${month_short(effective_cal_date(ui, today).month)} ${effective_cal_date(ui, today).day} · ${base}" } else { move base })
         .Search => ("Search", ["All", "To-dos", "Cards", "Messages", "Docs", "Schedule"], ui.search_tab % 6, if ui.search_loading { "Searching…" } else { move base })
@@ -384,7 +384,7 @@ priv fn draw_assignments_body(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wo
     }
     if items.is_empty() {
         let title = match ui.assign_tab % 5 { 1 => "Nothing overdue", 2 => "Nothing due today", 3 => "Nothing upcoming", 4 => "No completed items", _ => "All caught up" }
-        draw_empty_list(mut v, ui, store, "assignments", title, "Press [ or ] to switch tab, or R to sync"); return
+        draw_empty_list(mut v, ui, store, "tasks", title, "Press [ or ] to switch tab, or R to sync"); return
     }
     v.scroll("assign_scroll", width: .Fill, height: .Fill, offset_y: ui.list_scroll, scrollbar: false) { v =>
         let prev = 99u64

@@ -723,7 +723,7 @@ def help_fits(t, api):
 def lazygit_panels_focus_and_zoom(t, api):
     t.see("Task 00")
     scr = t.screen()
-    for lbl in ["[1]─Workspace", "[2]─Projects", "[3]─Assignments", "[4]─Details"]:
+    for lbl in ["[1]─Workspace", "[2]─Projects", "[3]─Tasks", "[4]─Details"]:
         assert lbl in scr, f"missing LazyGit panel frame {lbl!r}"
     t.key("+")
     t.see("Half ·")

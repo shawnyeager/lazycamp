@@ -180,7 +180,7 @@ test "pkg/tui craft floor: zero layout, frame, or focus issues across all LazyGi
         }
         ui.scope = .Assignments
         assert_clean_frame(mut app, mut ui, store, now_ms)
-        assert app.contains("[3]─Assignments")
+        assert app.contains("[3]─Tasks")
         assert app.contains("Finalize Q1 partner rollout")
 
         // 2. Every enabled project tool including Check-ins and Hill Chart

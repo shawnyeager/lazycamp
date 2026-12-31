@@ -61,7 +61,7 @@ You'll see `RO · lazycamp` in the bottom-right status bar. Once you're comforta
 
 Please try these flows and let us know what felt great, slow, confusing, or broken:
 
-1. **Cold start & cached restart**: Launch `lazycamp`, time how quickly Assignments + Projects appear, quit (`q`), and relaunch — the second start should be instant from local cache.
+1. **Cold start & cached restart**: Launch `lazycamp`, time how quickly Tasks + Projects appear, quit (`q`), and relaunch — the second start should be instant from local cache.
 2. **4-panel navigation & zoom**: Jump between `[1]─Workspace`, `[2]─Projects`, `[3]─Main`, and `[4]─Details` (`1`–`4`, `h`/`l`, `j`/`k`), toggle zoom (`+` / `_`), and open `Ctrl+K` fuzzy jump.
 3. **Universal `/` search**:
    - Press `/` in `[2]─Projects` to filter projects.
@@ -82,7 +82,7 @@ These are already tracked in [ROADMAP.md](ROADMAP.md)—no need to re-report unl
 
 - **Multi-line `$EDITOR` authoring & `@mentions` (`Ctrl+E` / `@` + `Tab`)**: Press `Ctrl+E` directly (or inside an inline composer) to compose/edit messages, docs, comments, Campfire, Pings, and Check-ins in `$VISUAL`/`$EDITOR` as Markdown with `@Name` completion (`<bc-attachment sgid="...">`); drafts are preserved if submission fails and blocked in `--read-only`.
 - **Read-only attachments**: Files and uploads open via browser (`o`); direct TUI file downloads and uploads are not wired yet.
-- **Global server search (`S` / `Ctrl+K`)**: Press `S` (or type an unmatched query in `Ctrl+K`) to query `GET /search.json` across projects with type (`[ ]`) and project (`p`) filters, then press `Enter` (or `f` from Assignments/Notifications/Calendar/Activity) to jump straight into the recording's project & tool.
+- **Global server search (`S` / `Ctrl+K`)**: Press `S` (or type an unmatched query in `Ctrl+K`) to query `GET /search.json` across projects with type (`[ ]`) and project (`p`) filters, then press `Enter` (or `f` from Tasks/Notifications/Calendar/Activity) to jump straight into the recording's project & tool.
 
 ---
 

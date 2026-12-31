@@ -722,7 +722,7 @@ pub fn boost_choices() -> Vec<(str, str)> { [("1", "🔥"), ("2", "⚡"), ("3", 
 
 pub fn build_palette_commands(store: WorkspaceStore) -> Vec<tui.CommandSpec> {
     let out: Vec<tui.CommandSpec> = [
-        tui.CommandSpec { id: 1, title: "Assignments", hint: "${open_assignments_count(store)} open", shortcut: "1", group: "Workspace" },
+        tui.CommandSpec { id: 1, title: "Tasks", hint: "${open_assignments_count(store)} open", shortcut: "1", group: "Workspace" },
         tui.CommandSpec { id: 2, title: "Notifications", hint: "${store.unread_count} unread", shortcut: "1", group: "Workspace" },
         tui.CommandSpec { id: 8, title: "Calendar", hint: "${store.global_schedule.len()} events", shortcut: "1", group: "Workspace" },
         tui.CommandSpec { id: 4, title: "Pings", hint: "${store.pings.len()} chats", shortcut: "", group: "Workspace" },
