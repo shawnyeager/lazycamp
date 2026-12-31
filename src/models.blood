@@ -32,7 +32,7 @@ namespace lazycamp
 
 @derive(std.Eq, std.Json) pub struct BcTodoSet {
     pub id: i64 = 0, pub title: str = "", pub completed_ratio: str = "", pub todolists_count: i64 = 0, pub todos_count: i64 = 0
-    pub todolists_url: str = "", pub hill_chart_url: str = ""
+    pub completed_loose_todos_count: i64 = 0, pub todolists_url: str = "", pub hill_chart_url: str = ""
 }
 
 @derive(std.Eq, std.Json) pub struct BcTodoList {
@@ -72,6 +72,7 @@ namespace lazycamp
 @derive(std.Eq, std.Json) pub struct BcCardColumn {
     pub id: i64 = 0, pub title: str = "", pub kind: str = "", pub color: str = "", pub description: str = ""
     pub position: i64 = 0, pub cards_count: i64 = -1, pub cards_url: str = "", pub on_hold_count: i64 = 0, pub cards: Vec<BcCard> = []
+    pub on_hold_id: i64 = 0, pub on_hold_url: str = "", pub on_hold_cards: Vec<BcCard> = []
 }
 
 @derive(std.Eq, std.Json) pub struct BcCardTable {
@@ -175,6 +176,10 @@ pub fn BcPerson.initials(p: BcPerson) -> str {
 pub fn BcProject.find_tool(p: BcProject, name: str) -> Option<BcDockTool> {
     for tool in p.enabled_tools() { if tool.name == name { return .Some(tool.clone()) } }
     .None
+}
+
+pub fn BcProject.find_tools(p: BcProject, name: str) -> Vec<BcDockTool> {
+    [ tool.clone() for tool in p.enabled_tools() if tool.name == name ]
 }
 
 pub fn BcProject.enabled_tools(p: BcProject) -> Vec<BcDockTool> {

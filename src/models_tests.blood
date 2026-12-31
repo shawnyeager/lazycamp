@@ -53,8 +53,10 @@ test "models projects, todos, hill charts, cards and chat" {
     assert open_in_ratio("2/5") == .Some(3) && open_in_ratio("4/4") == .Some(0) && open_in_ratio("") == .None
     let h = decode_hill_chart(r#"{"enabled":true,"app_update_url":"https://3.basecamp.com/1/buckets/2/todosets/1069479829/hill/edit","dots":[{"id":63,"label":"Research","color":"blue","position":40},{"id":64,"position":250}]}"#)
     assert h.enabled && h.todoset_id == 1069479829 && h.dots[1].position == 100
-    let tbl = decode_card_table(r#"{"id":33,"title":"Card Table","lists":[{"id":34,"title":"Triage","type":"Kanban::Triage","on_hold":{"cards_count":4}},{"id":35,"title":"Done","type":"Kanban::Column","position":1,"cards":[{"id":41,"title":"Ship"}]}]}"#)
-    assert tbl.columns.len() == 2 && tbl.columns[0].on_hold_count == 4 && tbl.columns[1].cards[0].title == "Ship"
+    let tbl = decode_card_table(r#"{"id":33,"title":"Card Table","lists":[{"id":34,"title":"Triage","type":"Kanban::Triage","on_hold":{"id":36,"cards_count":4,"cards_url":"/card_tables/lists/36/cards.json"}},{"id":35,"title":"Done","type":"Kanban::Column","position":1,"cards":[{"id":41,"title":"Ship"}]}]}"#)
+    assert tbl.columns.len() == 2 && tbl.columns[0].on_hold_count == 4 && tbl.columns[0].on_hold_id == 36 && tbl.columns[0].on_hold_url.contains("/lists/36/") && tbl.columns[1].cards[0].title == "Ship"
+    assert encode_create_step("Find inspiration") == r#"{"title":"Find inspiration"}"#
+    assert encode_step_completion(true) == r#"{"completion":"on"}"# && encode_step_completion(false) == r#"{"completion":"off"}"#
     let lines = decode_chat_lines("[{\"id\":1,\"type\":\"Chat::Lines::Text\",\"content\":\"Morning\",\"parent\":{\"id\":58},\"creator\":$PERSON,\"boosts\":[{\"id\":9,\"content\":\"Yay!\",\"booster\":{\"id\":4,\"name\":\"Jay\"}}]},{\"id\":2,\"type\":\"Chat::Lines::Upload\",\"attachments\":[{\"filename\":\"logo.png\",\"byte_size\":1281}]}]")
     assert lines[0].boosts[0].booster_name == "Jay" && lines[1].attachment_name == "logo.png" && lines[1].attachment_size == 1281
     assert decode_pings(r#"[{"id":6,"title":"Annie","links":{"lines":"https://pl"},"people":[{"id":1,"name":"Annie"}]}]"#)[0].lines_url == "https://pl"

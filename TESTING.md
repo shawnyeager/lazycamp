@@ -67,7 +67,7 @@ Please try these flows and let us know what felt great, slow, confusing, or brok
    - Press `/` in `[2]─Projects` to filter projects.
    - Open a long Document or Message, focus `[4]─Details` (`4` or `Enter`), press `/`, type a word, and cycle matches with `n` / `N`.
 4. **Calendar & Schedule**: Open **`Calendar`** in `[1]─Workspace`, navigate days/weeks (`h/j/k/l`), step months (`<` / `>`), jump back to Today (`t`), switch between Month Grid and Agenda (`]` or `v`), inspect event participants & `Join meeting` links in `[4]─Details`, and try `a` / `e` / `D` on a test event.
-5. **Project tools**: Press `[` / `]` inside a project to step through To-dos, Hill Chart, Card Table, Messages, Campfire, Schedule, Check-ins, and Docs & Files (open a nested folder with `Enter`, go up with `Esc`).
+5. **Project tools**: Press `[` / `]` inside a project to step through To-dos, Hill Chart, Card Table, Messages, Campfire, Schedule, Check-ins, and Docs & Files (open a nested folder with `Enter`, go up with `Esc`). Duplicate dock tools get their own tab labeled with the tool title. On To-dos, `C` shows completed items so you can reopen them with `Space`. On Card Table, `Space` / `x` completes a card to Done, `w` opens the On-hold drawer, and `W` moves a card into or out of On-hold. In `[4]─Details`, `1`–`9` toggles a numbered step and `a` adds a step.
 6. **External links**: Press `o` (open in Basecamp), `O` (extract external links from the item), or click a rendered link in your terminal.
 7. **Omarchy live themes & icons** (Omarchy users) or `--theme blood`:
    - Switch Omarchy themes (`omarchy theme set ...`) while `lazycamp` is open — the TUI palette should hot-reload within ~500 ms.

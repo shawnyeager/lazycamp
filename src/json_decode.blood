@@ -138,7 +138,7 @@ pub fn decode_projects(json: str) -> Vec<BcProject> { jd_wrapped(json, "projects
 // To-dos, hill charts, card tables
 
 priv fn read_todoset(n: std.json.DocNode) -> BcTodoSet {
-    BcTodoSet { id: jd_int(n, "id"), title: jd_str2(n, "title", "name"), completed_ratio: jd_str(n, "completed_ratio"), todolists_count: jd_int(n, "todolists_count"), todos_count: jd_int(n, "todos_count"), todolists_url: jd_str(n, "todolists_url"), hill_chart_url: jd_str(n, "hill_chart_url") }
+    BcTodoSet { id: jd_int(n, "id"), title: jd_str2(n, "title", "name"), completed_ratio: jd_str(n, "completed_ratio"), todolists_count: jd_int(n, "todolists_count"), todos_count: jd_int(n, "todos_count"), completed_loose_todos_count: jd_int(n, "completed_loose_todos_count"), todolists_url: jd_str(n, "todolists_url"), hill_chart_url: jd_str(n, "hill_chart_url") }
 }
 pub fn decode_todoset(json: str) -> BcTodoSet { jd_one(json, read_todoset) }
 
@@ -156,6 +156,7 @@ pub fn decode_todolists(json: str) -> Vec<BcTodoList> { jd_list(json, read_todol
 priv fn read_subtask(n: std.json.DocNode) -> BcSubtask {
     BcSubtask { id: jd_int(n, "id"), parent_id: jd_sub_int(n, "parent", "id"), title: jd_str2(n, "title", "content"), completed: jd_bool(n, "completed"), due_on: jd_str(n, "due_on"), assignees: jd_items(n, "assignees", read_person), position: jd_int(n, "position") }
 }
+pub fn decode_subtask(json: str) -> BcSubtask { jd_one(json, read_subtask) }
 
 priv fn read_steps_counts(n: std.json.DocNode, steps: Vec<BcSubtask>) -> (i64, i64) {
     let total = jd_int(n, "subtasks_count")
@@ -215,8 +216,10 @@ priv fn read_card_column(n: std.json.DocNode) -> BcCardColumn {
         id: jd_int(n, "id"), title: jd_str(n, "title"), kind: jd_str(n, "type"), color: jd_str(n, "color"),
         description: jd_str(n, "description"), position: jd_int(n, "position"), cards_count: jd_count(n, "cards_count"),
         cards_url: jd_str(n, "cards_url"), on_hold_count: jd_sub_int(n, "on_hold", "cards_count"), cards: jd_items(n, "cards", read_card),
+        on_hold_id: jd_sub_int(n, "on_hold", "id"), on_hold_url: jd_sub_str(n, "on_hold", "cards_url"),
     }
 }
+pub fn decode_card_column(json: str) -> BcCardColumn { jd_one(json, read_card_column) }
 pub fn decode_card_table(json: str) -> BcCardTable {
     jd_one(json) { n => BcCardTable { id: jd_int(n, "id"), title: jd_str(n, "title"), columns: jd_items(n, "lists", read_card_column) } }
 }
@@ -567,6 +570,9 @@ pub fn encode_update_card(title: str, content: Option<str>, due_on: Option<str>,
 pub fn encode_move_card(column_id: i64, position: i64) -> str {
     "{\"column_id\":$column_id,\"position\":${std.num.max(position, 1)}}"
 }
+
+pub fn encode_create_step(title: str) -> str { "{\"title\":${json_str(title)}}" }
+pub fn encode_step_completion(done: bool) -> str { "{\"completion\":\"${if done { "on" } else { "off" }}\"}" }
 
 pub fn encode_post_chat_line(content: str, is_html: bool) -> str {
     let b = JsonBody {}

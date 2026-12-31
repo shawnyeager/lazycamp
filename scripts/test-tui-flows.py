@@ -32,12 +32,14 @@ def day(n):
     return (TODAY + dt.timedelta(days=n)).isoformat()
 
 
-def todo(i, title, parent=20, due=None, body=None, assignees=None):
-    return {"id": i, "content": title, "title": title, "type": "todo", "completed": False, "due_on": due,
+def todo(i, title, parent=20, due=None, body=None, assignees=None, completed=False, steps=None):
+    return {"id": i, "content": title, "title": title, "type": "todo", "completed": completed, "due_on": due,
             "description": f"<p>{body or f'Body of {title}'} <a href='https://example.com/ext/{i}'>Zone of genius</a></p>",
             "has_description": True, "comments_count": 1,
             "assignees": [ME, BOB] if assignees is None else assignees,
-            "bucket": BUCKET, "parent": {"id": parent, "title": "Launch"}, "app_url": f"{APP}/todos/{i}"}
+            "bucket": BUCKET, "parent": {"id": parent, "title": "Launch"}, "app_url": f"{APP}/todos/{i}",
+            "steps": steps or [], "subtasks_count": len(steps or []),
+            "subtasks_completed_count": sum(1 for s in (steps or []) if s.get("completed"))}
 
 
 ASSIGN = [todo(1000 + i, f"Task {i:02d}", due=day(i // 8 - 1 if i < 24 else 3 + i)) for i in range(40)]
@@ -56,9 +58,11 @@ def note(i, title, section="inbox", unread=False):
             "app_url": f"{APP}/todos/{1000 + i % 40}"}
 
 
-def card(i, title, col):
+def card(i, title, col, steps=None):
     return {"id": i, "title": title, "content": f"<p>Card body {i}</p>", "due_on": day(5), "bucket": BUCKET,
-            "parent": {"id": col, "title": "Col"}, "app_url": f"{APP}/card_tables/cards/{i}"}
+            "parent": {"id": col, "title": "Col"}, "app_url": f"{APP}/card_tables/cards/{i}",
+            "steps": steps or [], "subtasks_count": len(steps or []),
+            "subtasks_completed_count": sum(1 for s in (steps or []) if s.get("completed"))}
 
 
 def doc(i, title, vault=40):
@@ -78,7 +82,8 @@ def routes(base):
             {"id": 60, "name": "kanban_board", "title": "Card Table", "enabled": True, "position": 5},
             {"id": 90, "name": "questionnaire", "title": "Automatic Check-ins", "enabled": True, "position": 6},
             {"id": 11, "name": "todoset", "title": "Learning", "enabled": True, "position": 7},
-            {"id": 80, "name": "message_board", "title": "Message Board", "enabled": False, "position": 8}]
+            {"id": 80, "name": "message_board", "title": "Message Board", "enabled": False, "position": 8},
+            {"id": 64, "name": "kanban_board", "title": "Ops Board", "enabled": True, "position": 9}]
 
     def tl(i, title, ratio):
         return {"id": i, "title": title, "name": title, "completed_ratio": ratio, "bucket": BUCKET,
@@ -104,8 +109,14 @@ def routes(base):
         "/todosets/10.json": {"id": 10, "todos_count": 1, "todos_url": f"{base}/buckets/100/todosets/10/todos.json"},
         "/buckets/100/todosets/10/todos.json": [todo(3001, "Loose todo", parent=10)],
         "/todosets/11.json": {"id": 11, "todos_count": 0, "todos_url": f"{base}/buckets/100/todosets/11/todos.json"},
-        "/todosets/10/todolists.json": [tl(20, "Launch", "0/3")],
-        "/todolists/20/todos.json": [todo(3002, "Direct todo")],
+        "/todolists/20/todos.json": [todo(3002, "Direct todo", steps=[{"id": 3301, "title": "Draft outline", "completed": False}])],
+        "/todolists/20/todos.json?completed=true": [todo(3006, "Finished launch todo", completed=True)],
+        "/todosets/10/todolists.json": [tl(20, "Launch", "0/3"), tl(23, "Shipped", "2/2")],
+        "/todolists/23/todos.json": [],
+        "/todolists/23/groups.json": [dict(tl(24, "Wrap", "2/2"), parent={"id": 23})],
+        "/todolists/23/todos.json?completed=true": [],
+        "/todolists/24/todos.json": [],
+        "/todolists/24/todos.json?completed=true": [todo(3007, "Finished grouped todo", parent=24, completed=True)],
         "/todolists/20/groups.json": [dict(tl(21, "Phase two", "0/2"), parent={"id": 20})],
         "/todolists/21/todos.json": [todo(3003, "Grouped todo A", parent=21), todo(3004, "Grouped todo B", parent=21)],
         "/todosets/11/todolists.json": [tl(22, "Reading", "0/1")],
@@ -133,13 +144,25 @@ def routes(base):
                                   "creator": ME if i % 2 else BOB, "created_at": f"2026-01-10T{i // 4 + 1:02d}:{i % 4}0:00Z"}
                                  for i in reversed(range(30))],
         "/card_tables/60.json": {"id": 60, "title": "Board", "lists": [
-            {"id": c, "title": n, "type": k, "cards_url": f"{base}/card_tables/lists/{c}/cards.json"}
+            dict({"id": c, "title": n, "type": k, "cards_url": f"{base}/card_tables/lists/{c}/cards.json"},
+                 **({"on_hold": {"id": 71, "cards_count": 1, "cards_url": f"{base}/card_tables/lists/71/cards.json"}} if c == 61 else {}))
             for c, n, k in [(61, "Triage", "Kanban::Triage"), (62, "Doing", "Kanban::Column"), (63, "Done", "Kanban::DoneColumn")]]},
-        "/card_tables/lists/61/cards.json": [card(600 + i, f"Card {i:02d}", 61) for i in range(20)],
+        "/card_tables/64.json": {"id": 64, "title": "Ops Board", "lists": [
+            {"id": 65, "title": "Inbox", "type": "Kanban::Triage", "cards_url": f"{base}/card_tables/lists/65/cards.json"}]},
+        "/card_tables/lists/61/cards.json": [card(600 + i, f"Card {i:02d}", 61, steps=[{"id": 6100, "title": "Card step", "completed": False}] if i == 0 else None) for i in range(20)],
         "/card_tables/lists/62/cards.json": [card(650, "Existing card", 62)],
+        "/card_tables/lists/63/cards.json": [card(680, "Already done", 63)],
+        "/card_tables/lists/65/cards.json": [card(660, "Ops card", 65)],
+        "/card_tables/lists/71/cards.json": [card(670, "Held card", 71)],
         "/card_tables/cards/650.json": card(650, "Existing card", 62),
         "/card_tables/cards/2000.json": card(2000, "Shauna lead", 61),
-        "/card_tables/columns/61.json": {"id": 61, "parent": {"id": 60, "type": "Kanban::Board"}},
+        "/card_tables/cards/600.json": card(600, "Card 00", 61, steps=[{"id": 6100, "title": "Card step", "completed": False}]),
+        "/card_tables/cards/680.json": card(680, "Already done", 63),
+        "/card_tables/columns/61.json": {"id": 61, "parent": {"id": 60, "type": "Kanban::Board"},
+                                         "on_hold": {"id": 71, "cards_count": 1, "cards_url": f"{base}/card_tables/lists/71/cards.json"}},
+        "/card_tables/columns/62.json": {"id": 62, "parent": {"id": 60, "type": "Kanban::Board"}},
+        "/card_tables/columns/63.json": {"id": 63, "parent": {"id": 60, "type": "Kanban::Board"}},
+        "/todos/3002.json": todo(3002, "Direct todo", steps=[{"id": 3301, "title": "Draft outline", "completed": False}]),
         "/questionnaires/90/questions.json": [{"id": 901, "title": "What did you ship today?", "paused": False,
                                                "answers_count": 1, "schedule": {"summary": "Every weekday"}}],
         "/questions/901/answers.json": [{"id": 910, "content": "<p>Shipped Lazycamp</p>", "group_on": day(0),
@@ -215,7 +238,12 @@ class Api:
                            and (not kinds or r["type"] in kinds)
                            and (not bids or r["bucket"]["id"] in bids)]
                     return self.send(200, out)
+                keyed = p + (("?" + parsed.query) if parsed.query else "")
+                if keyed in api.routes:
+                    return self.send(200, api.routes[keyed])
                 if p in api.routes:
+                    if "completed=true" in (parsed.query or "") and p.endswith("/todos.json"):
+                        return self.send(200, [])
                     return self.send(200, api.routes[p])
                 if m := re.fullmatch(r"/todos/(\d+)\.json", p):
                     t = BY_ID.get(int(m[1]))
@@ -239,7 +267,13 @@ class Api:
                 if api.wfail:
                     return self.send(500, {})
                 if re.search(r"completion|moves|unreads|status/trashed|status/active", p):
+                    if "/steps/" in p and p.endswith("/completions.json"):
+                        return self.send(200, {"id": 6100, "title": "Card step", "completed": body.get("completion") == "on"})
                     return self.send(204, None)
+                if p.endswith("/steps.json") or p.endswith("/subtasks.json"):
+                    return self.send(201, {"id": 9998, "title": body.get("title", "Step"), "completed": False})
+                if p.endswith("/on_hold.json"):
+                    return self.send(200, {"id": 61, "on_hold": {"id": 71, "cards_count": 0, "cards_url": "/card_tables/lists/71/cards.json"}})
                 self.send(201, dict(body, id=9999, creator=ME, created_at="2026-02-01T00:00:00Z"))
 
             do_POST = do_PUT = do_DELETE = write
@@ -487,8 +521,14 @@ def local_time(t, api):
 @check
 def all_todos_present(t, api):
     t.project()
-    for s in ["Loose todo", "Grouped todo A", "Phase two", "Second tool todo"]:
+    for s in ["Loose todo", "Grouped todo A", "Phase two"]:
         t.see(s, 1)
+    assert "Second tool todo" not in t.screen(), "second todoset leaked onto the first To-dos tab"
+    for _ in range(8):
+        if "Second tool todo" in t.screen():
+            break
+        t.key("]")
+    t.see("Second tool todo")
     assert not any("message_boards" in g for g in api.gets), "fetched a disabled tool"
 
 
@@ -536,6 +576,135 @@ def card_assignment_completes_by_moving(t, api):
     time.sleep(0.4)
     moves = [(w[1], w[2].get("column_id")) for w in api.writes]
     assert moves == [("/card_tables/cards/2000/moves.json", 63), ("/card_tables/cards/2000/moves.json", 61)], moves
+
+
+@check
+def card_todo_completeness_flows(t, api):
+    t.project()
+    t.see("Direct todo")
+    for _ in range(8):
+        if "Direct todo" in t.selected():
+            break
+        t.key("j")
+    assert "Direct todo" in t.selected(), f"expected Direct todo selected: {t.selected()}"
+    t.key("4")
+    t.see("Draft outline")
+    t.key("2")
+    t.key("3")
+    t.key("4")
+    t.see("Draft outline")
+    t.key("1")
+    t.see("Completed step")
+    end = time.time() + 3
+    while time.time() < end and not any(p == "/subtasks/3301/completion.json" for _, p, _ in api.writes):
+        time.sleep(0.05)
+    assert any(m == "POST" and p == "/subtasks/3301/completion.json" for m, p, _ in api.writes), api.writes
+    t.key("a")
+    t.type("New todo step")
+    t.key("Enter")
+    end = time.time() + 3
+    while time.time() < end and not any(p == "/recordings/3002/subtasks.json" for _, p, _ in api.writes):
+        time.sleep(0.05)
+    assert any(p == "/recordings/3002/subtasks.json" for _, p, _ in api.writes), api.writes
+    t.key("Escape")
+    t.key("C")
+    t.see("Finished launch todo")
+    t.see("Finished grouped todo")
+    t.key("C")
+    t.key("]")
+    t.key("]")
+    t.key("]")
+    t.key("]")
+    t.see("Card 00")
+    t.key("w")
+    t.see("Held card")
+    t.key("w")
+    t.see("Card 00")
+    api.wfail = True
+    t.key("W")
+    t.see("failed", 2.5)
+    for _ in range(24):
+        if "Card 00" in t.selected():
+            break
+        t.key("j")
+    t.see("Card 00")
+    assert "Card 00" in t.selected(), f"expected Card 00 restored after hold rollback: {t.selected()}"
+    api.wfail = False
+    t.key("W")
+    time.sleep(0.4)
+    assert any(p == "/card_tables/cards/600/moves.json" and w.get("column_id") == 71 for _, p, w in api.writes), api.writes
+    t.key("w")
+    t.see("Card 00")
+    t.key("j")
+    time.sleep(0.1)
+    assert "Card 00" in t.selected(), f"expected Card 00 selected in on-hold: {t.selected()}"
+    api.wfail = True
+    t.key("W")
+    t.see("failed", 2.5)
+    t.see("Card 00")
+    t.key("j")
+    assert "Card 00" in t.selected(), f"expected Card 00 still selected after hold rollback: {t.selected()}"
+    api.wfail = False
+    t.key("W")
+    time.sleep(0.3)
+    t.key("w")
+    t.key("g")
+    for _ in range(24):
+        if "Card 00" in t.selected():
+            break
+        t.key("j")
+    t.see("Card 00")
+    assert "Card 00" in t.selected(), f"expected Card 00 selected after leaving on-hold: {t.selected()}"
+    t.key("Space")
+    t.see("Completed")
+    t.key("u")
+    t.see("Reopened")
+    time.sleep(0.4)
+    assert any(p == "/card_tables/cards/600/moves.json" and w.get("column_id") == 63 for _, p, w in api.writes), api.writes
+    t.key("l")
+    t.key("l")
+    t.see("Already done")
+    t.key("Space")
+    t.see("Reopened")
+    time.sleep(0.4)
+    reopen = [w.get("column_id") for _, p, w in api.writes if p == "/card_tables/cards/680/moves.json"]
+    assert reopen and reopen[-1] != 63, reopen
+    t.key("h")
+    t.key("h")
+    t.key("g")
+    for _ in range(24):
+        if "Card 00" in t.selected():
+            break
+        t.key("j")
+    assert "Card 00" in t.selected(), f"expected Card 00 selected before details: {t.selected()}"
+    t.key("4")
+    t.see("Card step")
+    t.key("1")
+    end = time.time() + 3
+    while time.time() < end and not any(p == "/card_tables/steps/6100/completions.json" for _, p, _ in api.writes):
+        time.sleep(0.05)
+    assert any(p == "/card_tables/steps/6100/completions.json" for _, p, _ in api.writes), api.writes
+    t.key("Escape")
+    for _ in range(8):
+        if "Ops card" in t.screen():
+            break
+        t.key("]")
+    t.see("Ops card")
+    t.key("Space")
+    t.see("no Done column")
+    t.key("[")
+    t.key("[")
+    t.key("[")
+    t.see("Card 00")
+    t.key("g")
+    for _ in range(24):
+        if "Card 00" in t.selected():
+            break
+        t.key("j")
+    api.wfail = True
+    t.key("Space")
+    t.see("Could not", 2.5)
+    api.wfail = False
 
 
 @check
@@ -1092,11 +1261,28 @@ def run_custom_env_checks(api):
         t.see("Ops Guide")
         return t
 
+    def read_only_blocks_card_todo_writes(home):
+        t = Tui(api, home, extra_args="--read-only")
+        t.see("Task 00")
+        t.wait("Syncing", gone=True)
+        t.project(4)
+        t.see("Card 00")
+        t.key("Space")
+        t.see("Read-only")
+        t.key("W")
+        t.see("Read-only")
+        t.key("4")
+        t.key("1")
+        t.see("Read-only")
+        assert not api.writes, api.writes
+        return t
+
     run_one("auto_background_poll_timer", auto_background_poll_timer)
     run_one("omarchy_live_theme_hot_reload", omarchy_live_theme_hot_reload)
     run_one("pagination_past_ten_pages", pagination_past_ten_pages)
     run_one("external_links_open_in_browser", external_links_open_in_browser)
     run_one("editor_authoring_and_mentions", editor_authoring_and_mentions)
+    run_one("read_only_blocks_card_todo_writes", read_only_blocks_card_todo_writes)
     return failed
 
 

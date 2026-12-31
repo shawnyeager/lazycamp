@@ -6,7 +6,7 @@ namespace lazycamp
 @derive(Copy, Eq) pub enum ScreenMode { Normal, Half, Full }
 @derive(Copy, Eq) pub enum Scope { Assignments, Notifications, Calendar, Pings, Activity, People, Search, Project }
 @derive(Copy, Eq) pub enum ProjectTool { Todos, CardTable, Messages, Campfire, Schedule, Checkins, Docs, HillChart }
-@derive(Copy, Eq) pub enum InlineMode { None, Filter, ProjectFilter, DetailSearch, GlobalSearch, AddTodo, EditTodo, AddCard, EditCard, AddMessage, EditMessage, AddDocument, EditDocument, EditComment, EditDue, AddSchedule, EditSchedule, Chat, PingChat, Comment, CheckinReply, BoostPick }
+@derive(Copy, Eq) pub enum InlineMode { None, Filter, ProjectFilter, DetailSearch, GlobalSearch, AddTodo, EditTodo, AddCard, EditCard, AddMessage, EditMessage, AddDocument, EditDocument, EditComment, EditDue, AddSchedule, EditSchedule, Chat, PingChat, Comment, CheckinReply, BoostPick, AddStep }
 @derive(Copy, Eq) pub enum OverlayMode { None, Palette, Help, Links, Assignees, Campfire }
 @derive(Copy, Eq) pub enum DocKind { Folder, Document, Upload }
 @derive(Copy, Eq) pub enum BodySource { Here, Todo, Card }
@@ -106,6 +106,7 @@ pub struct UiState {
     pub syncing: bool = false, pub pending_writes: u64 = 0, pub spinner_tick: u64 = 0
     pub toast_msg: str = "", pub toast_kind: tui.kit.ToastKind = .Info, pub toast_until_ms: i64 = 0
     pub last_completed: i64 = 0, pub last_trashed: Option<TrashBackup> = .None
+    pub show_completed_todos: bool = false, pub show_on_hold: bool = false, pub step_sel: u64 = 0
     pub palette: Palette = default_dark_palette(), pub zone: Zone = Zone {}
     pub follow_omarchy: bool = true, pub read_only: bool = false, pub running: bool = true, pub term_cols: u16 = 120, pub term_rows: u16 = 34
 }
@@ -189,21 +190,34 @@ pub fn tool_label(t: ProjectTool) -> str {
     match t { .Todos => "To-dos", .CardTable => "Card Table", .Messages => "Messages", .Campfire => "Campfire", .Schedule => "Schedule", .Checkins => "Check-ins", .Docs => "Docs", .HillChart => "Hill Chart" }
 }
 
-pub fn enabled_project_tools(proj: BcProject, has_hill: bool) -> Vec<ProjectTool> {
-    let out: Vec<ProjectTool> = []
-    for dt in proj.enabled_tools() {
-        let t: Option<ProjectTool> = match dt.name {
-            "todoset" => {
-                if !out.contains(.Todos) { out.push(.Todos) }
-                if has_hill && !out.contains(.HillChart) { out.push(.HillChart) }
-                .None
+pub struct ProjectTab { pub kind: ProjectTool = .Todos, pub tool_id: i64 = 0, pub title: str = "" }
+
+priv fn dock_kind(name: str) -> Option<ProjectTool> {
+    match name {
+        "todoset" => .Some(.Todos), "kanban_board" => .Some(.CardTable), "message_board" => .Some(.Messages),
+        "chat" => .Some(.Campfire), "schedule" => .Some(.Schedule), "questionnaire" => .Some(.Checkins), "vault" => .Some(.Docs),
+        _ => .None,
+    }
+}
+
+pub fn enabled_project_tabs(proj: BcProject, has_hill: bool) -> Vec<ProjectTab> {
+    let out: Vec<ProjectTab> = []
+    let tools = proj.enabled_tools()
+    for dt in tools {
+        if dock_kind(dt.name) is .Some(kind) {
+            let dup = tools.any { other => other.name == dt.name && other.id != dt.id }
+            let title = if dup && !dt.title.is_empty() { dt.title.clone() } else { tool_label(kind) }
+            out.push(ProjectTab { kind, tool_id: dt.id, title })
+            if kind == .Todos && has_hill && !(out.any { t => t.kind == .HillChart }) {
+                out.push(ProjectTab { kind: .HillChart, tool_id: dt.id, title: "Hill Chart" })
             }
-            "kanban_board" => .Some(.CardTable), "message_board" => .Some(.Messages), "chat" => .Some(.Campfire),
-            "schedule" => .Some(.Schedule), "questionnaire" => .Some(.Checkins), "vault" => .Some(.Docs), _ => .None,
         }
-        if t is .Some(tool) && !out.contains(tool) { out.push(tool) }
     }
     out
+}
+
+pub fn enabled_project_tools(proj: BcProject, has_hill: bool) -> Vec<ProjectTool> {
+    [ t.kind for t in enabled_project_tabs(proj, has_hill) ]
 }
 
 pub fn active_project(ui: UiState, store: WorkspaceStore) -> Option<BcProject> {
@@ -212,11 +226,13 @@ pub fn active_project(ui: UiState, store: WorkspaceStore) -> Option<BcProject> {
     if !store.projects.is_empty() { .Some(store.projects[0].clone()) } else { .None }
 }
 
-pub fn active_project_tool(ui: UiState, store: WorkspaceStore) -> ProjectTool {
-    let .Some(proj) = active_project(ui, store) else { return .Todos }
-    let tools = enabled_project_tools(proj, !store.cur_hill_chart.dots.is_empty())
-    if tools.is_empty() { .Todos } else { tools[if ui.active_tool_idx < tools.len() { ui.active_tool_idx } else { 0u64 }] }
+pub fn active_project_tab(ui: UiState, store: WorkspaceStore) -> ProjectTab {
+    let .Some(proj) = active_project(ui, store) else { return ProjectTab {} }
+    let tabs = enabled_project_tabs(proj, !store.cur_hill_chart.dots.is_empty())
+    if tabs.is_empty() { ProjectTab {} } else { tabs[if ui.active_tool_idx < tabs.len() { ui.active_tool_idx } else { 0u64 }].clone() }
 }
+
+pub fn active_project_tool(ui: UiState, store: WorkspaceStore) -> ProjectTool { active_project_tab(ui, store).kind }
 
 /// Assignment urgency bucket: 0=Priority, 1=Overdue, 2=Today, 3=Upcoming, 4=No date, 5=Done.
 pub fn assignment_bucket(a: BcAssignment, today: Today) -> u64 {
@@ -320,14 +336,14 @@ pub fn visible_project_todos(ui: UiState, store: WorkspaceStore) -> Vec<BcTodo> 
     let out: Vec<BcTodo> = []
     for tl in store.cur_todolists {
         for td in store.cur_todos {
-            if td.todolist_id == tl.id {
+            if td.todolist_id == tl.id && (ui.show_completed_todos || !td.completed) {
                 let hay = if filtering { "${td.content} ${list_title(tl)} ${html_to_plain(td.description)}" } else { "" }
                 if !filtering || matches_filter(ui.filter_query, hay) { out.push(td.clone()) }
             }
         }
     }
     for td in store.cur_todos {
-        if !store.cur_todolists.any({ tl => tl.id == td.todolist_id }) {
+        if !store.cur_todolists.any({ tl => tl.id == td.todolist_id }) && (ui.show_completed_todos || !td.completed) {
             let hay = if filtering { "${td.content} ${html_to_plain(td.description)}" } else { "" }
             if !filtering || matches_filter(ui.filter_query, hay) { out.push(td.clone()) }
         }
@@ -336,9 +352,10 @@ pub fn visible_project_todos(ui: UiState, store: WorkspaceStore) -> Vec<BcTodo> 
 }
 
 pub fn visible_column_cards(ui: UiState, col: BcCardColumn) -> Vec<BcCard> {
-    if ui.filter_query.is_empty() { return col.cards.clone() }
+    let src = if ui.show_on_hold { col.on_hold_cards.clone() } else { col.cards.clone() }
+    if ui.filter_query.is_empty() { return src }
     let out: Vec<BcCard> = []
-    for c in col.cards {
+    for c in src {
         let who = if c.assignees.is_empty() { "" } else { c.assignees[0].name.clone() }
         if matches_filter(ui.filter_query, "${c.title} ${col.title} ${who} ${html_to_plain(c.content)}") { out.push(c.clone()) }
     }
@@ -483,7 +500,7 @@ pub fn active_list(ui: UiState, store: WorkspaceStore) -> ListKind {
 pub fn main_tab_count(ui: UiState, store: WorkspaceStore) -> u64 {
     match ui.scope {
         .Assignments => 5, .Notifications => 3, .Calendar => 2, .Search => 6,
-        .Project => if active_project(ui, store) is .Some(p) { enabled_project_tools(p, !store.cur_hill_chart.dots.is_empty()).len() } else { 0 },
+        .Project => if active_project(ui, store) is .Some(p) { enabled_project_tabs(p, !store.cur_hill_chart.dots.is_empty()).len() } else { 0 },
         _ => 0,
     }
 }
@@ -739,7 +756,7 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
             HelpEntry { key: "/ · n / N", label: "Search inside document / next & previous match", section: "Panel" },
             HelpEntry { key: "c", label: "Add inline comment (Ctrl+E for $$EDITOR)", section: "Panel" },
             HelpEntry { key: "Ctrl+E", label: "Open $$VISUAL/$$EDITOR for multi-line Markdown + @mentions", section: "Panel" },
-            HelpEntry { key: "e / E", label: "Edit selected item · edit your latest comment", section: "Panel" },
+            HelpEntry { key: "e / E", label: "Edit selected item · edit your latest comment · 1-9/a steps", section: "Panel" },
             HelpEntry { key: "d / A / D", label: "Due date · assignees · trash selected item", section: "Panel" },
             HelpEntry { key: "f", label: "Jump to selected item in its project & tool", section: "Panel" },
             HelpEntry { key: "b", label: "Add emoji boost", section: "Panel" },
@@ -752,7 +769,7 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
             HelpEntry { key: "Enter / l", label: "Focus details [4] or open folder", section: "Panel" },
             HelpEntry { key: "Space / x", label: "Complete or reopen to-do / card assignment", section: "Panel" },
             HelpEntry { key: "u", label: "Undo last completion or trash", section: "Panel" },
-            HelpEntry { key: "a / i / r", label: "Add item/doc/event · Campfire/Ping · Check-in reply", section: "Panel" },
+            HelpEntry { key: "a / i / r", label: "Add item/doc/event · Campfire/Ping · Check-in reply · C completed · w/W on-hold", section: "Panel" },
             HelpEntry { key: "e / d / A", label: "Edit title/doc · due date · assignees", section: "Panel" },
             HelpEntry { key: "D", label: "Trash selected to-do, card, message, or event", section: "Panel" },
             HelpEntry { key: "h/l · j/k", label: "Move list, Card cols, or Calendar days", section: "Panel" },
