@@ -2,10 +2,10 @@
 /// For shell scripting & automation against Basecamp, pair lazycamp with the official `basecamp` CLI.
 namespace lazycamp
 
-priv const CLI_VERSION: str = "0.2.0"
+priv const CLI_VERSION: str = "1.0.0"
 
 priv const CLI_USAGE: str = """
-lazycamp 0.2.0 — lazygit-style keyboard Basecamp 5 cockpit (built with Blood)
+lazycamp 1.0.0 — lazygit-style keyboard Basecamp 5 cockpit (built with Blood)
 
 Usage:
   lazycamp                                 Launch interactive TUI
@@ -65,6 +65,12 @@ priv fn cli_id(rest: Vec<str>, idx: u64) -> i64 { let v = parse_i64_or(cli_arg(r
 priv fn cli_usage_err(msg: str) -> u8 needs { HostBridge } { host_eprintln("usage: $msg"); 2u8 }
 priv fn cli_fail(label: str, err: str) -> u8 needs { HostBridge } { host_eprintln("lazycamp: $label: $err"); 1u8 }
 
+/// `--` and `warn` rows are advisory. Only a `fail` row fails the command.
+priv fn doctor_exit_code(rows: Vec<Vec<str>>) -> u8 {
+    for r in rows { if r[1] == "fail" { return 1u8 } }
+    0u8
+}
+
 priv fn cli_paint(c: CliOpts, rgb: Rgb, s: str) -> str {
     if !c.color { return s.clone() }
     "\x1b[38;2;${rgb.r.to_u64()};${rgb.g.to_u64()};${rgb.b.to_u64()}m${s}\x1b[0m"
@@ -94,6 +100,7 @@ priv fn cli_table(c: CliOpts, headers: Vec<str>, rows: Vec<Vec<str>>) needs { Ho
     }
 }
 
+/// A command that talks to Basecamp calls `store.sign_in()` itself. Every other command stays offline.
 pub fn run_cli(move raw_args: Vec<str>, mut store: WorkspaceStore, pal: Palette) -> u8 needs { HostBridge, std.tasks.Tasks } {
     let c = parse_cli(raw_args, pal, host_term_is_tty())
     if c.rest.is_empty() { host_println(CLI_USAGE); return 0u8 }
@@ -118,6 +125,7 @@ pub fn run_cli(move raw_args: Vec<str>, mut store: WorkspaceStore, pal: Palette)
             0u8
         }
         "doctor" => {
+            store.sign_in()
             let term = host_env("TERM") ?? ""
             let cterm = host_env("COLORTERM") ?? ""
             let tprog = host_env("TERM_PROGRAM") ?? ""
@@ -159,18 +167,19 @@ pub fn run_cli(move raw_args: Vec<str>, mut store: WorkspaceStore, pal: Palette)
                     let t0 = host_mono_ms()
                     let prof = store.api.get_my_profile()
                     let ms = host_mono_ms() - t0
-                    if prof is .Some(me) {
+                    if prof is .Some(me) && me.id > 0 {
                         let who = if c.redact { "authenticated" } else if !me.name.is_empty() { me.name.clone() } else { "ok" }
                         rows.push(["api check", "ok", "${who} (${ms}ms)"])
                     } else {
-                        rows.push(["api check", "fail", "${if store.api.last_error.is_empty() { "request failed" } else { store.api.last_error.clone() }} (${ms}ms)"])
+                        rows.push(["api check", "fail", "${if store.api.last_error.is_empty() { "response was not a Basecamp profile" } else { store.api.last_error.clone() }} (${ms}ms)"])
                     }
                 }
             }
             if c.json { host_println(std.json.encode(rows)) } else { cli_table(c, ["CHECK", "STATE", "DETAIL"], rows) }
-            0u8
+            doctor_exit_code(rows)
         }
         "sync" => {
+            store.sign_in()
             if !store.authenticated { return cli_fail("not authenticated", "run `basecamp auth login` or `lazycamp auth token`") }
             store.refresh_global()
             if !store.last_error.is_empty() { return cli_fail("sync failed", store.last_error) }
@@ -189,6 +198,7 @@ pub fn run_cli(move raw_args: Vec<str>, mut store: WorkspaceStore, pal: Palette)
 priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge } {
     match cli_arg(c.rest, 1) {
         "" | "status" => {
+            store.load_login()
             host_println(if c.json {
                 "{\"authenticated\":${if store.authenticated { "true" } else { "false" }},\"source\":${std.json.encode(store.creds.source)},\"account_id\":${store.config.account_id}}"
             } else {
@@ -197,10 +207,9 @@ priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge
             0u8
         }
         "accounts" => {
+            store.load_login()
             if !store.authenticated { return cli_fail("not authenticated", "run `basecamp auth login` or `lazycamp auth token`") }
-            let probe = ApiClient.new("https://3.basecampapi.com", store.creds.access_token, store.config.user_agent)
-            probe.can_refresh_cli_token = store.creds.source == "basecamp-cli"
-            let .Some(info) = probe.fetch_authorization() else { return cli_fail("could not list accounts", probe.last_error) }
+            let .Some(info) = store.api.fetch_authorization() else { return cli_fail("could not list accounts", store.api.last_error) }
             if c.json { host_println(std.json.encode(info.accounts)) }
             else {
                 cli_table(c, ["", "ID", "PRODUCT", "NAME"], [
@@ -214,22 +223,23 @@ priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge
             let aid = cli_id(c.rest, 2)
             if aid <= 0 { return cli_usage_err("lazycamp auth account <account_id>") }
             store.config.account_id = aid
+            store.config.account_name = ""
+            store.load_login()
             if store.authenticated {
-                let probe = ApiClient.new("https://3.basecampapi.com", store.creds.access_token, store.config.user_agent)
-                probe.can_refresh_cli_token = store.creds.source == "basecamp-cli"
-                if probe.fetch_authorization() is .Some(info) {
+                if store.api.fetch_authorization() is .Some(info) {
                     for a in info.accounts { if a.id == aid && !a.name.is_empty() { store.config.account_name = a.name.clone(); break } }
                 }
             }
-            let _ = save_config(store.platform, store.config)
+            let _ = save_account(store.platform, aid, store.config.account_name)
             host_println("Active Basecamp account set to ${aid}${if !store.config.account_name.is_empty() { " (${store.config.account_name})" } else { "" }}.")
             0u8
         }
         "token" => {
             let tok = cli_arg(c.rest, 2).trim(); let aid = cli_id(c.rest, 3)
             if tok.is_empty() { return cli_usage_err("lazycamp auth token <access_token> [account_id]") }
+            store.config.account_name = ""
             if aid == 0 {
-                let probe = ApiClient.new("https://3.basecampapi.com", tok, store.config.user_agent)
+                let probe = ApiClient.new(scoped_api_base(store.config), tok, store.config.user_agent)
                 let .Some(info) = probe.fetch_authorization() else { return cli_fail("could not verify token", "${probe.last_error}; pass account_id to skip verification") }
                 if !info.accounts.is_empty() {
                     aid = info.accounts[0].id
@@ -237,7 +247,7 @@ priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge
                 }
             }
             let _ = save_credentials(store.platform, Credentials { access_token: tok.clone(), source: "lazycamp" })
-            if aid > 0 { store.config.account_id = aid; let _ = save_config(store.platform, store.config) }
+            if aid > 0 { let _ = save_account(store.platform, aid, store.config.account_name) }
             host_println("Saved credentials (account ${aid}).")
             0u8
         }
@@ -250,4 +260,9 @@ test "cli arg parsing strips flags cleanly" {
     let parsed = parse_cli(["doctor", "--json", "--no-color", "--check-api", "--redact"], default_dark_palette(), true)
     assert parsed.json && !parsed.color && parsed.check_api && parsed.redact && parsed.rest.len() == 1 && parsed.rest[0] == "doctor"
     assert redact_home("/home/alice/.cache/lazycamp/cache.json", "/home/alice") == "~/.cache/lazycamp/cache.json"
+}
+
+test "doctor exits nonzero only when a check fails" {
+    assert doctor_exit_code([["api check", "fail", "HTTP 401"], ["tls", "ok", ""]]) == 1u8
+    assert doctor_exit_code([["api check", "ok", "me"], ["basecamp auth", "--", ""], ["ca roots", "warn", ""]]) == 0u8
 }

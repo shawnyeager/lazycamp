@@ -9,6 +9,7 @@
 #   - To-dos, Hill Chart, Card Table, Campfire, Messages, Assignments, Notifications
 #   - Atomic local offline JSON cache persistence + offline cold-start hydration
 #   - Real PTY full-screen pkg/tui rendering & keyboard navigation (Assignments -> Notifications -> Ctrl+K -> Project -> Tab -> Quit)
+#   - From an empty cache, the TUI syncs with no error and lists the mock to-do on the project's To-dos tab (needs tmux)
 # Runs against BOTH the native Omarchy Linux binary and the fat Cosmopolitan APE!
 set -euo pipefail
 
@@ -16,7 +17,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 python3 - <<'PY'
-import fcntl, http.server, json, os, pty, select, shutil, socketserver, struct, subprocess, tempfile, termios, threading, time, urllib.parse
+import fcntl, http.server, importlib.util, json, os, pty, select, shutil, socketserver, struct, subprocess, sys, tempfile, termios, threading, time, types, urllib.parse
+
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("flows", "scripts/test-tui-flows.py")
+flows = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(flows)
 
 STATE = {
     "todo_completed": False,
@@ -28,7 +34,7 @@ STATE = {
     "messages": [
         {"id": 801, "subject": "Mock Launch", "content": "<p>Hello Basecamp API</p>", "status": "active", "creator": {"id": 1, "name": "Mock User"}, "created_at": "2026-12-29T11:00:00Z", "updated_at": "2026-12-29T11:00:00Z"}
     ],
-    "saw_user_agent": False,
+    "missing_user_agent": [],
     "saw_bearer": False,
     "saw_page2": False,
     "saw_fresh_after": False,
@@ -42,10 +48,11 @@ class MockBasecampHandler(http.server.BaseHTTPRequestHandler):
     def _check_headers(self):
         ua = self.headers.get("User-Agent", "")
         auth = self.headers.get("Authorization", "")
-        if "lazycamp" in ua.lower():
-            STATE["saw_user_agent"] = True
+        # Local port scanners also reach this server, so only judge requests that carry our token.
         if auth == "Bearer test-live-token-xyz":
             STATE["saw_bearer"] = True
+            if not ua.strip():
+                STATE["missing_user_agent"].append(f"{self.command} {self.path}")
         if self.headers.get("Fresh-After"):
             STATE["saw_fresh_after"] = True
 
@@ -95,6 +102,8 @@ class MockBasecampHandler(http.server.BaseHTTPRequestHandler):
                 STATE["saw_page2"] = True
                 proj2 = {"id": 950, "name": "Live Mock Project B (Page 2)", "description": "Fetched via Link rel=next!", "status": "active", "dock": []}
                 return self._send_json(200, [proj2])
+        if p == "/todosets/902.json":
+            return self._send_json(200, {"id": 902, "title": "To-dos", "name": "To-dos", "type": "Todoset", "completed_ratio": "0/1", "todos_count": 0, "todolists_count": 1, "completed_loose_todos_count": 0})
         if p == "/todosets/902/todolists.json":
             return self._send_json(200, [{"id": 910, "name": "Mock List", "title": "Mock List", "completed_ratio": "0/1"}])
         if p == "/todolists/910/todos.json":
@@ -136,6 +145,8 @@ class MockBasecampHandler(http.server.BaseHTTPRequestHandler):
                 "priorities": [{"id": 911, "content": "Verify live API toggle", "due_on": "2026-12-30", "bucket": {"id": 900, "name": "Live Mock Project A"}, "parent": {"id": 910, "title": "Mock List"}}],
                 "non_priorities": [],
             })
+        if p == "/reports/schedules/upcoming.json":
+            return self._send_json(200, {"schedule_entries": [], "recurring_schedule_entry_occurrences": [], "assignables": []})
         if p in ("/circles.json", "/my/bookmarks.json", "/reports/progress.json", "/people.json", "/search.json"):
             return self._send_json(200, [])
         return self._send_json(200, [])
@@ -191,6 +202,7 @@ tmp_cache = tempfile.mkdtemp(prefix="lazycamp_mock_cache_")
 try:
     base_url = f"http://127.0.0.1:{port}"
     env = os.environ.copy()
+    env.pop("BASECAMP_USER_AGENT", None)
     env["BASECAMP_TOKEN"] = "test-live-token-xyz"
     env["BASECAMP_API_URL"] = base_url
     env["BASECAMP_ACCOUNT_ID"] = "9999999"
@@ -236,6 +248,39 @@ try:
         assert "Keyboard Reference" in text, "Help overlay missing"
         print(f"  PTY TUI check PASSED for {binary} ({len(buf)} ANSI bytes, exit 0)")
 
+    def run_tui_sync_check(binary):
+        # The TUI redraws only the cells that changed, so the raw PTY bytes can split any message. tmux gives whole screens.
+        flows.BIN = os.path.abspath(binary)
+        # A new HOME starts with no cache, so the to-do can only come from this run's project sync.
+        home = tempfile.mkdtemp(prefix="lazycamp_mock_tui_")
+        tui = flows.Tui(types.SimpleNamespace(base=base_url), home, extra_env={k: env[k] for k in ("BASECAMP_TOKEN", "BASECAMP_ACCOUNT_ID")})
+
+        def expect(where, *wanted):
+            end = time.time() + 8
+            while True:
+                screen = tui.screen()
+                assert "Sync error" not in screen and "Could not load" not in screen, f"{binary} shows a sync error {where}:\n{screen}"
+                missing = [w for w in wanted if w not in screen]
+                if not missing:
+                    return
+                assert time.time() < end, f"{binary} never showed {missing} {where}:\n{screen}"
+                time.sleep(0.05)
+
+        try:
+            expect("on Tasks", "Verify live API toggle", "Synced just now")
+            tui.key("C-k")
+            tui.type("Live Mock Project A")
+            tui.key("Enter")
+            # Tasks lists the same to-do, so the panel title must show that the project is open.
+            project = "[3]─Live Mock Project"
+            expect("in the project", project, "Synced just now")
+            tui.key("Tab")
+            expect("on the To-dos tab", project, "○ Verify live API toggle", "Synced just now")
+        finally:
+            tui.tm("kill-server")
+            shutil.rmtree(home, ignore_errors=True)
+        print(f"  TUI sync check PASSED for {binary} (no sync error, mock to-do listed)")
+
     for binary in ["./dist/lazycamp-omarchy-linux-x86_64", "./dist/lazycamp.com"]:
         print(f"[mock-api] Testing Basecamp 5 protocol + offline cache + PTY TUI on {binary}...")
         sync_out = json.loads(run_cmd(binary, "sync", "--json"))
@@ -256,8 +301,9 @@ try:
         assert auth_st.get("authenticated") is True and auth_st.get("account_id") == 9999999
 
         run_pty_check(binary)
+        run_tui_sync_check(binary)
 
-    assert STATE["saw_user_agent"], "User-Agent header was missing!"
+    assert not STATE["missing_user_agent"], f"User-Agent header was missing on {len(STATE['missing_user_agent'])} requests, first: {STATE['missing_user_agent'][0]}"
     assert STATE["saw_bearer"], "Authorization: Bearer header was missing!"
     assert STATE["saw_page2"], "RFC 5988 Link pagination did not fetch page 2!"
 finally:

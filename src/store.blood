@@ -43,6 +43,8 @@ pub struct GlobalSyncPayload {
 }
 
 pub struct ProjectSyncPayload {
+    /// Enabled tool ids in dock order. The per-tool lists below leave out any tool whose fetch failed.
+    pub dock: Vec<i64> = []
     pub project_id: i64 = 0, pub error: str = "", pub todos: Option<(Vec<BcTodoList>, Vec<BcTodo>)> = .None
     pub hill_chart: Option<BcHillChart> = .None, pub card_table: Option<BcCardTable> = .None, pub chat_lines: Option<Vec<BcChatLine>> = .None
     pub messages: Option<Vec<BcMessage>> = .None, pub schedule: Option<Vec<BcScheduleEntry>> = .None, pub questions: Option<Vec<BcQuestion>> = .None
@@ -157,6 +159,7 @@ pub enum MutationOutcome {
 pub struct MutationRep { pub ok: bool = false, pub error: str = "", pub fresh_tokens: Vec<str> = [], pub outcome: MutationOutcome = .None }
 
 pub struct WorkspaceStore {
+    priv custom_api: bool = false // `--api-url` was given: no offline cache, no account discovery
     pub authenticated: bool = false, pub cache_path: str = "", pub platform: PlatformInfo = PlatformInfo {}
     pub config: AppConfig = AppConfig {}, pub creds: Credentials = Credentials {}, pub api: ApiClient = ApiClient {}
     pub account_name: str = "", pub me: BcPerson = BcPerson {}
@@ -180,43 +183,55 @@ pub struct WorkspaceStore {
     pub last_sync_ms: i64 = 0, pub sync_errors: Map<i64, str> = Map.new(), pub last_error: str = ""
 }
 
-pub fn WorkspaceStore.init(api_url_override: str, account_override: i64, hydrate_cache: bool) -> WorkspaceStore needs { HostBridge } {
+/// Reads local files only. Commands that need Basecamp call `sign_in` next.
+pub fn WorkspaceStore.init(api_url_override: str, account_override: i64) -> WorkspaceStore needs { HostBridge } {
     let platform = decode_platform_info(host_platform_json())
     let config = load_config(platform)
     if account_override > 0 { config.account_id = account_override }
     if !api_url_override.is_empty() { config.api_base_url = api_url_override.clone() }
-    let creds = load_credentials(platform)
-    let authenticated = !creds.access_token.is_empty() || !api_url_override.is_empty()
-    let last_error = ""
+    let s = WorkspaceStore { platform, config, custom_api: !api_url_override.is_empty() }
+    s.target_account()
+    s
+}
+
+priv fn WorkspaceStore.target_account(mut s: WorkspaceStore) {
+    s.cache_path = if s.custom_api { "" } else { cache_db_path(s.platform, s.config.account_id) }
+    s.account_name = if !s.config.account_name.is_empty() { s.config.account_name.clone() } else if s.config.account_id > 0 { "Basecamp #${s.config.account_id}" } else { "Basecamp" }
+    s.api = ApiClient.new(scoped_api_base(s.config), s.creds.access_token, s.config.user_agent)
+    s.api.can_refresh_cli_token = can_refresh_from_cli(s.creds)
+}
+
+/// Loads the login and targets the configured API without mutating config.json or loading the cache.
+pub fn WorkspaceStore.load_login(mut s: WorkspaceStore) needs { HostBridge } {
+    s.creds = load_credentials(s.platform, s.config)
+    s.authenticated = !s.creds.access_token.is_empty() || s.custom_api
+    s.target_account()
+}
+
+/// Loads the login, auto-discovers a default account when unset, and hydrates the offline cache.
+/// This may run the `basecamp` CLI and call Basecamp, so offline commands must not use it.
+pub fn WorkspaceStore.sign_in(mut s: WorkspaceStore) needs { HostBridge } {
+    s.load_login()
     // Auto-discover default Basecamp account when authenticated without a configured account_id
-    if authenticated && config.account_id == 0 && api_url_override.is_empty() && !creds.access_token.is_empty() {
-        let probe = ApiClient.new("https://3.basecampapi.com", creds.access_token, config.user_agent)
-        probe.can_refresh_cli_token = creds.source == "basecamp-cli"
+    if s.config.account_id == 0 && !s.custom_api && !s.creds.access_token.is_empty() {
+        let probe = ApiClient.new(scoped_api_base(s.config), s.creds.access_token, s.config.user_agent)
+        probe.can_refresh_cli_token = can_refresh_from_cli(s.creds)
         if probe.fetch_authorization() is .Some(info) && !info.accounts.is_empty() {
             let chosen = info.accounts[0].clone()
             for a in info.accounts { if a.product == "bc3" { chosen = a.clone(); break } }
             if chosen.id > 0 {
-                config.account_id = chosen.id
-                if !chosen.name.is_empty() { config.account_name = chosen.name.clone() }
-                let _ = save_config(platform, config)
+                s.config.account_id = chosen.id
+                if !chosen.name.is_empty() { s.config.account_name = chosen.name.clone() }
+                let _ = save_account(s.platform, s.config.account_id, s.config.account_name)
                 host_log("auto-discovered Basecamp account ${chosen.id}")
             }
         } else if !probe.last_error.is_empty() {
-            last_error = "Could not discover Basecamp account (${probe.last_error}); set BASECAMP_ACCOUNT_ID or run `lazycamp auth accounts`"
-            host_log(last_error)
+            s.last_error = "Could not discover Basecamp account (${probe.last_error}); set BASECAMP_ACCOUNT_ID or run `lazycamp auth accounts`"
+            host_log(s.last_error)
         }
     }
-    let db_path = if api_url_override.is_empty() { cache_db_path(platform, config.account_id) } else { "" }
-    let acct = if !config.account_name.is_empty() { config.account_name.clone() } else if config.account_id > 0 { "Basecamp #${config.account_id}" } else { "Basecamp" }
-    let api = ApiClient.new(scoped_api_base(config), creds.access_token, config.user_agent)
-    api.can_refresh_cli_token = creds.source == "basecamp-cli"
-    let store = WorkspaceStore {
-        authenticated,
-        cache_path: move db_path, platform, config, creds, api,
-        account_name: move acct, last_error,
-    }
-    if hydrate_cache && !store.cache_path.is_empty() { store.load_from_cache() }
-    store
+    s.target_account()
+    s.load_from_cache()
 }
 
 pub fn WorkspaceStore.has_cached_data(s: WorkspaceStore) -> bool { !s.projects.is_empty() || !s.assignments.is_empty() || !s.notifications.is_empty() }
@@ -298,8 +313,11 @@ pub fn fetch_global_sync_with(mut api: ApiClient) -> GlobalSyncPayload needs { H
         out.notifications = check_section(move r_notf, "notifications", a_notf, mut failed)
         out.projects = check_section(move r_proj, "projects", a_proj, mut failed)
         out.me = check_section(move r_me, "profile", a_me, mut failed)
-        out.schedule = move r_sch; out.people = move r_ppl; out.pings = move r_ping; out.activity = move r_act
-        out.bookmarks = move r_bmk
+        out.schedule = check_section(move r_sch, "schedule", a_sch, mut failed)
+        out.people = check_section(move r_ppl, "people", a_ppl, mut failed)
+        out.pings = check_section(move r_ping, "pings", a_ping, mut failed)
+        out.activity = check_section(move r_act, "activity", a_act, mut failed)
+        out.bookmarks = check_section(move r_bmk, "bookmarks", a_bmk, mut failed)
         api.absorb(a_asgn); api.absorb(a_notf); api.absorb(a_proj); api.absorb(a_me)
         api.absorb(a_sch); api.absorb(a_ppl); api.absorb(a_ping); api.absorb(a_act); api.absorb(a_bmk)
     }
@@ -344,11 +362,16 @@ pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<TaggedRep>
         let (r_bmk, a_bmk)   = std.tasks.Task.join_ok(move t_bmk)
         let notf = check_section(move r_notf, "notifications", a_notf, mut failed)
         let me = check_section(move r_me, "profile", a_me, mut failed)
+        let sch = check_section(move r_sch, "schedule", a_sch, mut failed)
+        let ppl = check_section(move r_ppl, "people", a_ppl, mut failed)
+        let pings = check_section(move r_ping, "pings", a_ping, mut failed)
+        let act = check_section(move r_act, "activity", a_act, mut failed)
+        let bmk = check_section(move r_bmk, "bookmarks", a_bmk, mut failed)
         api.absorb(a_asgn); api.absorb(a_proj); api.absorb(a_notf); api.absorb(a_me); api.absorb(a_sch); api.absorb(a_ppl); api.absorb(a_ping); api.absorb(a_act); api.absorb(a_bmk)
         if ok_send {
             let p2 = GlobalSyncPayload {
-                error: sync_error_text(failed), me: move me, notifications: move notf, schedule: move r_sch,
-                people: move r_ppl, pings: move r_ping, activity: move r_act, bookmarks: move r_bmk, synced_ms: host_wall_ms(),
+                error: sync_error_text(failed), me: move me, notifications: move notf, schedule: move sch,
+                people: move ppl, pings: move pings, activity: move act, bookmarks: move bmk, synced_ms: host_wall_ms(),
             }
             if rep_sink.try_send(TaggedRep { epoch, rep: .Global { payload: move p2, final_phase: true } }).is_err() { ok_send = false }
         }
@@ -358,7 +381,7 @@ pub fn stream_global_sync(mut api: ApiClient, rep_sink: std.sync.Sink<TaggedRep>
 
 pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: bool) -> ProjectSyncPayload needs { HostBridge, std.tasks.Tasks } {
     api.offline = false; let failed: Vec<str> = []
-    let out = ProjectSyncPayload { project_id: proj.id, synced_ms: host_wall_ms() }
+    let out = ProjectSyncPayload { project_id: proj.id, dock: [ t.id for t in proj.enabled_tools() ], synced_ms: host_wall_ms() }
     let todosets = proj.find_tools("todoset")
     let boards_kb = proj.find_tools("kanban_board")
     let chats = proj.find_tools("chat")
@@ -426,12 +449,10 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
             if got is .Some((ls, tds)) { todo_sets.push(CachedTodos { tool_id: tid, lists: ls, todos: tds }) }
             else { failed.push("to-dos (${api.last_error})") }
         }
-        if !todo_sets.is_empty() {
-            out.todos = .Some((todo_sets[0].lists.clone(), todo_sets[0].todos.clone()))
-            out.todo_sets = .Some(todo_sets.clone())
-        } else if todosets.is_empty() {
-            out.todos = .Some(([], [])); out.todo_sets = .Some([])
-        }
+        // The unkeyed lists (`out.todos`, `out.card_table`, ...) belong to the first tool of each kind. A later tool never fills in for it.
+        if !todo_sets.is_empty() && todo_sets[0].tool_id == todosets[0].id { out.todos = .Some((todo_sets[0].lists.clone(), todo_sets[0].todos.clone())) }
+        else if todosets.is_empty() { out.todos = .Some(([], [])) }
+        out.todo_sets = .Some(move todo_sets)
 
         let card_tables: Vec<CachedCards> = []
         for cr in card_results {
@@ -439,7 +460,7 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
             if got is .Some(tbl) { card_tables.push(CachedCards { tool_id: tid, table: tbl }) }
             else { failed.push("cards (${api.last_error})") }
         }
-        if !card_tables.is_empty() { out.card_table = .Some(card_tables[0].table.clone()) }
+        if !card_tables.is_empty() && card_tables[0].tool_id == boards_kb[0].id { out.card_table = .Some(card_tables[0].table.clone()) }
         else if boards_kb.is_empty() { out.card_table = .Some(BcCardTable {}) }
         out.card_tables = .Some(move card_tables)
 
@@ -449,7 +470,7 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
             if got is .Some(lines) { chat_sets.push(CachedChat { tool_id: tid, lines: move lines }) }
             else { failed.push("Campfire (${api.last_error})") }
         }
-        if !chat_sets.is_empty() { out.chat_lines = .Some(chat_sets[0].lines.clone()) }
+        if !chat_sets.is_empty() && chat_sets[0].tool_id == chats[0].id { out.chat_lines = .Some(chat_sets[0].lines.clone()) }
         else if chats.is_empty() { out.chat_lines = .Some([]) }
         out.chats = .Some(move chat_sets)
 
@@ -459,7 +480,7 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
             if got is .Some(msgs) { board_sets.push(CachedMessages { tool_id: tid, messages: move msgs }) }
             else { failed.push("messages (${api.last_error})") }
         }
-        if !board_sets.is_empty() { out.messages = .Some(board_sets[0].messages.clone()) }
+        if !board_sets.is_empty() && board_sets[0].tool_id == boards_mb[0].id { out.messages = .Some(board_sets[0].messages.clone()) }
         else if boards_mb.is_empty() { out.messages = .Some([]) }
         out.boards = .Some(move board_sets)
 
@@ -469,7 +490,7 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
             if got is .Some(entries) { sched_sets.push(CachedSchedule { tool_id: tid, entries: move entries }) }
             else { failed.push("schedule (${api.last_error})") }
         }
-        if !sched_sets.is_empty() { out.schedule = .Some(sched_sets[0].entries.clone()) }
+        if !sched_sets.is_empty() && sched_sets[0].tool_id == schedules[0].id { out.schedule = .Some(sched_sets[0].entries.clone()) }
         else if schedules.is_empty() { out.schedule = .Some([]) }
         out.schedules = .Some(move sched_sets)
 
@@ -479,7 +500,7 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
             if got is .Some(qs) { q_sets.push(CachedQuestions { tool_id: tid, questions: move qs }) }
             else { failed.push("check-ins (${api.last_error})") }
         }
-        if !q_sets.is_empty() { out.questions = .Some(q_sets[0].questions.clone()) }
+        if !q_sets.is_empty() && q_sets[0].tool_id == questions[0].id { out.questions = .Some(q_sets[0].questions.clone()) }
         else if questions.is_empty() { out.questions = .Some([]) }
         out.questionnaires = .Some(move q_sets)
 
@@ -490,7 +511,7 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
                 vault_sets.push(CachedVault { tool_id: tid, vaults: v, documents: d, uploads: u })
             } else { failed.push("docs (${api.last_error})") }
         }
-        if !vault_sets.is_empty() {
+        if !vault_sets.is_empty() && vault_sets[0].tool_id == vaults[0].id {
             out.vaults = .Some(vault_sets[0].vaults.clone()); out.documents = .Some(vault_sets[0].documents.clone()); out.uploads = .Some(vault_sets[0].uploads.clone())
         } else if vaults.is_empty() {
             out.vaults = .Some([]); out.documents = .Some([]); out.uploads = .Some([])
@@ -503,9 +524,9 @@ pub fn fetch_project_sync_with(mut api: ApiClient, proj: BcProject, completed: b
             if got is .Some(fs) { inbox_sets.push(CachedForwards { tool_id: tid, forwards: move fs }) }
             else { failed.push("forwards (${api.last_error})") }
         }
-        if !inbox_sets.is_empty() { out.forwards = .Some(inbox_sets[0].forwards.clone()) }
+        if !inbox_sets.is_empty() && inbox_sets[0].tool_id == inboxes[0].id { out.forwards = .Some(inbox_sets[0].forwards.clone()) }
         else if inboxes.is_empty() { out.forwards = .Some([]) }
-        if inbox_sets.len() == inboxes.len() { out.inboxes = .Some(move inbox_sets) }
+        out.inboxes = .Some(move inbox_sets)
 
         api.absorb(a_doors)
         if check_section(move r_doors, "doors", a_doors, mut failed) is .Some(ds) { out.doors = .Some(proj.with_dock_doors(move ds)) }
@@ -784,17 +805,26 @@ pub fn WorkspaceStore.apply_global_sync(mut s: WorkspaceStore, move p: GlobalSyn
     if p.error.is_empty() { s.last_sync_ms = p.synced_ms }
     s.last_error = p.error.clone(); s.sync_errors.insert(0, p.error.clone())
     s.apply_global_sync_partial(move p)
-    let batch: Vec<(str, str)> = []
+    // A failed section still holds its cached list here, so writing an empty one never drops held data.
+    let batch: Vec<(str, str)> = [
+        ("projects", std.json.encode(s.projects)), ("assignments", std.json.encode(s.assignments)),
+        ("notifications", std.json.encode(s.notifications)), ("schedule", std.json.encode(s.global_schedule)),
+        ("people", std.json.encode(s.people)), ("pings", std.json.encode(s.pings)),
+        ("activity", std.json.encode(s.activity)), ("bookmarks", std.json.encode(s.bookmarks)),
+    ]
     if s.me.id > 0 || !s.me.name.is_empty() { batch.push(("me", std.json.encode(s.me))) }
-    if !s.projects.is_empty() { batch.push(("projects", std.json.encode(s.projects))) }
-    if !s.assignments.is_empty() { batch.push(("assignments", std.json.encode(s.assignments))) }
-    if !s.notifications.is_empty() { batch.push(("notifications", std.json.encode(s.notifications))) }
-    if !s.global_schedule.is_empty() { batch.push(("schedule", std.json.encode(s.global_schedule))) }
-    if !s.people.is_empty() { batch.push(("people", std.json.encode(s.people))) }
-    if !s.pings.is_empty() { batch.push(("pings", std.json.encode(s.pings))) }
-    if !s.activity.is_empty() { batch.push(("activity", std.json.encode(s.activity))) }
-    batch.push(("bookmarks", std.json.encode(s.bookmarks)))
     s.persist(batch)
+}
+
+/// One entry per dock tool, in dock order. A tool missing from `fresh` failed to load, so it keeps its cached entry.
+priv fn merge_tools<T: std.Clone>(dock: Vec<i64>, fresh: Vec<T>, cached: Vec<T>, id_of: T -> i64) -> Vec<T> {
+    if dock.is_empty() { return fresh.clone() }
+    let out: Vec<T> = []
+    for id in dock {
+        let found = for x in fresh { if id_of(x) == id { out.push(x.clone()); break true } } else { false }
+        if !found { for x in cached { if id_of(x) == id { out.push(x.clone()) } } }
+    }
+    out
 }
 
 pub fn WorkspaceStore.apply_project_sync(mut s: WorkspaceStore, move p: ProjectSyncPayload) needs { HostBridge } {
@@ -811,15 +841,15 @@ pub fn WorkspaceStore.apply_project_sync(mut s: WorkspaceStore, move p: ProjectS
     if move p.vaults is .Some(v) { pc.vaults = move v }
     if move p.documents is .Some(v) { pc.documents = move v }
     if move p.uploads is .Some(v) { pc.uploads = move v }
-    if move p.todo_sets is .Some(v) { pc.todo_sets = move v }
-    if move p.card_tables is .Some(v) { pc.card_tables = move v }
-    if move p.chats is .Some(v) { pc.chats = move v }
-    if move p.boards is .Some(v) { pc.boards = move v }
-    if move p.schedules is .Some(v) { pc.schedules = move v }
-    if move p.questionnaires is .Some(v) { pc.questionnaires = move v }
-    if move p.vault_tools is .Some(v) { pc.vault_tools = move v }
+    if move p.todo_sets is .Some(v) { pc.todo_sets = merge_tools(p.dock, v, pc.todo_sets) { x => x.tool_id } }
+    if move p.card_tables is .Some(v) { pc.card_tables = merge_tools(p.dock, v, pc.card_tables) { x => x.tool_id } }
+    if move p.chats is .Some(v) { pc.chats = merge_tools(p.dock, v, pc.chats) { x => x.tool_id } }
+    if move p.boards is .Some(v) { pc.boards = merge_tools(p.dock, v, pc.boards) { x => x.tool_id } }
+    if move p.schedules is .Some(v) { pc.schedules = merge_tools(p.dock, v, pc.schedules) { x => x.tool_id } }
+    if move p.questionnaires is .Some(v) { pc.questionnaires = merge_tools(p.dock, v, pc.questionnaires) { x => x.tool_id } }
+    if move p.vault_tools is .Some(v) { pc.vault_tools = merge_tools(p.dock, v, pc.vault_tools) { x => x.tool_id } }
     if move p.forwards is .Some(v) { pc.forwards = move v }
-    if move p.inboxes is .Some(v) { pc.inboxes = move v }
+    if move p.inboxes is .Some(v) { pc.inboxes = merge_tools(p.dock, v, pc.inboxes) { x => x.tool_id } }
     if move p.doors is .Some(v) { pc.doors = move v }
     s.project_caches.insert(pid, move pc); s.persist_project(pid)
     if s.loaded_project_id == pid { let _ = s.activate_cached_project(pid) }
@@ -975,7 +1005,7 @@ pub fn WorkspaceStore.switch_account(mut s: WorkspaceStore, account_id: i64, acc
     if account_id <= 0 { return }
     s.config.account_id = account_id
     s.config.account_name = account_name.clone()
-    if s.config.api_base_url.is_empty() { let _ = save_config(s.platform, s.config) }
+    if s.config.api_base_url.is_empty() { let _ = save_account(s.platform, account_id, account_name) }
     s.account_name = if !account_name.is_empty() { account_name.clone() } else { "Basecamp #${account_id}" }
     s.cache_path = if s.config.api_base_url.is_empty() { cache_db_path(s.platform, account_id) } else { "" }
     s.clear_account_state()
@@ -987,7 +1017,7 @@ pub fn WorkspaceStore.switch_account(mut s: WorkspaceStore, account_id: i64, acc
 pub fn WorkspaceStore.refresh_global(mut s: WorkspaceStore) needs { HostBridge, std.tasks.Tasks } {
     if !s.authenticated { return }
     let api = ApiClient.for_sync(s.api.base_url, s.api.token, s.api.user_agent)
-    api.can_refresh_cli_token = s.creds.source == "basecamp-cli"
+    api.can_refresh_cli_token = s.api.can_refresh_cli_token
     s.apply_global_sync(fetch_global_sync_with(mut api))
 }
 
@@ -1365,5 +1395,47 @@ pub fn WorkspaceStore.persist_recording_caches(mut s: WorkspaceStore, kind: Tras
         .Todo | .Card => { s.persist_assignments(); s.sync_cur_into_cache() }
         .Message | .Document => { s.sync_cur_into_cache() }
         .Schedule => { s.persist([("schedule", std.json.encode(s.global_schedule))]); s.sync_cur_into_cache() }
+    }
+}
+
+test "an empty answer clears the offline cache and a failed one keeps it" {
+    provide { HostBridge, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("lazycamp-store-") catch { std.sys.IoError { .. } => { assert false; return } }
+        let path = dir.join("cache.json") catch { std.sys.IoError { .. } => { dir.close_quiet(); assert false; return } }
+        let s = WorkspaceStore { cache_path: path.clone() }
+        s.apply_global_sync(GlobalSyncPayload {
+            projects: .Some([BcProject { id: 1 }]), assignments: .Some([BcAssignment { id: 2 }]), notifications: .Some([BcNotification { id: 3 }]),
+            schedule: .Some([BcScheduleEntry { id: 4 }]), people: .Some([BcPerson { id: 5 }]), pings: .Some([BcPing { id: 6 }]),
+            activity: .Some([BcActivityEvent { id: 7 }]), bookmarks: .Some([BcBookmark { id: 8 }]), synced_ms: 1,
+        })
+        s.apply_global_sync(GlobalSyncPayload { error: "Could not load everything", synced_ms: 2 })
+        let kept = WorkspaceStore { cache_path: path.clone() }
+        kept.load_from_cache()
+        assert kept.projects.len() == 1 && kept.assignments.len() == 1 && kept.notifications.len() == 1 && kept.global_schedule.len() == 1
+        assert kept.people.len() == 1 && kept.pings.len() == 1 && kept.activity.len() == 1 && kept.bookmarks.len() == 1 && kept.last_sync_ms == 1
+        s.apply_global_sync(GlobalSyncPayload {
+            projects: .Some([]), assignments: .Some([]), notifications: .Some([]), schedule: .Some([]),
+            people: .Some([]), pings: .Some([]), activity: .Some([]), bookmarks: .Some([]), synced_ms: 3,
+        })
+        let cleared = WorkspaceStore { cache_path: path.clone() }
+        cleared.load_from_cache()
+        assert cleared.projects.is_empty() && cleared.assignments.is_empty() && cleared.notifications.is_empty() && cleared.global_schedule.is_empty()
+        assert cleared.people.is_empty() && cleared.pings.is_empty() && cleared.activity.is_empty() && cleared.bookmarks.is_empty() && cleared.last_sync_ms == 3
+        dir.close_quiet()
+    }
+}
+
+test "project sync keeps the cached entry of a tool that failed and drops one that left the dock" {
+    provide { HostBridge, std.sys.Host } {
+        let s = WorkspaceStore {}
+        let sets = [ CachedTodos { tool_id: id, todos: [BcTodo { id: id * 10 }] } for id in [1i64, 2, 3] ]
+        s.apply_project_sync(ProjectSyncPayload { project_id: 7, dock: [1, 2, 3], todos: .Some(([], [BcTodo { id: 10 }])), todo_sets: .Some(move sets) })
+        s.apply_project_sync(ProjectSyncPayload { project_id: 7, dock: [1, 2], error: "Could not load to-dos", todo_sets: .Some([CachedTodos { tool_id: 2, todos: [BcTodo { id: 21 }] }]) })
+        let pc = s.project_caches.get_cloned(7) ?? ProjectCache {}
+        assert [ set.tool_id for set in pc.todo_sets ] == [1i64, 2]
+        assert pc.todo_sets[0].todos[0].id == 10 && pc.todo_sets[1].todos[0].id == 21 && pc.todos[0].id == 10
+        s.apply_project_sync(ProjectSyncPayload { project_id: 7, dock: [1, 2], todos: .Some(([], [])), todo_sets: .Some([CachedTodos { tool_id: 1 }, CachedTodos { tool_id: 2 }]) })
+        let cleared = s.project_caches.get_cloned(7) ?? ProjectCache {}
+        assert cleared.todos.is_empty() && cleared.todo_sets.all { set => set.todos.is_empty() }
     }
 }

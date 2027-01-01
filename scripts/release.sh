@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Package and publish a lazycamp GitHub release (defaults to --prerelease for alpha/beta tags).
+# Package and publish a lazycamp GitHub release (-alpha, -beta, and -rc tags are marked --prerelease).
 # Usage:
-#   ./scripts/release.sh v0.1.0-alpha.1 [--draft] [--skip-verify]
+#   ./scripts/release.sh v1.0.0 [--draft] [--skip-verify] [--dry-run]
+# --dry-run prints the release notes and exits before it tags, pushes, or uploads.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -9,17 +10,19 @@ cd "$ROOT"
 
 TAG="${1:-}"
 if [ -z "$TAG" ]; then
-  echo "Usage: $0 <tag> [--draft] [--skip-verify]" >&2
+  echo "Usage: $0 <tag> [--draft] [--skip-verify] [--dry-run]" >&2
   exit 1
 fi
 shift || true
 
 DRAFT_FLAG=""
 SKIP_VERIFY=0
+DRY_RUN=0
 for arg in "$@"; do
   case "$arg" in
     --draft) DRAFT_FLAG="--draft" ;;
     --skip-verify) SKIP_VERIFY=1 ;;
+    --dry-run) DRY_RUN=1 ;;
     *) echo "Unknown flag: $arg" >&2; exit 1 ;;
   esac
 done
@@ -43,8 +46,10 @@ done
 (cd dist && sha256sum lazycamp-omarchy-linux-x86_64.tar.gz lazycamp.com > SHA256SUMS.txt)
 cat dist/SHA256SUMS.txt
 
-NATIVE_SIZE="$(du -h dist/lazycamp-omarchy-linux-x86_64 | awk '{print $1}')"
-APE_SIZE="$(du -h dist/lazycamp.com | awk '{print $1}')"
+# SI megabytes to one decimal, the unit README.md uses. `du -h` prints binary units.
+si_mb() { wc -c < "$1" | LC_ALL=C awk '{printf "%.1f MB", $1 / 1000000}'; }
+NATIVE_SIZE="$(si_mb dist/lazycamp-omarchy-linux-x86_64)"
+APE_SIZE="$(si_mb dist/lazycamp.com)"
 
 NOTES_FILE="$(mktemp)"
 trap 'rm -f "$NOTES_FILE"' EXIT
@@ -67,13 +72,18 @@ curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts
 curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts/install.sh | sh -s -- --ape
 \`\`\`
 
-**Safe alpha testing:** run \`lazycamp --read-only\` first to browse your live Basecamp workspace with all writes blocked. See [TESTING.md](https://github.com/shawnyeager/lazycamp/blob/master/TESTING.md).
+**Safe first run:** run \`lazycamp --read-only\` first to browse your live Basecamp workspace with all writes blocked. See [TESTING.md](https://github.com/shawnyeager/lazycamp/blob/master/TESTING.md).
 
 ### Artifacts
 - \`lazycamp-omarchy-linux-x86_64.tar.gz\` — stripped native Linux \`x86_64\` binary, Papercraft & Arcade Omarchy theme-adaptable icon templates, Original fallback PNGs, and \`install-omarchy.sh\`
 - \`lazycamp.com\` — single-file fat \`x86_64\` + \`aarch64\` Cosmopolitan APE (Linux, macOS, Windows, FreeBSD, OpenBSD, NetBSD) with embedded \`/zip/cacert.pem\` and Mbed TLS 3.6.8 LTS
 - \`SHA256SUMS.txt\` — SHA-256 checksums for verification
 EOF
+
+if [ "$DRY_RUN" = "1" ]; then
+  cat "$NOTES_FILE"
+  exit 0
+fi
 
 if ! git rev-parse "$TAG" >/dev/null 2>&1; then
   git tag -a "$TAG" -m "lazycamp $TAG"

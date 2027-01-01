@@ -1064,7 +1064,18 @@ test "pkg/tui Ctrl+E external EDITOR authoring, @mentions completion, docs, draf
         assert ren_req.seed.contains("Ops | Oncall v2") && ren_req.seed.contains("![plan.pdf](bc-attachment:sgid-pdf)")
         let eff_ren_save = apply_editor_result(mut ui, mut store, ren_req.clone(), 0, true, .Some(ren_req.seed.clone()), today, NOW_MS)
         assert eff_ren_save.mutation is .Some(.UpdateDocument { doc_id: 701, title: "Ops | Oncall v2", content: .Some(att_html), .. })
-            && att_html.contains("<bc-attachment sgid=\"sgid-pdf\"></bc-attachment>")
+            && att_html.contains("<bc-attachment sgid=\"sgid-pdf\" content-type=\"application/pdf\" filename=\"plan.pdf\"></bc-attachment>")
+        // Dropping the file, or the whole body, sends nothing and keeps the draft. `e` with the title untouched, then Ctrl+E, reopens it
+        let saved_doc = store.cur_documents[0].clone()
+        for dropped in ["Title: Ops | Oncall v2", "Title: Ops | Oncall v3\n\nNo file"] {
+            let eff_drop = apply_editor_result(mut ui, mut store, ren_req, 0, true, .Some(dropped.clone()), today, NOW_MS)
+            assert eff_drop.mutation.is_none() && ui.toast_msg.contains("keep [Attachment: plan.pdf]") && ui.saved_editor_draft == dropped
+            assert store.cur_documents[0].title == saved_doc.title && store.cur_documents[0].content == saved_doc.content
+        }
+        let _ = handle_key_event(mut ui, mut store, 'e', 0, NOW_MS)
+        let eff_drop_reopen = handle_key_event(mut ui, mut store, 'e', terminal.MOD_CTRL, NOW_MS)
+        assert eff_drop_reopen.editor is .Some(EditorReq { seed: dseed, .. }) && dseed.contains("Ops | Oncall v3\n\nNo file")
+        clear_saved_editor_draft(mut ui); ui.inline_mode = .None
 
         // 5. Campfire chat sends is_html=true when mentions/Markdown used, is_html=false for plain chat, and failed draft does NOT auto-post on i+Enter
         if (tools.find_index { t => t == .Campfire }) is .Some(ci) { ui.active_tool_idx = ci }

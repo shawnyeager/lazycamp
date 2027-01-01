@@ -1,6 +1,6 @@
 name: Bug Report
 description: Report a crash, layout glitch, auth issue, or Basecamp API mismatch
-labels: ["bug", "alpha"]
+labels: ["bug"]
 body:
   - type: markdown
     attributes:

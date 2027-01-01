@@ -799,12 +799,15 @@ static int bc_http_once(bc_req *req, bc_url *url, bc_resp *resp, bool strip_auth
 
     char open_err[160] = {0};
     const char *err = NULL;
+    bool cut_short = false;
+    // A pooled connection can die after the server acted on the request, so only requests that are safe to resend use one.
+    bool resendable = strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0;
 
     for (int attempt = 0; attempt < 2; attempt++) {
         bc_buf_free(&raw);
         err = NULL;
         bool reused = false;
-        bc_conn *c = (attempt == 0) ? bc_pool_take(url, req->insecure, req->timeout_ms) : NULL;
+        bc_conn *c = (attempt == 0 && resendable) ? bc_pool_take(url, req->insecure, req->timeout_ms) : NULL;
         if (c) reused = true;
         else c = bc_conn_open(url, req->insecure, req->timeout_ms, open_err, sizeof open_err);
         if (!c) { err = open_err[0] ? open_err : "connect failed"; break; }
@@ -821,20 +824,18 @@ static int bc_http_once(bc_req *req, bc_url *url, bc_resp *resp, bool strip_auth
         char tmp[16384];
         for (;;) {
             int r = bc_io_read(c, tmp, sizeof tmp);
-            if (r < 0) {
-                if (reused && raw.len == 0) retry_stale = true;
-                else err = "read failed";
-                break;
-            }
-            if (r == 0) {
-                if (reused && raw.len == 0) retry_stale = true;
+            bc_head head;
+            if (r <= 0) {
                 can_reuse = false;
+                if (reused && raw.len == 0) retry_stale = true;
+                else if (bc_parse_head(&raw, &head) && (head.chunked || head.content_len >= 0)) cut_short = true;
+                else if (r < 0) err = "read failed";
                 break;
             }
             if (bc_buf_add(&raw, tmp, (size_t)r) != 0) { err = "response too large"; can_reuse = false; break; }
-            bc_head head;
             if (sink && bc_parse_head(&raw, &head) && head.status == 200) { err = bc_sink_body(c, &raw, &head, sink, &can_reuse); break; }
-            if (bc_body_complete(&raw, req->method, &can_reuse) || raw.len > BC_HTTP_MAX) break;
+            if (bc_body_complete(&raw, req->method, &can_reuse)) break;
+            if (raw.len > BC_HTTP_MAX) { err = "response too large"; break; }
         }
 
         if (retry_stale) { bc_conn_destroy(c, false); continue; }
@@ -904,7 +905,9 @@ static int bc_http_once(bc_req *req, bc_url *url, bc_resp *resp, bool strip_auth
     resp->status = status;
     resp->hdrs = hj.data ? hj.data : bc_dup("{}", 2); resp->hlen = hj.data ? hj.len : 2;
     resp->body = body.data; resp->blen = body.len;
-    resp->err = bc_dup("", 0); resp->elen = 0;
+    // The status stays readable next to this error: a write answered 201 did land, even if its body never arrived.
+    const char *cut = cut_short ? "the response was cut short" : "";
+    resp->err = bc_dup(cut, strlen(cut)); resp->elen = resp->err ? strlen(resp->err) : 0;
     bc_buf_free(&raw);
     return 0;
 }

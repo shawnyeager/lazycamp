@@ -1,0 +1,80 @@
+namespace lazycamp
+
+priv const PDF: str = "<bc-attachment sgid=\"s-pdf\" content-type=\"application/pdf\" filename=\"a.pdf\" caption=\"Signed\"></bc-attachment>"
+priv const DAN: str = "<bc-attachment sgid=\"s-dan\" content-type=\"application/vnd.basecamp.mention\"><figure><figcaption>Dan Gone</figcaption></figure></bc-attachment>"
+
+priv fn bob() -> Vec<BcPerson> { [BcPerson { id: 2, name: "Bob Builder", attachable_sgid: "s-bob" }] }
+
+priv fn edited(html: str, text: str) -> str {
+    match edit_comment_html(html, text, bob()) { .Ok(h) => h, .Err(e) => "refused: $e" }
+}
+
+priv fn from_editor(html: str, md: str) -> str {
+    match edited_markdown_to_html(html, md, bob()) { .Ok(h) => h, .Err(e) => "refused: $e" }
+}
+
+test "an unchanged comment edit returns the same HTML" {
+    let samples = [
+        "<div>Hi&nbsp;<b>there</b>,<br><br>all &amp; sundry </div>\n<ul>\n<li>x</li>\n<li>y</li></ul>",
+        "<div>See ${DAN}</div>${PDF}<div>thanks</div>", "plain text\nsecond line", "<p>1 < 2 &lt; 3 \u{1F468}\u{200D}\u{1F469} José</p>",
+        "<div></div>", "<!-- note --><p>a</p><p> </p>", "<div>cut <a href=\"http",
+    ]
+    for html in samples { assert edited(html, comment_edit_text(html)) == html }
+    assert comment_edit_text(samples[0]) == "Hi there, all & sundry x y"
+    assert comment_edit_text(samples[1]) == "See @Dan Gone [Attachment: a.pdf] Signed thanks"
+}
+
+test "a comment edit changes only the words that changed" {
+    assert edited("<p>Please <b>sign</b> this</p>", "Please <now> sign this & that") == "<p>Please &lt;now&gt; <b>sign</b> this &amp; that</p>"
+    assert edited("<p>Please <b>sign it</b> by Monday</p>", "Kindly sign it by Friday") == "<p>Kindly <b>sign it</b> by Friday</p>"
+    assert edited("<div><b>Old</b></div>", "New") == "<div><b>New</b></div>"
+    assert edited("<div>one <i>two</i></div><div>three</div>", "one two and a half three") == "<div>one <i>two</i> and a half</div><div>three</div>"
+    assert edited("<div>call me</div>", "**call** me, @Bob Builder") == "<div><strong>call</strong> me, <bc-attachment sgid=\"s-bob\"></bc-attachment></div>"
+}
+
+test "a comment edit keeps files and lets a mention go" {
+    let html = "<div>See ${DAN}</div>${PDF}"
+    assert edited(html, "See @Dan Gone soon [Attachment: a.pdf] Signed ok") == "<div>See ${DAN} soon</div>${PDF} ok"
+    assert edited(html, "See [Attachment: a.pdf] Signed") == "<div>See </div>${PDF}"
+    assert edited(html, "See @Dan Gone") == "refused: [Attachment: a.pdf] Signed"
+}
+
+test "an editor round trip keeps the original file and mention elements" {
+    let html = "<div>See ${DAN}</div>${PDF}<div>thanks</div>"
+    let out = from_editor(html, html_to_markdown(html).replace("thanks", "cheers"))
+    assert out.contains(DAN) && out.contains(PDF) && out.contains("cheers")
+    assert !out.replace(PDF, "").contains("Signed")
+    let no_sgid = "<div>x</div><bc-attachment filename=\"b.pdf\"></bc-attachment>"
+    assert from_editor(no_sgid, html_to_markdown(no_sgid)).contains("<bc-attachment filename=\"b.pdf\"></bc-attachment>")
+}
+
+test "an editor round trip does not repeat a caption that holds Markdown" {
+    for caption in ["Q1 *final*", "**Q1** and `v2`", "See [terms](https://example.com/t)", "For @Bob Builder", "Q1 *final", "Q1\u{A0}final"] {
+        for id in ["sgid=\"s-q1\" ", ""] {
+            let file = "<bc-attachment ${id}filename=\"q1.pdf\" caption=\"$caption\"></bc-attachment>"
+            let html = "<div>Please review</div>$file"; let md = html_to_markdown(html)
+            assert from_editor(html, md.replace("Please", "Kindly")) == "<div>Kindly review<br>$file</div>"
+            assert from_editor(html, "$md by *Friday*") == "<div>Please review<br>$file by <em>Friday</em></div>"
+            assert from_editor(html, "New ${html_to_plain(file)}") == "<div>New $file</div>"
+            assert from_editor(html, "All new text") == "refused: ${html_to_plain(file)}"
+        }
+    }
+}
+
+test "an editor save keeps each caption with its own copy of a file" {
+    let first = "<bc-attachment sgid=\"s\" filename=\"a.png\" caption=\"*Before*\"></bc-attachment>"; let second = first.replace("Before", "After")
+    let (a, b) = (html_to_markdown(first), html_to_markdown(second))
+    assert from_editor("$first$second", "$b\n$a") == "<div>$second<br>$first</div>"
+    assert from_editor("$first$second", b).starts_with("refused: ")
+    // Words that match the caption but sit away from the restored file stay as typed.
+    assert from_editor(first, "`$a`\n[Attachment: a.png]") == "<div><code>![a.png](bc-attachment:s) *Before*</code><br>$first</div>"
+}
+
+test "an editor save refuses to drop a file and takes it back by name" {
+    let html = "<div>See ${DAN}</div>${PDF}"
+    assert from_editor(html, "All new text") == "refused: [Attachment: a.pdf] Signed"
+    assert from_editor(html, "New [Attachment: a.pdf] Signed") == "<div>New ${PDF}</div>"
+    assert from_editor(html, "New [Attachment: a.pdf] ok") == "<div>New ${PDF} ok</div>"
+    assert from_editor("${PDF}${PDF}", "![a.pdf](bc-attachment:s-pdf)") == "refused: [Attachment: a.pdf] Signed"
+    assert from_editor("<div>See ${DAN}</div>", "All new text") == "<div>All new text</div>"
+}
