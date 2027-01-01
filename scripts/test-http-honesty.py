@@ -24,7 +24,21 @@ ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
 CLIENT_TIMEOUT_S = 15
 COMMENTS = "/recordings/1000/comments.json"
 # Valid JSON that no single-object endpoint sends.
-WRONG_SHAPES = [b'{"error":"maintenance"}', b"[]", b"{}", b"null"]
+WRONG_SHAPES = [b'{"error":"maintenance"}', b'{"errors":["maintenance"]}', b"[]", b"{}", b"null"]
+# Valid JSON that is not a list, or not a list of records.
+NOT_LISTS = [b'{"error":"maintenance"}', b'{"errors":["maintenance"]}', b'["maintenance"]', b"{}", b"null"]
+# What a global sync loads: name in the error -> (path, cache scope, bodies that are not an answer).
+SECTIONS = {
+    "assignments": ("/my/assignments.json", "assignments", WRONG_SHAPES),
+    "notifications": ("/my/readings.json", "notifications", WRONG_SHAPES),
+    "profile": ("/my/profile.json", "me", WRONG_SHAPES),
+    "schedule": ("/reports/schedules/upcoming.json", "schedule", WRONG_SHAPES),
+    "projects": ("/projects.json", "projects", NOT_LISTS),
+    "people": ("/people.json", "people", NOT_LISTS),
+    "pings": ("/circles.json", "pings", NOT_LISTS),
+    "activity": ("/reports/progress.json", "activity", NOT_LISTS),
+    "bookmarks": ("/my/bookmarks.json", "bookmarks", NOT_LISTS),
+}
 
 
 def tool(i, name, title, position):
@@ -51,6 +65,10 @@ def routes():
         "/my/profile.json": {"id": 1, "name": "Ada Tester"},
         "/my/assignments.json": {"priorities": [], "non_priorities": [todo(1000, "Task 00", 20)]},
         "/my/readings.json": {"unreads": [], "reads": []},
+        "/people.json": [{"id": 2, "name": "Bob Builder"}],
+        "/circles.json": [{"id": 800, "title": "Bob Builder"}],
+        "/reports/progress.json": [{"id": 850, "action": "completed", "target": "Launch checklist"}],
+        "/my/bookmarks.json": [{"id": 70, "recording": {"id": 7000, "title": "Saved memo", "type": "Document"}}],
         "/reports/schedules/upcoming.json": {"schedule_entries": [{"id": 500, "summary": "Standup", "starts_at": "2027-01-04T15:00:00Z"}],
                                              "recurring_schedule_entry_occurrences": [], "assignables": []},
         "/projects.json": projects(),
@@ -71,6 +89,7 @@ class Mock:
     def __init__(self):
         self.routes = routes()
         self.raw = {}  # path -> (body bytes, declared Content-Length)
+        self.refused = {}  # path -> (status, body bytes)
         self.posts, self.statuses = [], []
         self.on_post = "ok"
         mock = self
@@ -105,6 +124,9 @@ class Mock:
                 if path in mock.raw:
                     mock.statuses.append((path, 200))
                     return self.reply(200, *mock.raw[path])
+                if path in mock.refused:
+                    mock.statuses.append((path, mock.refused[path][0]))
+                    return self.reply(*mock.refused[path])
                 payload, headers = mock.routes.get(path, []), []
                 if path == "/projects.json":
                     page = 2 if query == "page=2" else 1
@@ -171,9 +193,12 @@ class App:
     def tmux(self, *args):
         return subprocess.run(["tmux", "-L", self.sock, *args], capture_output=True, text=True).stdout
 
-    def open(self):
-        env = [f"{k}={v}" for k, v in self.env.items()]
+    def launch(self, **extra):
+        env = [f"{k}={v}" for k, v in {**self.env, **extra}.items()]
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "s", "-x", "132", "-y", "36", shlex.join(["env", "-i", *env, *self.cmd]))
+
+    def open(self):
+        self.launch()
         self.see("Task 00")
         self.settle()
 
@@ -265,7 +290,7 @@ def short_body_fails_the_sync(app):
 
 
 def malformed_list_fails_the_sync(app):
-    for body in [json.dumps(projects()).encode()[:300], b"<html>maintenance</html>", b"", b'{"error":"nope"}']:
+    for body in [json.dumps(projects()).encode()[:300], b"<html>maintenance</html>", b"", *NOT_LISTS]:
         app.mock.raw["/projects.json"] = (body, len(body))
         res = app.sync()
         assert res.returncode != 0, f"{body[:30]!r} was read as an empty list: {res.stdout.strip()}"
@@ -311,35 +336,83 @@ def bad_tool_body_keeps_that_tools_cache(app):
     assert held() == (want[0], [], want[2]), f"a real empty list was not stored: {held()}"
 
 
-def wrong_shape_fails_the_sync(app):
-    sections = {"assignments": "/my/assignments.json", "notifications": "/my/readings.json", "profile": "/my/profile.json"}
-    scopes = ["assignments", "notifications", "me", "schedule", "projects"]
+def held_scopes(app):
+    return {scope: app.cached(scope) for _, scope, _ in SECTIONS.values()}
+
+
+def fill_cache(app):
     app.mock.routes["/my/readings.json"]["reads"] = [{"id": 1, "title": "Old note"}]
-    assert app.sync().returncode == 0
-    want = {scope: app.cached(scope) for scope in scopes}
-    assert all(want.values()), f"the first sync left a scope empty: {want}"
-    for body in WRONG_SHAPES:
-        for name, path in sections.items():
-            app.mock.raw = {path: (body, len(body))}
-            res = app.sync()
-            assert res.returncode != 0, f"{body!r} from {path} was read as an empty answer: {res.stdout.strip()}"
-            assert f"{name} (" in res.stderr, f"the error does not name {name}: {res.stderr.strip()}"
-            held = {scope: app.cached(scope) for scope in scopes}
-            assert held == want, f"{body!r} from {path} changed the cache to {held}"
-        # A failed schedule does not fail the sync, so the kept count is what shows it was not emptied.
-        app.mock.raw = {"/reports/schedules/upcoming.json": (body, len(body))}
-        res = app.sync()
-        assert res.returncode != 0 or json.loads(res.stdout)["schedule"] == 1, f"{body!r} emptied the schedule: {res.stdout.strip()}"
-        assert app.cached("schedule") == want["schedule"], f"{body!r} changed the cached schedule"
-
-
-def real_empty_objects_pass_the_sync(app):
-    app.mock.routes["/my/assignments.json"] = {"priorities": [], "non_priorities": []}
-    app.mock.routes["/my/readings.json"] = {"unreads": [], "reads": []}
-    app.mock.routes["/reports/schedules/upcoming.json"] = {"schedule_entries": [], "recurring_schedule_entry_occurrences": [], "assignables": []}
     res = app.sync()
-    assert res.returncode == 0, f"real empty objects failed: {res.stderr.strip()}"
-    assert json.loads(res.stdout) == {"ok": True, "projects": 20, "assignments": 0, "notifications": 0, "schedule": 0}, res.stdout
+    assert res.returncode == 0, f"a good sync failed: {res.stderr.strip()}"
+    held = held_scopes(app)
+    assert all(held.values()), f"the first sync left a scope empty: {held}"
+    return held
+
+
+def assert_sync_fails(app, name, want, what):
+    res = app.sync()
+    assert res.returncode != 0, f"{what} was read as a good answer: {res.stdout.strip()}"
+    assert f"{name} (" in res.stderr, f"the error does not name {name}: {res.stderr.strip()}"
+    assert held_scopes(app) == want, f"{what} changed the cache to {held_scopes(app)}"
+
+
+def empty_account(mock):
+    mock.routes.update({path: [] for path, _, _ in SECTIONS.values() if path != "/my/profile.json"})
+    mock.routes["/my/assignments.json"] = {"priorities": [], "non_priorities": []}
+    mock.routes["/my/readings.json"] = {"unreads": [], "reads": []}
+    mock.routes["/reports/schedules/upcoming.json"] = {"schedule_entries": [], "recurring_schedule_entry_occurrences": [], "assignables": []}
+
+
+def wrong_shape_fails_the_sync(app):
+    want = fill_cache(app)
+    for name, (path, _, bodies) in SECTIONS.items():
+        for body in bodies:
+            app.mock.raw = {path: (body, len(body))}
+            assert_sync_fails(app, name, want, f"{body!r} from {path}")
+
+
+def refused_section_fails_the_sync(app):
+    want = fill_cache(app)
+    for name, (path, _, _) in SECTIONS.items():
+        for status in (403, 404):
+            app.mock.refused = {path: (status, b'{"error":"Forbidden"}')}
+            assert_sync_fails(app, name, want, f"HTTP {status} from {path}")
+
+
+def pings_turned_off_pass_the_sync(app):
+    fill_cache(app)
+    app.mock.refused = {"/circles.json": (403, b'{"error":"Pings have been disabled"}')}
+    res = app.sync()
+    assert res.returncode == 0, f"a company with Pings off cannot sync: {res.stderr.strip()}"
+    assert app.cached("pings") == [], f"the cache still holds pings: {app.cached('pings')}"
+
+
+def failed_section_shows_in_the_tui(app):
+    app.open()
+    app.see("Synced just now")
+    for name in ("schedule", "people", "pings", "activity", "bookmarks"):
+        path = SECTIONS[name][0]
+        app.mock.raw = {path: (WRONG_SHAPES[0], len(WRONG_SHAPES[0]))}
+        app.refresh()
+        app.see("Sync error")
+        app.see(f"Could not load {name}")
+        app.mock.raw = {}
+        app.refresh()
+        app.see("Synced just now")
+
+
+def real_empty_answers_clear_the_cache(app):
+    fill_cache(app)
+    empty_account(app.mock)
+    res = app.sync()
+    assert res.returncode == 0, f"real empty answers failed: {res.stderr.strip()}"
+    assert json.loads(res.stdout) == {"ok": True, "projects": 0, "assignments": 0, "notifications": 0, "schedule": 0}, res.stdout
+    left = [scope for scope, held in held_scopes(app).items() if held and scope != "me"]
+    assert not left, f"the cache still holds {left}"
+
+    app.launch(BASECAMP_API_URL="http://127.0.0.1:9")
+    app.see("Sync error")
+    assert "Task 00" not in app.screen(), "the finished task came back when the API was down"
 
 
 def wrong_shape_is_not_a_list_of_accounts(app):
@@ -398,7 +471,8 @@ CHECKS = [
     comment_is_sent_once_when_the_server_hangs_up, comment_is_sent_once_when_the_reply_times_out,
     comment_with_a_cut_reply_counts_as_posted, short_body_fails_the_sync, malformed_list_fails_the_sync,
     refresh_keeps_every_page_after_a_304, bad_tool_body_keeps_that_tools_cache,
-    wrong_shape_fails_the_sync, real_empty_objects_pass_the_sync, wrong_shape_is_not_a_list_of_accounts,
+    wrong_shape_fails_the_sync, refused_section_fails_the_sync, pings_turned_off_pass_the_sync,
+    failed_section_shows_in_the_tui, real_empty_answers_clear_the_cache, wrong_shape_is_not_a_list_of_accounts,
     wrong_shape_keeps_each_tools_cache, wrong_shape_keeps_the_open_description,
 ]
 

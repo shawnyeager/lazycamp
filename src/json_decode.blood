@@ -4,16 +4,17 @@ namespace lazycamp
 
 pub fn json_is_valid(json: str) -> bool { !jd_parse(json).is_empty() }
 
-/// True for an array, or for an object that wraps one such as `{"projects": []}`.
-pub fn json_is_list(json: str) -> bool {
-    let doc = jd_parse(json)
-    if doc.is_empty() { return false }
-    let root = doc.root()
-    if !root.is_object() { return root.is_array() }
-    let it = root.fields()
-    while it.next(root) is .Some(f) { if f.value.is_array() { return true } }
-    false
+/// True for `[]`, or for an object whose `wrapper` field is `[]`. Pass "" for an endpoint that only sends a bare array.
+/// An error such as `{"errors":["maintenance"]}` or `["maintenance"]` is not an empty list.
+pub fn json_is_empty_list(json: str, wrapper: str) -> bool {
+    jd_one(json) { n =>
+        if n.is_array() { n.at(0).is_none() }
+        else if !wrapper.is_empty() && n.get(wrapper) is .Some(v) { v.is_array() && v.at(0).is_none() }
+        else { false }
+    }
 }
+/// A company can turn Pings off. Basecamp then answers 403 with this error, and the person has no Pings.
+pub fn json_says_pings_off(json: str) -> bool { jd_one(json) { n => jd_str(n, "error") == "Pings have been disabled" } }
 
 /// True for a single to-do, card, profile, or other Basecamp record. Every record has an id.
 pub fn json_is_record(json: str) -> bool { jd_one(json) { n => jd_int(n, "id") > 0 } }
@@ -722,9 +723,21 @@ test "search decoder handles array and wrapped payloads with bucket fallback" {
 }
 
 test "a cut or foreign body is not mistaken for an empty list" {
-    for json in ["", "[", "[{\"id\":1},{\"id\"", "<html>502</html>"] { assert !json_is_valid(json) && !json_is_list(json) }
-    for json in ["null", "{}", "{\"error\":\"nope\"}"] { assert json_is_valid(json) && !json_is_list(json) }
-    for json in ["[]", "{\"projects\":[]}"] { assert json_is_valid(json) && json_is_list(json) }
+    for json in ["", "[", "[{\"id\":1},{\"id\"", "<html>502</html>"] { assert !json_is_valid(json) && !json_is_empty_list(json, "projects") }
+    for json in ["null", "{}", "{\"error\":\"nope\"}"] { assert json_is_valid(json) && !json_is_empty_list(json, "projects") }
+    assert json_is_empty_list("[]", "") && json_is_empty_list("[]", "projects") && json_is_empty_list("{\"projects\":[]}", "projects")
+}
+
+test "an error that holds an array is not mistaken for an empty list" {
+    for json in ["{\"errors\":[\"maintenance\"]}", "{\"errors\":[]}", "[\"maintenance\"]", "{\"projects\":[\"maintenance\"]}", "{\"projects\":null}"] {
+        assert !json_is_empty_list(json, "projects") && !json_is_empty_list(json, "")
+    }
+    assert !json_is_empty_list("{\"projects\":[]}", "") && !json_is_empty_list("{\"projects\":[]}", "events")
+}
+
+test "only the documented refusal means Pings are off" {
+    assert json_says_pings_off("{\"error\":\"Pings have been disabled\"}")
+    for json in ["", "[]", "{}", "{\"error\":\"Forbidden\"}", "{\"errors\":[\"Pings have been disabled\"]}"] { assert !json_says_pings_off(json) }
 }
 
 test "a valid body of the wrong shape is not mistaken for an empty one" {

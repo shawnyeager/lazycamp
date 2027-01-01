@@ -189,16 +189,26 @@ priv fn ApiClient.put_one<T>(mut cli: ApiClient, path: str, body: str, decode: s
     let r = cli.put(path, body); if r.ok { .Some(decode(r.body)) } else { .None }
 }
 
+/// Lists part of a project or recording. A 404 means that part is gone, so it has no items.
 priv fn ApiClient.list_all<T>(mut cli: ApiClient, path: str, max_pages: u64, decode: str -> Vec<T>) -> Option<Vec<T>> needs { HostBridge } {
+    cli.list_pages(path, max_pages, "", true, decode)
+}
+
+/// Lists something every account has, so a 404 is a failure. `wrapper` is the key that may hold the array, or "".
+priv fn ApiClient.list_account<T>(mut cli: ApiClient, path: str, max_pages: u64, wrapper: str, decode: str -> Vec<T>) -> Option<Vec<T>> needs { HostBridge } {
+    cli.list_pages(path, max_pages, wrapper, false, decode)
+}
+
+priv fn ApiClient.list_pages<T>(mut cli: ApiClient, path: str, max_pages: u64, wrapper: str, may_be_gone: bool, decode: str -> Vec<T>) -> Option<Vec<T>> needs { HostBridge } {
     let out: Vec<T> = []; let seen: Vec<str> = []; let next = path.clone(); let page = 0u64
     while !next.is_empty() && page < max_pages {
         if seen.contains(next) { break }
         seen.push(next.clone()); page += 1
         let r = cli.get(next)
-        if r.status == 404 && !cli.account_inactive { break }
+        if may_be_gone && r.status == 404 && !cli.account_inactive { break }
         if !r.ok { return .None }
         let items = decode(r.body)
-        if items.is_empty() && r.status != 204 && !json_is_list(r.body) { cli.last_error = BAD_BODY; return .None }
+        if items.is_empty() && !json_is_empty_list(r.body, wrapper) { cli.last_error = BAD_BODY; return .None }
         out.append_move(items); next = r.next_url
     }
     .Some(move out)
@@ -222,9 +232,9 @@ pub fn ApiClient.fetch_authorization(mut cli: ApiClient) -> Option<BcAuthInfo> n
 }
 
 pub fn ApiClient.get_my_profile(mut cli: ApiClient) -> Option<BcPerson> needs { HostBridge } { cli.get_one("/my/profile.json", json_is_record, decode_person) }
-pub fn ApiClient.list_people(mut cli: ApiClient) -> Option<Vec<BcPerson>> needs { HostBridge } { cli.list_all("/people.json", MAX_PAGES, decode_people) }
+pub fn ApiClient.list_people(mut cli: ApiClient) -> Option<Vec<BcPerson>> needs { HostBridge } { cli.list_account("/people.json", MAX_PAGES, "", decode_people) }
 pub fn ApiClient.list_projects(mut cli: ApiClient, status: str) -> Option<Vec<BcProject>> needs { HostBridge } {
-    cli.list_all(if status.is_empty() || status == "active" { "/projects.json" } else { "/projects.json?status=${url_encode(status)}" }, MAX_PAGES, decode_projects)
+    cli.list_account(if status.is_empty() || status == "active" { "/projects.json" } else { "/projects.json?status=${url_encode(status)}" }, MAX_PAGES, "projects", decode_projects)
 }
 
 priv fn todos_path(base: str, completed: bool) -> str { if completed { "$base?completed=true" } else { base.clone() } }
@@ -405,12 +415,19 @@ pub fn ApiClient.list_chat_lines(mut cli: ApiClient, chat_id: i64) -> Option<Vec
 pub fn ApiClient.post_chat_line(mut cli: ApiClient, chat_id: i64, content: str, is_html: bool) -> Option<BcChatLine> needs { HostBridge } {
     cli.post_one("/chats/${chat_id}/lines.json", encode_post_chat_line(content, is_html), decode_chat_line)
 }
-pub fn ApiClient.list_pings(mut cli: ApiClient) -> Option<Vec<BcPing>> needs { HostBridge } { cli.list_all("/circles.json", 1, decode_pings) }
+pub fn ApiClient.list_pings(mut cli: ApiClient) -> Option<Vec<BcPing>> needs { HostBridge } {
+    let r = cli.get("/circles.json")
+    if r.status == 403 && json_says_pings_off(r.body) { return .Some([]) }
+    if !r.ok { return .None }
+    let pings = decode_pings(r.body)
+    if pings.is_empty() && !json_is_empty_list(r.body, "") { cli.last_error = BAD_BODY; return .None }
+    .Some(move pings)
+}
 pub fn ApiClient.create_ping(mut cli: ApiClient, person_id: i64) -> Option<BcPing> needs { HostBridge } {
     cli.post_one("/circles.json", encode_create_ping(person_id), decode_ping)
 }
 pub fn ApiClient.list_bookmarks(mut cli: ApiClient) -> Option<Vec<BcBookmark>> needs { HostBridge } {
-    cli.list_all("/my/bookmarks.json", MAX_PAGES, decode_bookmarks)
+    cli.list_account("/my/bookmarks.json", MAX_PAGES, "", decode_bookmarks)
 }
 pub fn ApiClient.set_bookmark(mut cli: ApiClient, recording_id: i64, bookmarked: bool) -> (bool, Option<BcBookmark>) needs { HostBridge } {
     if bookmarked {
@@ -483,14 +500,14 @@ pub fn ApiClient.create_boost(mut cli: ApiClient, rid: i64, emoji: str) -> Optio
 pub fn ApiClient.get_readings(mut cli: ApiClient) -> Option<Vec<BcNotification>> needs { HostBridge } { cli.get_one("/my/readings.json", json_is_readings, decode_readings) }
 pub fn ApiClient.mark_read(mut cli: ApiClient, sgids: Vec<str>) -> bool needs { HostBridge } { sgids.is_empty() || cli.put("/my/unreads.json", encode_mark_read(sgids)).ok }
 pub fn ApiClient.get_my_assignments(mut cli: ApiClient) -> Option<Vec<BcAssignment>> needs { HostBridge } { cli.get_one("/my/assignments.json", json_is_assignments, decode_assignments) }
-pub fn ApiClient.list_activity_timeline(mut cli: ApiClient) -> Option<Vec<BcActivityEvent>> needs { HostBridge } { cli.list_all("/reports/progress.json", 1, decode_activity_events) }
+pub fn ApiClient.list_activity_timeline(mut cli: ApiClient) -> Option<Vec<BcActivityEvent>> needs { HostBridge } { cli.list_account("/reports/progress.json", 1, "events", decode_activity_events) }
 pub fn ApiClient.search_recordings(mut cli: ApiClient, query: str, types: Vec<str>, bucket_id: i64) -> Option<Vec<BcSearchResult>> needs { HostBridge } {
     let q = query.trim()
     if q.is_empty() { return .Some([]) }
     let path = "/search.json?q=${url_encode(q)}"
     for t in types { if !t.is_empty() { path.push("&type_names[]=${url_encode(t)}") } }
     if bucket_id > 0 { path.push("&bucket_ids[]=${bucket_id}") }
-    cli.list_all(path, 2, decode_search_results)
+    cli.list_account(path, 2, "results", decode_search_results)
 }
 
 test "api binary http request frame encoding" {
