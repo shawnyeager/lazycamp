@@ -530,6 +530,38 @@ def auth_account_clears_a_stale_name(app):
     assert config.get("account_id") == 7 and not config.get("account_name"), f"a failed lookup saved {config}"
 
 
+def auth_token_clears_a_stale_name(app):
+    """Saving a token with an explicit account id must not keep a name that was not looked up."""
+    path = f"{app.home}/config/lazycamp/config.json"
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": [{"product": "bc3", "id": 5, "name": "Harbor"}]}
+    for name in ("LAZYCAMP_AUTH_URL", "BASECAMP_API_URL", "BASECAMP_ACCOUNT_ID"):
+        del app.env[name]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+
+    def saved():
+        with open(path) as fh:
+            return json.load(fh)
+
+    def save_token(*args, previous):
+        with open(path, "w") as fh:
+            json.dump(previous, fh)
+        return app.run("auth", "token", "tok", *args, "--api-url", app.mock.base)
+
+    res = save_token(previous={"account_id": 2, "account_name": "Old"})
+    config = saved()
+    assert res.returncode == 0 and "Saved credentials (account 5)." in res.stdout, f"a listed lookup failed: {(res.stdout + res.stderr).strip()}"
+    assert config.get("account_id") == 5 and config.get("account_name") == "Harbor", f"a listed lookup saved {config}"
+    assert config.get("api_base_url", "") != app.mock.base, f"a one-off API URL was saved: {config}"
+
+    res = save_token("7", previous={"account_id": 5, "account_name": "Harbor"})
+    config = saved()
+    assert res.returncode == 0, f"auth token tok 7 exited {res.returncode}: {(res.stdout + res.stderr).strip()}"
+    assert "Saved credentials (account 7)." in res.stdout, f"auth token tok 7 did not save: {res.stdout.strip()!r}"
+    assert config.get("account_id") == 7, f"auth token tok 7 saved {config}"
+    assert not config.get("account_name"), f"auth token tok 7 saved a name it did not look up: {config}"
+    assert config.get("api_base_url", "") != app.mock.base, f"a one-off API URL was saved: {config}"
+
+
 def one_off_api_url_is_never_saved(app):
     """`auth account` and `auth token` save the account they chose and nothing else."""
     path = f"{app.home}/config/lazycamp/config.json"
@@ -558,6 +590,8 @@ def one_off_api_url_is_never_saved(app):
                 want = {**(saved or first_run), "account_id": 1}
                 if command != ("token", "fake", "1"):  # only this form skips the account lookup
                     want["account_name"] = "Harbor"
+                else:
+                    want["account_name"] = ""
                 assert {k: config[k] for k in want} == want, f"{what} saved {config}"
 
     app.mock.statuses.clear()
@@ -655,7 +689,7 @@ CHECKS = [
     refresh_keeps_every_page_after_a_304, bad_tool_body_keeps_that_tools_cache, lost_later_page_fails_the_project,
     wrong_shape_fails_the_sync, refused_section_fails_the_sync, pings_turned_off_pass_the_sync,
     failed_section_shows_in_the_tui, real_empty_answers_clear_the_cache, wrong_shape_is_not_a_list_of_accounts,
-    auth_accounts_asks_the_api_url, auth_account_clears_a_stale_name, one_off_api_url_is_never_saved, saved_token_is_checked_at_the_api_url,
+    auth_accounts_asks_the_api_url, auth_account_clears_a_stale_name, auth_token_clears_a_stale_name, one_off_api_url_is_never_saved, saved_token_is_checked_at_the_api_url,
     requests_name_this_version, wrong_shape_keeps_each_tools_cache, wrong_shape_keeps_the_open_description,
 ]
 

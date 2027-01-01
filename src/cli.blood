@@ -238,6 +238,8 @@ priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge
                     aid = info.accounts[0].id
                     for a in info.accounts { if a.product == "bc3" { aid = a.id; if !a.name.is_empty() { store.config.account_name = a.name.clone() }; break } }
                 }
+            } else {
+                store.config.account_name = ""
             }
             let _ = save_credentials(store.platform, Credentials { access_token: tok.clone(), source: "lazycamp" })
             if aid > 0 { let _ = save_account(store.platform, aid, store.config.account_name) }
