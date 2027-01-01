@@ -274,6 +274,10 @@ test "html_to_markdown preserves mentions, headings, lists, quotes, and code" {
     assert html_to_markdown("<h2>Terms</h2><div>body</div>").contains("## Terms")
     assert markdown_to_html("## Terms\n\nbody", []).contains("<h2>Terms</h2>")
     assert markdown_to_html(html_to_markdown("<h2>Terms</h2>"), []).contains("<h2>Terms</h2>")
+    for heading in [
+        "<h2>See <a href=\"https://example.com/t\">Terms</a> and <code>v2</code></h2>", "<h3><a href=\"https://example.com/t\">Terms</a></h3>", "<h1><code>v2</code></h1>",
+    ] { assert markdown_to_html(html_to_markdown(heading), []) == heading }
+    assert html_to_markdown("<h2>Terms<bc-attachment sgid=\"s\" filename=\"a.pdf\"></bc-attachment></h2>") == "## Terms\n![a.pdf](bc-attachment:s)"
     assert md.contains("@Ada Lovelace")
     assert md.contains("[Basecamp](https://basecamp.com)")
     assert md.contains("- **First** step")

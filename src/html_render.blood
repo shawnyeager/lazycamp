@@ -177,13 +177,9 @@ pub fn html_to_markdown(html: str) -> str {
         if line.spans.is_empty() { out.push(""); continue }
         let row = ""
         if line.is_quote { row.push("> ") }
-        let all_heading = !line.is_quote && line.spans.all({ sp => sp.style == .Heading || sp.text.trim().is_empty() })
-        if all_heading {
-            let level = if line.heading_level == 0 { 1u64 } else { line.heading_level }
-            let marks = 0u64
-            while marks < level { row.push("#"); marks += 1 }
-            row.push(" ")
-        }
+        // A file, list marker or table bar inside a heading is not heading text.
+        let is_heading = line.heading_level > 0 && !line.is_quote && !line.spans.any({ sp => sp.style == .Muted || !sp.sgid.is_empty() })
+        if is_heading { row.push("${std.text.repeat("#", line.heading_level)} ") }
         for si in 0..line.spans.len() {
             let sp = line.spans[si]
             if si == 0 && sp.style == .Muted && sp.text == "\u{2022} " { row.push("- "); continue }

@@ -166,25 +166,57 @@ priv fn join_plain_hunks(hunks: Vec<Hunk>, pieces: Vec<HtmlPiece>, vis: Vec<u64>
     out
 }
 
-/// Markdown edited in `$$EDITOR` back to HTML, reusing `prev`'s own file and mention elements.
-pub fn comment_markdown_to_html(prev: str, md: str, people: Vec<BcPerson>) -> str {
+/// Markdown edited in `$$EDITOR` back to HTML for a comment, message or document, reusing `prev`'s own file and mention elements.
+/// `.Err` names a file the edit would drop.
+pub fn edited_markdown_to_html(prev: str, md: str, people: Vec<BcPerson>) -> Result<str, str> {
     let atoms = html_pieces(prev); atoms.retain { p => p.is_atom }
-    let known = people.clone()
-    for a in atoms {
-        if a.is_file() { continue }
+    let known = people.clone(); let text = md.clone()
+    for i in 0..atoms.len() {
+        let a = atoms[i]
+        if a.is_file() { mark_caption(mut text, a, caption_mark(i)); continue }
         let name = "${a.text[1..a.text.len()]}"
         if !known.any({ p => p.name.trim() == name }) { known.push(BcPerson { name: move name, attachable_sgid: a.attr("sgid") }) }
     }
-    let out = markdown_to_html(md, known)
-    for a in atoms {
-        let sgid = a.attr("sgid"); let caption = clean_label(a.attr("caption"))
-        let bare = if sgid.is_empty() { html_escape(a.text) } else { "<bc-attachment sgid=\"${html_escape(sgid)}\"></bc-attachment>" }
-        // `html_to_markdown` writes a file's caption as text after it, and the original element already holds it.
-        let captioned = "$bare ${html_escape(caption)}"
-        let found = if !sgid.is_empty() && !caption.is_empty() && out.contains(captioned) { move captioned } else { move bare }
-        if (try out.find(found)) is .Ok(at) { out = "${out[0..at]}${a.html}${out[(at + found.len())..out.len()]}" }
+    let out = markdown_to_html(text, known)
+    for i in 0..atoms.len() {
+        let a = atoms[i]; let sgid = a.attr("sgid"); let (name, caption) = a.name_and_caption(); let mark = caption_mark(i); let forms: Vec<str> = []
+        if !sgid.is_empty() {
+            let bare = "<bc-attachment sgid=\"${html_escape(sgid)}\"></bc-attachment>"
+            // The original element already holds the caption, so its mark goes too.
+            forms.push("$bare$mark"); forms.push(move bare)
+        }
+        // A refused draft has lost the placeholder, so the name in the refusal message puts the file back.
+        if sgid.is_empty() || a.is_file() { let shown = html_escape(name); forms.push("$shown$mark"); forms.push(move shown) }
+        let kept = for form in forms {
+            let .Ok(at) = (try out.find(form)) else { continue }
+            out = "${out[0..at]}${a.html}${out[(at + form.len())..out.len()]}"; break true
+        } else { false }
+        if !kept && a.is_file() { return .Err(a.text.clone()) }
+        // A mark left over sits away from the restored file, so it is the user's own text.
+        out = out.replace(mark, html_escape(caption))
     }
-    out
+    .Ok(move out)
+}
+
+/// Stands in for file `i`'s caption while Markdown is converted. U+FDD0 and U+FDD1 are noncharacters, so typed text has none.
+priv fn caption_mark(i: u64) -> str { "\u{FDD0}$i\u{FDD1}" }
+
+/// Swaps the caption `html_to_markdown` wrote after `file` in `md` for `mark`, before Markdown in it is converted and no longer matches.
+priv fn mark_caption(mut md: str, file: HtmlPiece, mark: str) {
+    let (name, caption) = file.name_and_caption()
+    if caption.is_empty() { return }
+    for before in ["](bc-attachment:${file.attr("sgid")})", name] {
+        let .Ok(at) = (try md.find("$before$caption")) else { continue }
+        let from = at + before.len()
+        md = "${md[0..from]}$mark${md[(from + caption.len())..md.len()]}"; return
+    }
+}
+
+/// An attachment's name and the caption text after it, both as `html_to_markdown` writes them.
+priv fn HtmlPiece.name_and_caption(p: HtmlPiece) -> (str, str) {
+    let line = render_rich_html(p.html, 0).get_cloned(0) ?? RichLine {}
+    let name = line.spans.get_cloned(0) ?? RichSpan { text: p.text.clone() }; let caption = line.spans.get_cloned(1) ?? RichSpan {}
+    (name.text.clone(), caption.text.clone())
 }
 
 priv fn HtmlPiece.attr(p: HtmlPiece, name: str) -> str {
