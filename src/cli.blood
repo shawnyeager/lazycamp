@@ -198,7 +198,7 @@ pub fn run_cli(move raw_args: Vec<str>, mut store: WorkspaceStore, pal: Palette)
 priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge } {
     match cli_arg(c.rest, 1) {
         "" | "status" => {
-            store.sign_in()
+            store.load_login()
             host_println(if c.json {
                 "{\"authenticated\":${if store.authenticated { "true" } else { "false" }},\"source\":${std.json.encode(store.creds.source)},\"account_id\":${store.config.account_id}}"
             } else {
@@ -207,7 +207,7 @@ priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge
             0u8
         }
         "accounts" => {
-            store.sign_in()
+            store.load_login()
             if !store.authenticated { return cli_fail("not authenticated", "run `basecamp auth login` or `lazycamp auth token`") }
             let .Some(info) = store.api.fetch_authorization() else { return cli_fail("could not list accounts", store.api.last_error) }
             if c.json { host_println(std.json.encode(info.accounts)) }
@@ -224,7 +224,7 @@ priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge
             if aid <= 0 { return cli_usage_err("lazycamp auth account <account_id>") }
             store.config.account_id = aid
             store.config.account_name = ""
-            store.sign_in()
+            store.load_login()
             if store.authenticated {
                 if store.api.fetch_authorization() is .Some(info) {
                     for a in info.accounts { if a.id == aid && !a.name.is_empty() { store.config.account_name = a.name.clone(); break } }

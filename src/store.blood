@@ -201,10 +201,17 @@ priv fn WorkspaceStore.target_account(mut s: WorkspaceStore) {
     s.api.can_refresh_cli_token = can_refresh_from_cli(s.creds)
 }
 
-/// Loads the login and the offline cache. This may run the `basecamp` CLI and call Basecamp, so offline commands must not use it.
-pub fn WorkspaceStore.sign_in(mut s: WorkspaceStore) needs { HostBridge } {
+/// Loads the login and targets the configured API without mutating config.json or loading the cache.
+pub fn WorkspaceStore.load_login(mut s: WorkspaceStore) needs { HostBridge } {
     s.creds = load_credentials(s.platform, s.config)
     s.authenticated = !s.creds.access_token.is_empty() || s.custom_api
+    s.target_account()
+}
+
+/// Loads the login, auto-discovers a default account when unset, and hydrates the offline cache.
+/// This may run the `basecamp` CLI and call Basecamp, so offline commands must not use it.
+pub fn WorkspaceStore.sign_in(mut s: WorkspaceStore) needs { HostBridge } {
+    s.load_login()
     // Auto-discover default Basecamp account when authenticated without a configured account_id
     if s.config.account_id == 0 && !s.custom_api && !s.creds.access_token.is_empty() {
         let probe = ApiClient.new(scoped_api_base(s.config), s.creds.access_token, s.config.user_agent)
