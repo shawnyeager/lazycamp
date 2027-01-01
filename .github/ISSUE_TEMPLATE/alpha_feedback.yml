@@ -1,0 +1,27 @@
+# Keeps old ?template=alpha_feedback.yml links working. Same form as feedback.yml.
+# GitHub requires a unique name for each form.
+name: Feedback (old link)
+description: Share workflow impressions, UX friction, speed notes, or missing Basecamp features
+labels: ["feedback"]
+body:
+  - type: textarea
+    id: worked
+    attributes:
+      label: What worked well?
+      placeholder: Startup speed, keyboard flow, Omarchy theme sync...
+    validations:
+      required: false
+  - type: textarea
+    id: friction
+    attributes:
+      label: What felt slow, awkward, or missing?
+      placeholder: Keybindings you expected, Basecamp tools you rely on daily...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS, terminal emulator, and Basecamp workspace size
+      placeholder: e.g. Omarchy Linux / foot / ~12 active projects
+    validations:
+      required: false
