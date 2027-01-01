@@ -31,9 +31,9 @@
 |---|---|---|---:|
 | **`lazycamp`** (Omarchy native) | **Blood `0.0.28`** | Linux `x86_64` (`2.1 MB` `.tar.gz` w/ icons) | **4.3 MB** |
 | **`lazycamp.com`** (Cosmopolitan APE) | **Blood `0.0.28`** | **Dual-arch `x86_64` + `aarch64`** (Linux, macOS, Windows, BSD + Mbed TLS 3.6.8 + CA roots) | **11.5 MB** |
-| `lazydocker` | Go | Single-arch Linux `x86_64` | 13 MB |
-| `lazygit` | Go | Single-arch Linux `x86_64` | 22 MB |
-| `basecamp` CLI | Go | Single-arch Linux `x86_64` | 51 MB |
+| `lazydocker` | Go | Single-arch Linux `x86_64` | 13.2 MB |
+| `lazygit` | Go | Single-arch Linux `x86_64` | 23.0 MB |
+| `basecamp` CLI | Go | Single-arch Linux `x86_64` | 53.2 MB |
 
 > Even the **fat dual-arch** `lazycamp.com` (packing `x86_64` + `aarch64` + statically linked Mbed TLS + Mozilla CA roots) is smaller than single-arch `lazydocker` and about half the size of `lazygit`.
 
