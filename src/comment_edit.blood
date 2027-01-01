@@ -166,8 +166,8 @@ priv fn join_plain_hunks(hunks: Vec<Hunk>, pieces: Vec<HtmlPiece>, vis: Vec<u64>
     out
 }
 
-/// Markdown edited in `$$EDITOR` back to HTML, reusing `prev`'s own file and mention elements.
-pub fn comment_markdown_to_html(prev: str, md: str, people: Vec<BcPerson>) -> str {
+/// Markdown edited in `$$EDITOR` back to HTML, reusing `prev`'s own file and mention elements. `.Err` names a file the edit would drop.
+pub fn comment_markdown_to_html(prev: str, md: str, people: Vec<BcPerson>) -> Result<str, str> {
     let atoms = html_pieces(prev); atoms.retain { p => p.is_atom }
     let known = people.clone()
     for a in atoms {
@@ -177,14 +177,23 @@ pub fn comment_markdown_to_html(prev: str, md: str, people: Vec<BcPerson>) -> st
     }
     let out = markdown_to_html(md, known)
     for a in atoms {
-        let sgid = a.attr("sgid"); let caption = clean_label(a.attr("caption"))
-        let bare = if sgid.is_empty() { html_escape(a.text) } else { "<bc-attachment sgid=\"${html_escape(sgid)}\"></bc-attachment>" }
-        // `html_to_markdown` writes a file's caption as text after it, and the original element already holds it.
-        let captioned = "$bare ${html_escape(caption)}"
-        let found = if !sgid.is_empty() && !caption.is_empty() && out.contains(captioned) { move captioned } else { move bare }
-        if (try out.find(found)) is .Ok(at) { out = "${out[0..at]}${a.html}${out[(at + found.len())..out.len()]}" }
+        let sgid = a.attr("sgid"); let caption = clean_label(a.attr("caption")); let forms: Vec<str> = []
+        if !sgid.is_empty() {
+            let bare = "<bc-attachment sgid=\"${html_escape(sgid)}\"></bc-attachment>"
+            // `html_to_markdown` writes a file's caption as text after it, and the original element already holds it.
+            if !caption.is_empty() { forms.push("$bare ${html_escape(caption)}") }
+            forms.push(move bare)
+        }
+        // A refused draft has lost the placeholder, so the name in the refusal message puts the file back.
+        if sgid.is_empty() || a.is_file() { forms.push(html_escape(a.text)) }
+        if a.is_file() && !caption.is_empty() && a.text.ends_with(" $caption") { forms.push(html_escape("${a.text[0..(a.text.len() - caption.len() - 1)]}")) }
+        let kept = for form in forms {
+            let .Ok(at) = (try out.find(form)) else { continue }
+            out = "${out[0..at]}${a.html}${out[(at + form.len())..out.len()]}"; break true
+        } else { false }
+        if !kept && a.is_file() { return .Err(a.text.clone()) }
     }
-    out
+    .Ok(move out)
 }
 
 priv fn HtmlPiece.attr(p: HtmlPiece, name: str) -> str {

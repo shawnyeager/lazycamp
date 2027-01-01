@@ -278,14 +278,69 @@ def second_q_force_quits_while_saving(api, home):
     assert time.time() - t0 < 4.0, "force quit waited for the delayed write"
 
 
+@check
+def second_ctrl_c_force_quits_while_saving(api, home):
+    t = ready(api, home)
+    api.wdelay = 8.0
+    t.key("Space", "C-c")
+    t.see("Saving 1 change before quitting", 2.0)
+    t0 = time.time()
+    t.key("C-c")
+    t.see("EXITED", 3.0)
+    assert time.time() - t0 < 4.0, "force quit waited for the delayed write"
+    t.see("1 change could not be saved")
+
+
+@check
+def editor_refuses_to_drop_an_attachment(api, home):
+    ed = f"{home}/bin/ed.sh"
+    with open(ed, "w") as fh:
+        fh.write(f"""#!/bin/sh
+if [ -e {home}/seed.md ]; then cp "$1" {home}/seed2.md; printf '\\n[Attachment: contract.pdf]\\n' >> "$1"
+else cp "$1" {home}/seed.md; printf 'All new text without file\\n' > "$1"; fi
+""")
+    os.chmod(ed, 0o755)
+    t = with_own_comment(api, home, extra_env={"VISUAL": ed})
+    t.key("C-e")
+    assert until(lambda: os.path.exists(f"{home}/seed.md")), "editor did not open"
+    time.sleep(0.5)
+    assert not puts(api), f"attachment dropped: {puts(api)}"
+    t.see("keep [Attachment: contract.pdf]")
+    t.key("C-e")
+    assert until(lambda: puts(api)), "the draft with its file named again was not sent"
+    assert "All new text without file" in open(f"{home}/seed2.md").read(), "the refused draft was lost"
+    got = puts(api)
+    assert len(got) == 1 and got[0].count(CONTRACT) == 1 and "All new text without file" in got[0], got
+
+
+@check
+def editor_keeps_a_heading_with_link_and_code(api, home):
+    ed = f"{home}/bin/ed.sh"
+    with open(ed, "w") as fh:
+        fh.write("#!/bin/sh\nsed -i 's/Please/Kindly/' \"$1\"\n")
+    os.chmod(ed, 0o755)
+    heading = '<h2>See <a href="https://example.com/t">Terms</a> and <code>v2</code></h2>'
+    t = with_own_comment(api, home, html=f"<div>Please sign</div>{heading}{CONTRACT}", extra_env={"VISUAL": ed})
+    t.key("C-e")
+    assert until(lambda: puts(api)), "editor save was not sent"
+    assert heading in puts(api)[0] and "Kindly sign" in puts(api)[0], puts(api)
+
+
+@check
+def unmatched_check_filter_fails(api, home):
+    r = flows.subprocess.run([sys.executable, os.path.abspath(__file__), flows.BIN, "no-such-check"], capture_output=True, text=True)
+    assert r.returncode == 1 and "passed" not in r.stdout, f"exit {r.returncode}: {r.stdout}{r.stderr}"
+
+
 def main():
     if not shutil.which("tmux"):
         print("tmux not found", file=sys.stderr)
         return 1
-    api, failed = flows.Api(), 0
+    api, failed, ran = flows.Api(), 0, 0
     for f in CHECKS:
         if flows.ONLY not in f.__name__:
             continue
+        ran += 1
         api.reset()
         home = tempfile.mkdtemp(prefix="bcwrite_")
         os.mkdir(f"{home}/bin")
@@ -298,6 +353,9 @@ def main():
         finally:
             flows.subprocess.run(["tmux", "-L", f"bcflow{os.getpid()}", "kill-server"], capture_output=True)
             shutil.rmtree(home, ignore_errors=True)
+    if ran == 0:
+        print(f"FAIL: no write-honesty check matches {flows.ONLY!r}", file=sys.stderr)
+        return 1
     print(f"{failed} failed" if failed else "all write-honesty checks passed")
     return 1 if failed else 0
 

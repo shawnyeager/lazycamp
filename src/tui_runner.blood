@@ -649,6 +649,9 @@ priv fn prepare_editor_req(
 
 priv fn open_direct_editor(mut ui: UiState, store: WorkspaceStore, today: Today, now_ms: i64) -> UiEffect {
     if block_write(mut ui, store, now_ms) { return UiEffect {} }
+    if ui.saved_editor_mode == .EditComment && selected_item(ui, store, today) is .Some(it) && it.recording_id == ui.saved_editor_parent_id {
+        return UiEffect { editor: prepare_editor_req(mut ui, store, .EditComment, ui.saved_editor_target_id, it.recording_id, 0, true, "", false, now_ms) }
+    }
     if ui.scope == .Project {
         match active_project_tool(ui, store) {
             .Messages => {
@@ -1986,9 +1989,16 @@ pub fn apply_editor_result(
             ui.compose_vault_id = req.vault_id; ui.compose_is_root_vault = req.is_root_vault
             if saved_draft_matches(ui, req.mode, req.target_id, req.project_id) { clear_saved_editor_draft(mut ui) }
             if req.mode == .EditComment {
-                let html = comment_markdown_to_html(comment_html(store, req.parent_id, req.target_id), clean, store.people)
-                // The newline marks Markdown: a failed save must reopen in the editor, since the inline composer edits plain text.
-                return queue_comment_edit(mut ui, mut store, req.parent_id, req.target_id, html, "$clean\n", now_ms)
+                let prev = comment_html(store, req.parent_id, req.target_id)
+                match comment_markdown_to_html(prev, clean, store.people) {
+                    // The newline marks Markdown: a failed save must reopen in the editor, since the inline composer edits plain text.
+                    .Ok(html) => return queue_comment_edit(mut ui, mut store, req.parent_id, req.target_id, html, "$clean\n", now_ms)
+                    .Err(file) => {
+                        save_editor_draft(mut ui, req.mode, req.target_id, req.parent_id, req.vault_id, req.is_root_vault, req.project_id, clean)
+                        ui.set_toast(.Warn, "Not saved: keep $file in the text — draft kept (Ctrl+E to reopen)", now_ms)
+                        return UiEffect {}
+                    }
+                }
             }
             build_compose_mutation(mut ui, mut store, req.mode, req.target_id, clean, today, now_ms)
         }
@@ -2583,9 +2593,10 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
             for ev in events {
                 if ui.force_quit { break }
                 if !ui.running {
-                    if ev is .Key { code, kind, .. } {
+                    if ev is .Key { code, mods, kind, .. } {
                         if kind == terminal.KEY_RELEASE { continue }
-                        if code == 'q' { ui.force_quit = true; dirty = true }
+                        let ctrl_c = (mods & terminal.MOD_CTRL) != 0 && (code == 'c' || code == 'C')
+                        if code == 'q' || ctrl_c { ui.force_quit = true; dirty = true }
                     }
                     continue
                 }
@@ -2623,7 +2634,7 @@ pub fn run_tui(mut store: WorkspaceStore, palette: Palette, opts: TuiOpts) -> u8
         }
 
         std.sync.Channel.close(mut_ch)
-        // A lost terminal or a second q leaves with writes still queued. Each remaining write is otherwise bounded by the API timeout.
+        // A lost terminal, a second q or Ctrl+C leaves with writes still queued. Each remaining write is otherwise bounded by the API timeout.
         let unsaved = if ui.force_quit { ui.pending_writes } else { 0u64 }
         while !ui.force_quit && ui.pending_writes > 0 {
             let .Ok(tagged) = (try rep_ch.recv()) else { break }

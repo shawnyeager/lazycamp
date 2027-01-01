@@ -8,6 +8,10 @@ priv fn edited(html: str, text: str) -> str {
     match edit_comment_html(html, text, people) { .Ok(h) => h, .Err(e) => "refused: $e" }
 }
 
+priv fn from_editor(html: str, md: str) -> str {
+    match comment_markdown_to_html(html, md, []) { .Ok(h) => h, .Err(e) => "refused: $e" }
+}
+
 test "an unchanged comment edit returns the same HTML" {
     let samples = [
         "<div>Hi&nbsp;<b>there</b>,<br><br>all &amp; sundry </div>\n<ul>\n<li>x</li>\n<li>y</li></ul>",
@@ -36,9 +40,18 @@ test "a comment edit keeps files and lets a mention go" {
 
 test "an editor round trip keeps the original file and mention elements" {
     let html = "<div>See ${DAN}</div>${PDF}<div>thanks</div>"
-    let out = comment_markdown_to_html(html, html_to_markdown(html).replace("thanks", "cheers"), [])
+    let out = from_editor(html, html_to_markdown(html).replace("thanks", "cheers"))
     assert out.contains(DAN) && out.contains(PDF) && out.contains("cheers")
     assert !out.replace(PDF, "").contains("Signed")
     let no_sgid = "<div>x</div><bc-attachment filename=\"b.pdf\"></bc-attachment>"
-    assert comment_markdown_to_html(no_sgid, html_to_markdown(no_sgid), []).contains("<bc-attachment filename=\"b.pdf\"></bc-attachment>")
+    assert from_editor(no_sgid, html_to_markdown(no_sgid)).contains("<bc-attachment filename=\"b.pdf\"></bc-attachment>")
+}
+
+test "an editor save refuses to drop a file and takes it back by name" {
+    let html = "<div>See ${DAN}</div>${PDF}"
+    assert from_editor(html, "All new text") == "refused: [Attachment: a.pdf] Signed"
+    assert from_editor(html, "New [Attachment: a.pdf] Signed") == "<div>New ${PDF}</div>"
+    assert from_editor(html, "New [Attachment: a.pdf] ok") == "<div>New ${PDF} ok</div>"
+    assert from_editor("${PDF}${PDF}", "![a.pdf](bc-attachment:s-pdf)") == "refused: [Attachment: a.pdf] Signed"
+    assert from_editor("<div>See ${DAN}</div>", "All new text") == "<div>All new text</div>"
 }
