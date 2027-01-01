@@ -103,4 +103,4 @@ If something fails inside the TUI (unexpected HTTP status, slow endpoint, or fai
 LAZYCAMP_LOG=/tmp/lazycamp.log lazycamp
 ```
 
-Then open a [Bug Report](https://github.com/shawnyeager/lazycamp/issues/new?template=bug_report.yml) or share impressions via the [Feedback form](https://github.com/shawnyeager/lazycamp/issues/new?template=alpha_feedback.yml).
+Then open a [Bug Report](https://github.com/shawnyeager/lazycamp/issues/new?template=bug_report.yml) or share impressions via the [Feedback form](https://github.com/shawnyeager/lazycamp/issues/new?template=feedback.yml).
