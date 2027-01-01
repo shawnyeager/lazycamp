@@ -5,7 +5,7 @@ Serves the built artifacts in dist/ from a local HTTPS mock. Each check runs in 
 every connection to that mock, so nothing is downloaded from GitHub. A fake token keeps lazycamp off Basecamp.
 
 Usage: scripts/test-install.py [check-name-filter]
-Needs Linux x86_64, curl, openssl, and both artifacts (`make all`).
+Needs Linux x86_64, curl, openssl, and both artifacts (`make all`). `make test-install` rebuilds them first.
 """
 import contextlib
 import hashlib
@@ -77,20 +77,23 @@ class Release:
 
 
 class Box:
-    """An empty HOME and install directory."""
+    """An empty HOME and install directory. With bin_name=None, install.sh picks its default directory."""
 
-    def __init__(self, tmp, release, bin_name="bin"):
-        self.home, self.bin = f"{tmp}/home", f"{tmp}/{bin_name}"
+    def __init__(self, tmp, release, bin_name="bin", home_name="home"):
+        self.home = f"{tmp}/{home_name}"
+        self.bin = f"{tmp}/{bin_name}" if bin_name else f"{self.home}/.local/bin"
         self.cmd = f"{self.bin}/lazycamp"
         os.makedirs(self.home)
         with open(f"{self.home}/.curlrc", "w") as f:
             f.write(f'insecure\nnoproxy = "*"\nconnect-to = "::127.0.0.1:{release.port}"\n')
         self.env = {"HOME": self.home, "PATH": "/usr/bin:/bin", "BASECAMP_TOKEN": "fake-token",
                     "BASECAMP_ACCOUNT_ID": "1", "BASECAMP_API_URL": "http://127.0.0.1:9"}
+        self.install_env = {**self.env, "LAZYCAMP_BIN_DIR": self.bin} if bin_name else self.env
 
     def install(self, *args, ok=True, cwd=None, bin_dir=None):
+        env = {**self.install_env, "LAZYCAMP_BIN_DIR": bin_dir} if bin_dir else self.install_env
         r = subprocess.run(["/bin/sh", f"{ROOT}/scripts/install.sh", *args], cwd=cwd or self.home, text=True,
-                           capture_output=True, env={**self.env, "LAZYCAMP_BIN_DIR": bin_dir or self.bin})
+                           capture_output=True, env=env)
         assert (r.returncode == 0) == ok, f"install exit={r.returncode}\n{r.stdout}{r.stderr}"
         return r.stdout + r.stderr
 
@@ -244,6 +247,24 @@ def forced_native_fails_without_falling_back(tmp, release):
     assert "the native binary does not run on this system; use --ape instead" in out, out
     assert os.listdir(box.bin) == [], os.listdir(box.bin)
     assert not any(h.endswith("lazycamp.com") for h in release.hits), release.hits
+
+
+@check
+def bundle_has_the_current_omarchy_installer(tmp, release):
+    with tarfile.open(fileobj=io.BytesIO(release.assets[f"{BUNDLE}.tar.gz"])) as tar:
+        packed = tar.extractfile(f"{BUNDLE}/install-omarchy.sh").read()
+    assert packed == read(f"{ROOT}/scripts/install-omarchy.sh"), "stale bundle: run `make omarchy`"
+
+
+@check
+def native_in_the_default_directory_quotes_the_desktop_entry(tmp, release):
+    for args in (["--native"], []):
+        box = Box(f"{tmp}/{len(args)}", release, bin_name=None, home_name="o'brien home")
+        box.install(*args)
+        assert box.build() == "native"
+        entry = read(f"{box.home}/.local/share/applications/lazycamp.desktop").decode()
+        line = next(line for line in entry.splitlines() if line.startswith("Exec="))
+        assert line.endswith(f'"{box.cmd}"'), line
 
 
 def main():
