@@ -23,6 +23,8 @@ CONTRACT = ('<bc-attachment sgid="sgid-contract" content-type="application/pdf" 
 DAN = ('<bc-attachment sgid="sgid-dan" content-type="application/vnd.basecamp.mention">'
        '<figure><figcaption>Dan Departed</figcaption></figure></bc-attachment>')
 RICH = f'<div>Please <strong>sign</strong> the <a href="https://example.com/c">contract</a>, {DAN}</div><h2>Terms</h2>{CONTRACT}'
+STAR = CONTRACT.replace("Signed copy", "Q1 *final*")
+STARRED = f"<div>Please sign</div>{STAR}"
 DOC_FILES = re.findall(r"<bc-attachment.*?</bc-attachment>", flows.doc(401, "")["content"])
 CHECKS = []
 
@@ -344,20 +346,22 @@ def drop_then_name_files(home, title, names):
 else cp "$1" {home}/seed.md; printf '{title}\\n\\nAll new text without file\\n' > "$1"; fi""")
 
 
-def open_doc(api, home, env):
+def open_doc(api, home, env, html=None, shows="[Attachment: map.png]"):
+    if html:
+        api.routes["/vaults/40/documents.json"][1]["content"] = html
     t = ready(api, home, extra_env=env)
     t.project(1)
     t.pick("Root doc 01")
-    t.see("[Attachment: map.png]")
+    t.see(shows)
     return t
 
 
-def open_message(api, home, env):
+def open_message(api, home, env, html=RICH):
     for tool in api.routes["/projects.json"][0]["dock"]:
         if tool["name"] == "message_board":
             tool["enabled"] = True
     api.routes["/message_boards/80/messages.json"] = [
-        {"id": 801, "subject": "Contract ready", "content": RICH, "creator": ME, "created_at": "2026-01-10T03:00:00Z"}]
+        {"id": 801, "subject": "Contract ready", "content": html, "creator": ME, "created_at": "2026-01-10T03:00:00Z"}]
     t = ready(api, home, extra_env=env)
     t.project(7)
     t.see("Contract ready")
@@ -430,6 +434,31 @@ def message_editor_keeps_the_original_file(api, home):
     t.key("d")
     t.see("Saved contract.pdf")
     assert t.saved() == {"contract.pdf": flows.BLOB}, list(t.saved())
+
+
+def saves_a_markdown_caption_once(api, t, path):
+    t.key("C-e")
+    assert until(lambda: sent(api, path)), "editor save was not sent"
+    want = f"<div>Kindly sign<br>{STAR}</div>"
+    assert sent(api, path) == [want], f"\n got {sent(api, path)}\nwant {want}"
+
+
+@check
+def comment_editor_does_not_repeat_a_markdown_caption(api, home):
+    t = with_own_comment(api, home, html=STARRED, extra_env=editor(home, "sed -i 's/Please/Kindly/' \"$1\""))
+    saves_a_markdown_caption_once(api, t, "/comments/77.json")
+
+
+@check
+def message_editor_does_not_repeat_a_markdown_caption(api, home):
+    t = open_message(api, home, editor(home, "sed -i 's/Please/Kindly/' \"$1\""), html=STARRED)
+    saves_a_markdown_caption_once(api, t, "/messages/801.json")
+
+
+@check
+def document_editor_does_not_repeat_a_markdown_caption(api, home):
+    t = open_doc(api, home, editor(home, "sed -i 's/Please/Kindly/' \"$1\""), html=STARRED, shows="[Attachment: contract.pdf]")
+    saves_a_markdown_caption_once(api, t, "/documents/401.json")
 
 
 @check
