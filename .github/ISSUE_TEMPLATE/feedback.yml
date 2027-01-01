@@ -1,6 +1,6 @@
-name: Alpha / Beta Feedback
+name: Feedback
 description: Share workflow impressions, UX friction, speed notes, or missing Basecamp features
-labels: ["feedback", "alpha"]
+labels: ["feedback"]
 body:
   - type: textarea
     id: worked

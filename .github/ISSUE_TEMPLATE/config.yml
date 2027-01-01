@@ -1,6 +1,6 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Alpha & Beta Testing Guide
+  - name: Testing Guide
     url: https://github.com/shawnyeager/lazycamp/blob/master/TESTING.md
     about: 5-minute install, safe --read-only testing checklist, and known limitations
   - name: Security Vulnerability Report
