@@ -13,7 +13,7 @@
   <a href="https://blood.so"><img src="https://img.shields.io/badge/built_with-Blood_0.0.28-c92a3e.svg" alt="Built with Blood 0.0.28"></a>
   <a href="https://madewithblood.com/p/shawnyeager/lazycamp"><img src="https://img.shields.io/badge/showcase-madewithblood.com-8b1e2d.svg" alt="Made with Blood"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.2.0-orange.svg" alt="v0.2.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v1.0.0-brightgreen.svg" alt="v1.0.0"></a>
   <a href="TESTING.md"><img src="https://img.shields.io/badge/testing-guide-green.svg" alt="Testing Guide"></a>
 </p>
 
@@ -111,7 +111,7 @@ lazycamp                       # full interactive cockpit
 lazycamp --theme blood         # obsidian & crimson built-in Blood theme
 ```
 
-`v0.2.0` is the current release and is still pre-1.0. New here? Start with `--read-only` and the 5-minute **[TESTING.md](TESTING.md)** guide.
+New here? Start with `--read-only` and the 5-minute **[TESTING.md](TESTING.md)** guide.
 
 ---
 

@@ -2,12 +2,30 @@
 
 All notable changes to **lazycamp** will be documented in this file.
 
-## [Unreleased]
+## [1.0.0] - 2027-01-01
+
+First stable `1.0.0` release of **lazycamp** — focused on data safety, honest HTTP/cache behavior, reliable auth recovery, direct-exec APE installation, and a fail-closed verification gate.
 
 ### Fixed
-- `package.blood` now declares `0.2.0`, matching `lazycamp version`.
-- README, testing guide, and release notes template no longer call the current release an alpha. Known limitations list only what is still missing: uploads, downloads over 32 MB, and replying to Email Forwards.
-- Contributor and design docs give the current tmux flow count (51).
+- **TUI write & editor safety**:
+  - Inline and `$EDITOR` edits of comments, messages, and documents now refuse saves that drop existing `<bc-attachment>` files, preserve original attachment metadata (keeping files downloadable), keep `<h2>` headings with inline links/code intact, and prevent Markdown captions from duplicating on round-trip.
+  - Quitting (`q`) waits to flush queued writes and stays open if a write fails; a second `q` or `Ctrl+C` force-quits a stalled save.
+  - Signed-out write and download actions fail cleanly without modifying local state or claiming success.
+- **HTTP, pagination & cache honesty**:
+  - Mutations (`POST`/`PUT`) are never blindly retried after a dropped connection or timeout, preventing duplicate comments/items.
+  - `200` responses with unexpected JSON shapes (e.g., maintenance/error objects) are rejected across both single-item (`get_one`) and list endpoints, preserving the existing offline cache and surfacing sync errors in the TUI and CLI (`sync` exits non-zero).
+  - Real empty API responses now properly clear stale cached items; `404`s on later pagination pages fail cleanly instead of truncating lists; `304` refreshes preserve multi-page caches.
+- **Auth recovery & CLI isolation**:
+  - Offline commands (`version`, `--help`, `platform`, `auth logout`) never spawn `basecamp` or hit the network.
+  - Stale saved tokens recover automatically via `basecamp-cli` on startup (`401`/`404`/unusable response) and on later `401`s in both CLI and open TUI sessions, honoring `--api-url` and `--account`.
+  - One-off `--api-url` and `BASECAMP_API_URL` overrides are never persisted to `config.json`; read-only `auth status`/`auth accounts` do not mutate `config.json`; `auth account` and `auth token` clear stale `account_name` values when a lookup is skipped or misses.
+  - Stock `User-Agent` now tracks the current release version (`lazycamp/1.0.0`) while preserving custom configured values.
+- **Installers & Cosmopolitan APE launch**:
+  - Both `scripts/install.sh --ape` and `scripts/install-omarchy.sh ape` install a direct-exec launcher alongside `lazycamp.com` so desktop entries and direct `execve` start cleanly without `Exec format error`.
+  - Desktop entry `Exec` paths are properly quoted/escaped for `$HOME` directories containing spaces or special characters; installing native over APE cleans up the leftover `lazycamp.com`.
+- **Verification & release tooling**:
+  - Added GitHub Actions CI (`.github/workflows/verify.yml`) and made `scripts/verify-all.sh` fail closed on missing tools, running HTTP honesty, TUI write-honesty, auth recovery, and installer test suites across native and APE builds.
+  - `scripts/release.sh` now prints artifact sizes in SI MB matching `README.md`, `ROADMAP.md`, and `docs/ARCHITECTURE.md`; `package.blood` version matches `lazycamp version`.
 
 ## [0.2.0] - 2026-12-30
 

@@ -24,7 +24,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            binutils bzip2 clang file python3 qemu-user-static tmux unzip zip
+            binutils bzip2 clang curl file openssl python3 qemu-user-static tmux unzip zip
 
       - name: Cache toolchains
         uses: actions/cache@v6

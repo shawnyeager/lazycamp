@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Package and publish a lazycamp GitHub release (-alpha, -beta, and -rc tags are marked --prerelease).
 # Usage:
-#   ./scripts/release.sh v0.2.0 [--draft] [--skip-verify] [--dry-run]
+#   ./scripts/release.sh v1.0.0 [--draft] [--skip-verify] [--dry-run]
 # --dry-run prints the release notes and exits before it tags, pushes, or uploads.
 set -euo pipefail
 

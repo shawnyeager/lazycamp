@@ -2,7 +2,7 @@
 # Universal installer for lazycamp (Omarchy Linux, generic Linux, macOS, BSD).
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts/install.sh | sh
-#   LAZYCAMP_VERSION=v0.2.0 sh install.sh [--ape | --native]
+#   LAZYCAMP_VERSION=v1.0.0 sh install.sh [--ape | --native]
 set -eu
 
 REPO="${LAZYCAMP_REPO:-shawnyeager/lazycamp}"
