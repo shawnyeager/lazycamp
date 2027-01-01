@@ -23,6 +23,8 @@ BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else f"{ROOT}/dist/lazyca
 ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
 CLIENT_TIMEOUT_S = 15
 COMMENTS = "/recordings/1000/comments.json"
+# Valid JSON that no single-object endpoint sends.
+WRONG_SHAPES = [b'{"error":"maintenance"}', b"[]", b"{}", b"null"]
 
 
 def tool(i, name, title, position):
@@ -49,9 +51,12 @@ def routes():
         "/my/profile.json": {"id": 1, "name": "Ada Tester"},
         "/my/assignments.json": {"priorities": [], "non_priorities": [todo(1000, "Task 00", 20)]},
         "/my/readings.json": {"unreads": [], "reads": []},
+        "/reports/schedules/upcoming.json": {"schedule_entries": [{"id": 500, "summary": "Standup", "starts_at": "2027-01-04T15:00:00Z"}],
+                                             "recurring_schedule_entry_occurrences": [], "assignables": []},
         "/projects.json": projects(),
-        "/todos/1000.json": todo(1000, "Task 00", 20),
+        "/todos/1000.json": {**todo(1000, "Task 00", 20), "description": "<p>Body of task zero</p>"},
         "/todosets/10.json": {"id": 10}, "/todosets/11.json": {"id": 11},
+        "/todosets/10/hill.json": {"enabled": True, "dots": [{"id": 20, "label": "Launch", "position": 40}]},
         "/todosets/10/todolists.json": [{"id": 20, "title": "Launch", "completed_ratio": "0/1"}],
         "/todosets/11/todolists.json": [{"id": 22, "title": "Reading", "completed_ratio": "0/1"}],
         "/todolists/20/todos.json": [todo(3002, "Direct todo", 20)],
@@ -150,8 +155,11 @@ class App:
         self.tmux("kill-server")
         shutil.rmtree(self.home, ignore_errors=True)
 
+    def run(self, *args):
+        return subprocess.run([*self.cmd, *args], env=self.env, capture_output=True, text=True, timeout=60)
+
     def sync(self):
-        return subprocess.run([*self.cmd, "sync", "--json"], env=self.env, capture_output=True, text=True, timeout=60)
+        return self.run("sync", "--json")
 
     def cached(self, scope):
         try:
@@ -303,10 +311,95 @@ def bad_tool_body_keeps_that_tools_cache(app):
     assert held() == (want[0], [], want[2]), f"a real empty list was not stored: {held()}"
 
 
+def wrong_shape_fails_the_sync(app):
+    sections = {"assignments": "/my/assignments.json", "notifications": "/my/readings.json", "profile": "/my/profile.json"}
+    scopes = ["assignments", "notifications", "me", "schedule", "projects"]
+    app.mock.routes["/my/readings.json"]["reads"] = [{"id": 1, "title": "Old note"}]
+    assert app.sync().returncode == 0
+    want = {scope: app.cached(scope) for scope in scopes}
+    assert all(want.values()), f"the first sync left a scope empty: {want}"
+    for body in WRONG_SHAPES:
+        for name, path in sections.items():
+            app.mock.raw = {path: (body, len(body))}
+            res = app.sync()
+            assert res.returncode != 0, f"{body!r} from {path} was read as an empty answer: {res.stdout.strip()}"
+            assert f"{name} (" in res.stderr, f"the error does not name {name}: {res.stderr.strip()}"
+            held = {scope: app.cached(scope) for scope in scopes}
+            assert held == want, f"{body!r} from {path} changed the cache to {held}"
+        # A failed schedule does not fail the sync, so the kept count is what shows it was not emptied.
+        app.mock.raw = {"/reports/schedules/upcoming.json": (body, len(body))}
+        res = app.sync()
+        assert res.returncode != 0 or json.loads(res.stdout)["schedule"] == 1, f"{body!r} emptied the schedule: {res.stdout.strip()}"
+        assert app.cached("schedule") == want["schedule"], f"{body!r} changed the cached schedule"
+
+
+def real_empty_objects_pass_the_sync(app):
+    app.mock.routes["/my/assignments.json"] = {"priorities": [], "non_priorities": []}
+    app.mock.routes["/my/readings.json"] = {"unreads": [], "reads": []}
+    app.mock.routes["/reports/schedules/upcoming.json"] = {"schedule_entries": [], "recurring_schedule_entry_occurrences": [], "assignables": []}
+    res = app.sync()
+    assert res.returncode == 0, f"real empty objects failed: {res.stderr.strip()}"
+    assert json.loads(res.stdout) == {"ok": True, "projects": 20, "assignments": 0, "notifications": 0, "schedule": 0}, res.stdout
+
+
+def wrong_shape_is_not_a_list_of_accounts(app):
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": []}
+    assert app.run("auth", "accounts", "--json").returncode == 0, "a real empty account list failed"
+    for body in WRONG_SHAPES:
+        app.mock.raw = {"/authorization.json": (body, len(body))}
+        res = app.run("auth", "accounts", "--json")
+        assert res.returncode != 0, f"{body!r} was read as an empty account list: {res.stdout.strip()}"
+
+
+def wrong_shape_keeps_each_tools_cache(app):
+    def held():
+        pc = app.cached("proj:100")
+        return {"/card_tables/60.json": [k["title"] for c in pc["card_tables"] if c["tool_id"] == 60 for col in c["table"]["columns"] for k in col["cards"]],
+                "/todosets/10.json": [t["content"] for s in pc["todo_sets"] if s["tool_id"] == 10 for t in s["todos"]],
+                "/todosets/10/hill.json": [d["label"] for d in pc["hill_chart"]["dots"]]}
+
+    app.mock.routes["/todosets/10.json"]["todos_count"] = 1
+    app.mock.routes["/buckets/100/todosets/10/todos.json"] = [todo(3001, "Loose todo", 10)]
+    app.open()
+    app.open_project()
+    app.key("]", "]", "]")
+    app.see("Main card")
+    want = {"/card_tables/60.json": ["Main card"], "/todosets/10.json": ["Loose todo", "Direct todo"], "/todosets/10/hill.json": ["Launch"]}
+    assert held() == want, held()
+    for path in want:
+        for body in WRONG_SHAPES:
+            app.mock.raw = {path: (body, len(body))}
+            app.refresh()
+            assert held() == want, f"{body!r} from {path} changed the cache to {held()}"
+            screen = app.screen()
+            assert "Main card" in screen, f"{body!r} from {path} took the card off the screen"
+            assert "Synced just now" not in screen, f"{body!r} from {path} was reported as a good sync"
+        app.mock.raw = {}
+        app.refresh()
+        app.see("Synced just now")
+
+    app.mock.routes["/card_tables/60.json"] = {"id": 60, "title": "Board 60", "lists": []}
+    app.refresh()
+    app.see("Synced just now")
+    assert held() == {**want, "/card_tables/60.json": []}, f"a real empty card table was not stored: {held()}"
+    assert "Main card" not in app.screen(), "a real empty card table left the old card on screen"
+
+
+def wrong_shape_keeps_the_open_description(app):
+    app.open()
+    app.see("Body of task zero")
+    for body in WRONG_SHAPES:
+        app.mock.raw = {"/todos/1000.json": (body, len(body))}
+        app.refresh()
+        assert "Body of task zero" in app.screen(), f"{body!r} wiped the description"
+
+
 CHECKS = [
     comment_is_sent_once_when_the_server_hangs_up, comment_is_sent_once_when_the_reply_times_out,
     comment_with_a_cut_reply_counts_as_posted, short_body_fails_the_sync, malformed_list_fails_the_sync,
     refresh_keeps_every_page_after_a_304, bad_tool_body_keeps_that_tools_cache,
+    wrong_shape_fails_the_sync, real_empty_objects_pass_the_sync, wrong_shape_is_not_a_list_of_accounts,
+    wrong_shape_keeps_each_tools_cache, wrong_shape_keeps_the_open_description,
 ]
 
 

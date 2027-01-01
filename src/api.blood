@@ -173,8 +173,12 @@ priv fn ApiClient.download_once(cli: ApiClient, url: str, req: DownloadReq) -> D
 priv const MAX_PAGES: u64 = 100
 priv const BAD_BODY: str = "Basecamp sent an unreadable response"
 
-priv fn ApiClient.get_one<T>(mut cli: ApiClient, path: str, decode: str -> T) -> Option<T> needs { HostBridge } {
-    let r = cli.get(path); if r.ok { .Some(decode(r.body)) } else { .None }
+/// `fits` rejects a body that parses but is not this endpoint's shape, which `decode` would turn into an empty value.
+priv fn ApiClient.get_one<T>(mut cli: ApiClient, path: str, fits: str -> bool, decode: str -> T) -> Option<T> needs { HostBridge } {
+    let r = cli.get(path)
+    if !r.ok { return .None }
+    if !fits(r.body) { cli.last_error = BAD_BODY; return .None }
+    .Some(decode(r.body))
 }
 
 priv fn ApiClient.post_one<T>(mut cli: ApiClient, path: str, body: str, decode: str -> T) -> Option<T> needs { HostBridge } {
@@ -211,13 +215,13 @@ priv fn ApiClient.list_chat_at(mut cli: ApiClient, path: str) -> Option<Vec<BcCh
 pub fn ApiClient.fetch_authorization(mut cli: ApiClient) -> Option<BcAuthInfo> needs { HostBridge } {
     if host_env("LAZYCAMP_AUTH_URL") is .Some(raw) {
         let url = raw.trim()
-        if !url.is_empty() { return cli.get_one(url, decode_auth_info) }
+        if !url.is_empty() { return cli.get_one(url, json_is_auth_info, decode_auth_info) }
     }
-    if cli.get_one("https://3.basecampapi.com/authorization.json", decode_auth_info) is .Some(a) { return .Some(move a) }
-    cli.get_one("https://launchpad.37signals.com/authorization.json", decode_auth_info)
+    if cli.get_one("https://3.basecampapi.com/authorization.json", json_is_auth_info, decode_auth_info) is .Some(a) { return .Some(move a) }
+    cli.get_one("https://launchpad.37signals.com/authorization.json", json_is_auth_info, decode_auth_info)
 }
 
-pub fn ApiClient.get_my_profile(mut cli: ApiClient) -> Option<BcPerson> needs { HostBridge } { cli.get_one("/my/profile.json", decode_person) }
+pub fn ApiClient.get_my_profile(mut cli: ApiClient) -> Option<BcPerson> needs { HostBridge } { cli.get_one("/my/profile.json", json_is_record, decode_person) }
 pub fn ApiClient.list_people(mut cli: ApiClient) -> Option<Vec<BcPerson>> needs { HostBridge } { cli.list_all("/people.json", MAX_PAGES, decode_people) }
 pub fn ApiClient.list_projects(mut cli: ApiClient, status: str) -> Option<Vec<BcProject>> needs { HostBridge } {
     cli.list_all(if status.is_empty() || status == "active" { "/projects.json" } else { "/projects.json?status=${url_encode(status)}" }, MAX_PAGES, decode_projects)
@@ -228,7 +232,7 @@ priv fn todos_path(base: str, completed: bool) -> str { if completed { "$base?co
 pub fn ApiClient.list_todoset_todos(mut cli: ApiClient, proj: BcProject, tool: BcDockTool, completed: bool) -> Option<(Vec<BcTodoList>, Vec<BcTodo>)> needs { HostBridge, std.tasks.Tasks } {
     let ts_opt: Option<BcTodoSet> = .None; let tl_opt: Option<Vec<BcTodoList>> = .None
     scope {
-        let t_ts = fork { let c = cli.fork_child_for("/todosets/${tool.id}"); let r = c.get_one("/todosets/${tool.id}.json", decode_todoset); (move r, move c) }
+        let t_ts = fork { let c = cli.fork_child_for("/todosets/${tool.id}"); let r = c.get_one("/todosets/${tool.id}.json", json_is_record, decode_todoset); (move r, move c) }
         let t_tl = fork { let c = cli.fork_child_for("/todosets/${tool.id}/todolists"); let r = c.list_all("/todosets/${tool.id}/todolists.json", MAX_PAGES, decode_todolists); (move r, move c) }
         let (r_ts, a_ts) = std.tasks.Task.join_ok(move t_ts)
         let (r_tl, a_tl) = std.tasks.Task.join_ok(move t_tl)
@@ -306,10 +310,10 @@ pub fn ApiClient.list_todoset_todos(mut cli: ApiClient, proj: BcProject, tool: B
     .Some((move out_lists, move out_todos))
 }
 
-pub fn ApiClient.get_todo(mut cli: ApiClient, id: i64) -> Option<BcTodo> needs { HostBridge } { cli.get_one("/todos/${id}.json", decode_todo) }
-pub fn ApiClient.get_document(mut cli: ApiClient, id: i64) -> Option<BcDocument> needs { HostBridge } { cli.get_one("/documents/${id}.json", decode_document) }
-pub fn ApiClient.get_message(mut cli: ApiClient, id: i64) -> Option<BcMessage> needs { HostBridge } { cli.get_one("/messages/${id}.json", decode_message) }
-pub fn ApiClient.get_upload(mut cli: ApiClient, id: i64) -> Option<BcUpload> needs { HostBridge } { cli.get_one("/uploads/${id}.json", decode_upload) }
+pub fn ApiClient.get_todo(mut cli: ApiClient, id: i64) -> Option<BcTodo> needs { HostBridge } { cli.get_one("/todos/${id}.json", json_is_record, decode_todo) }
+pub fn ApiClient.get_document(mut cli: ApiClient, id: i64) -> Option<BcDocument> needs { HostBridge } { cli.get_one("/documents/${id}.json", json_is_record, decode_document) }
+pub fn ApiClient.get_message(mut cli: ApiClient, id: i64) -> Option<BcMessage> needs { HostBridge } { cli.get_one("/messages/${id}.json", json_is_record, decode_message) }
+pub fn ApiClient.get_upload(mut cli: ApiClient, id: i64) -> Option<BcUpload> needs { HostBridge } { cli.get_one("/uploads/${id}.json", json_is_record, decode_upload) }
 pub fn ApiClient.create_todo_step(mut cli: ApiClient, todo_id: i64, title: str) -> Option<BcSubtask> needs { HostBridge } {
     cli.post_one("/recordings/${todo_id}/subtasks.json", encode_create_step(title), decode_subtask)
 }
@@ -330,6 +334,7 @@ pub fn ApiClient.get_hill_chart(mut cli: ApiClient, todoset_id: i64) -> Option<B
     let r = cli.get("/todosets/${todoset_id}/hill.json")
     if r.status == 404 && !cli.account_inactive { return .Some(BcHillChart {}) }
     if !r.ok { return .None }
+    if !json_is_hill_chart(r.body) { cli.last_error = BAD_BODY; return .None }
     let hc = decode_hill_chart(r.body); if hc.todoset_id == 0 { hc.todoset_id = todoset_id }; .Some(move hc)
 }
 pub fn ApiClient.update_hill_chart(mut cli: ApiClient, ts_id: i64, dots: Vec<BcHillDot>, desc: str) -> bool needs { HostBridge } {
@@ -337,7 +342,7 @@ pub fn ApiClient.update_hill_chart(mut cli: ApiClient, ts_id: i64, dots: Vec<BcH
 }
 
 pub fn ApiClient.get_card_table(mut cli: ApiClient, table_id: i64) -> Option<BcCardTable> needs { HostBridge, std.tasks.Tasks } {
-    let tbl = cli.get_one("/card_tables/${table_id}.json", decode_card_table)?
+    let tbl = cli.get_one("/card_tables/${table_id}.json", json_is_card_table, decode_card_table)?
     let specs: Vec<(bool, str)> = [
         (col.cards_count == 0, if col.cards_url.is_empty() { "/card_tables/lists/${col.id}/cards.json" } else { col.cards_url.clone() })
         for col in tbl.columns
@@ -369,7 +374,7 @@ pub fn ApiClient.get_card_table(mut cli: ApiClient, table_id: i64) -> Option<BcC
 pub fn ApiClient.enable_column_on_hold(mut cli: ApiClient, col_id: i64) -> Option<BcCardColumn> needs { HostBridge } {
     cli.post_one("/card_tables/columns/${col_id}/on_hold.json", "", decode_card_column)
 }
-pub fn ApiClient.get_card(mut cli: ApiClient, id: i64) -> Option<BcCard> needs { HostBridge } { cli.get_one("/card_tables/cards/${id}.json", decode_card) }
+pub fn ApiClient.get_card(mut cli: ApiClient, id: i64) -> Option<BcCard> needs { HostBridge } { cli.get_one("/card_tables/cards/${id}.json", json_is_record, decode_card) }
 pub fn ApiClient.create_card(mut cli: ApiClient, col_id: i64, title: str, content: str, due_on: str) -> Option<BcCard> needs { HostBridge } {
     cli.post_one("/card_tables/lists/${col_id}/cards.json", encode_create_card(title, content, due_on, []), decode_card)
 }
@@ -389,8 +394,8 @@ pub fn ApiClient.set_card_step_completed(mut cli: ApiClient, step_id: i64, done:
 pub fn ApiClient.columns_beside(mut cli: ApiClient, col_id: i64) -> Option<Vec<BcCardColumn>> needs { HostBridge } {
     let id = col_id
     for _ in 0..2 {
-        let (pid, pkind) = cli.get_one("/card_tables/columns/${id}.json", decode_parent)?
-        if pkind == "Kanban::Board" { return .Some(cli.get_one("/card_tables/${pid}.json", decode_card_table)?.columns) }
+        let (pid, pkind) = cli.get_one("/card_tables/columns/${id}.json", json_is_record, decode_parent)?
+        if pkind == "Kanban::Board" { return .Some(cli.get_one("/card_tables/${pid}.json", json_is_card_table, decode_card_table)?.columns) }
         id = pid
     }
     cli.last_error = "Could not find this card's table"; .None
@@ -427,7 +432,7 @@ pub fn ApiClient.update_message(mut cli: ApiClient, id: i64, subject: str, conte
 }
 pub fn ApiClient.list_schedule_entries(mut cli: ApiClient, sid: i64) -> Option<Vec<BcScheduleEntry>> needs { HostBridge } { cli.list_all("/schedules/${sid}/entries.json", MAX_PAGES, decode_schedule_entries) }
 pub fn ApiClient.list_upcoming_schedule(mut cli: ApiClient, start_date: str, end_date: str) -> Option<Vec<BcScheduleEntry>> needs { HostBridge } {
-    cli.get_one("/reports/schedules/upcoming.json?window_starts_on=${url_encode(start_date)}&window_ends_on=${url_encode(end_date)}", decode_upcoming_schedule)
+    cli.get_one("/reports/schedules/upcoming.json?window_starts_on=${url_encode(start_date)}&window_ends_on=${url_encode(end_date)}", json_is_upcoming_schedule, decode_upcoming_schedule)
 }
 pub fn ApiClient.create_schedule_entry(mut cli: ApiClient, sid: i64, summary: str, starts_at: str, ends_at: str, all_day: bool, description: str) -> Option<BcScheduleEntry> needs { HostBridge } {
     cli.post_one("/schedules/${sid}/entries.json", encode_schedule_entry(summary, starts_at, ends_at, all_day, description), decode_schedule_entry)
@@ -475,9 +480,9 @@ pub fn ApiClient.list_boosts(mut cli: ApiClient, rid: i64) -> Option<Vec<BcBoost
 pub fn ApiClient.create_boost(mut cli: ApiClient, rid: i64, emoji: str) -> Option<BcBoost> needs { HostBridge } {
     cli.post_one("/recordings/${rid}/boosts.json", encode_create_boost(emoji), decode_boost)
 }
-pub fn ApiClient.get_readings(mut cli: ApiClient) -> Option<Vec<BcNotification>> needs { HostBridge } { cli.get_one("/my/readings.json", decode_readings) }
+pub fn ApiClient.get_readings(mut cli: ApiClient) -> Option<Vec<BcNotification>> needs { HostBridge } { cli.get_one("/my/readings.json", json_is_readings, decode_readings) }
 pub fn ApiClient.mark_read(mut cli: ApiClient, sgids: Vec<str>) -> bool needs { HostBridge } { sgids.is_empty() || cli.put("/my/unreads.json", encode_mark_read(sgids)).ok }
-pub fn ApiClient.get_my_assignments(mut cli: ApiClient) -> Option<Vec<BcAssignment>> needs { HostBridge } { cli.get_one("/my/assignments.json", decode_assignments) }
+pub fn ApiClient.get_my_assignments(mut cli: ApiClient) -> Option<Vec<BcAssignment>> needs { HostBridge } { cli.get_one("/my/assignments.json", json_is_assignments, decode_assignments) }
 pub fn ApiClient.list_activity_timeline(mut cli: ApiClient) -> Option<Vec<BcActivityEvent>> needs { HostBridge } { cli.list_all("/reports/progress.json", 1, decode_activity_events) }
 pub fn ApiClient.search_recordings(mut cli: ApiClient, query: str, types: Vec<str>, bucket_id: i64) -> Option<Vec<BcSearchResult>> needs { HostBridge } {
     let q = query.trim()
