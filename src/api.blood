@@ -7,10 +7,13 @@ pub struct ApiResult {
     pub total_count: i64 = -1, pub from_cache: bool = false, pub error: str = ""
 }
 
+/// The last good body for a URL and the page that followed it. A 304 carries neither.
+pub struct CachedPage { pub body: str = "", pub next_url: str = "" }
+
 pub struct ApiClient {
     pub base_url: str = "https://3.basecampapi.com", pub token: str = ""
     pub user_agent: str = "lazycamp/0.1 (https://github.com/shawnyeager/lazycamp)", pub timeout_ms: i64 = 15000
-    pub etags: Map<str, str> = Map.new(), pub bodies: Map<str, str> = Map.new()
+    pub etags: Map<str, str> = Map.new(), pub bodies: Map<str, CachedPage> = Map.new()
     pub fresh_tokens: Vec<str> = [], pub last_status: i32 = 0, pub last_error: str = ""
     pub request_count: u64 = 0, pub cache_hits: u64 = 0, pub account_inactive: bool = false
     pub max_retry_wait_s: i64 = 5, pub offline: bool = false, pub can_refresh_cli_token: bool = false
@@ -27,7 +30,7 @@ pub fn ApiClient.for_sync(base_url: str, token: str, user_agent: str) -> ApiClie
 /// Clone a lightweight worker client carrying only ETag/body entries matching `prefix` (or all if empty).
 pub fn ApiClient.fork_child_for(cli: ApiClient, prefix: str) -> ApiClient {
     let etags: Map<str, str> = Map.new()
-    let bodies: Map<str, str> = Map.new()
+    let bodies: Map<str, CachedPage> = Map.new()
     cli.etags.for_each { k, v =>
         if prefix.is_empty() || k.contains(prefix) {
             etags.insert(k.clone(), v.clone())
@@ -86,17 +89,21 @@ pub fn ApiClient.request(mut cli: ApiClient, method: str, path_or_url: str, body
         let elapsed = host_mono_ms() - t0
         cli.last_status = resp.status
 
-        if !resp.error.is_empty() && resp.status == 0 {
-            host_log("http ${method} ${url} -> transport error (${elapsed}ms): ${resp.error}")
-            cli.last_error = resp.error.clone()
+        let bad_body = method == "GET" && resp.status == 200 && (!resp.error.is_empty() || !json_is_valid(resp.body))
+        if resp.status == 0 || bad_body {
+            let why = if resp.error.is_empty() { BAD_BODY } else { resp.error.clone() }
+            host_log("http ${method} ${url} -> ${resp.status} unusable (${elapsed}ms): ${why}")
+            cli.last_error = why.clone()
             if is_get && attempt < 2 { host_sleep_ms(300); continue }
-            cli.offline = true
-            return ApiResult { error: resp.error }
+            cli.offline = resp.status == 0
+            return ApiResult { error: why }
         }
         cli.offline = false
-        if resp.status == 304 {
+        let link = header_get(resp.headers_json, "link")
+        let next_url = parse_link_next(link) ?? ""
+        if resp.status == 304 && cli.bodies.get_cloned(url) is .Some(page) {
             cli.cache_hits += 1
-            return ApiResult { ok: true, status: 304, body: cli.bodies.get_cloned(url) ?? "", from_cache: true }
+            return ApiResult { ok: true, status: 304, body: page.body, next_url: if link.is_empty() { page.next_url } else { next_url }, from_cache: true }
         }
         if resp.status == 401 && attempt < 2 && cli.can_refresh_cli_token {
             host_log("http 401 on ${url}; attempting basecamp-cli token refresh")
@@ -124,7 +131,7 @@ pub fn ApiClient.request(mut cli: ApiClient, method: str, path_or_url: str, body
         }
         if is_get && resp.status == 200 && header_get(resp.headers_json, "freshness") != "stale" {
             let etag = header_get(resp.headers_json, "etag")
-            if !etag.is_empty() { cli.etags.insert(url.clone(), move etag); cli.bodies.insert(url.clone(), resp.body.clone()) }
+            if !etag.is_empty() { cli.etags.insert(url.clone(), move etag); cli.bodies.insert(url.clone(), CachedPage { body: resp.body.clone(), next_url: next_url.clone() }) }
         }
         let is_ok = resp.status >= 200 && resp.status < 300
         let err = if is_ok { "" } else { http_error_text(resp.status) }
@@ -132,7 +139,7 @@ pub fn ApiClient.request(mut cli: ApiClient, method: str, path_or_url: str, body
         cli.last_error = err.clone()
         return ApiResult {
             ok: is_ok, status: resp.status, body: resp.body,
-            next_url: parse_link_next(header_get(resp.headers_json, "link")) ?? "",
+            next_url,
             total_count: (try std.num.parse_i64(header_get(resp.headers_json, "x-total-count").trim())).ok() ?? -1,
             error: err,
         }
@@ -164,6 +171,7 @@ priv fn ApiClient.download_once(cli: ApiClient, url: str, req: DownloadReq) -> D
 }
 
 priv const MAX_PAGES: u64 = 100
+priv const BAD_BODY: str = "Basecamp sent an unreadable response"
 
 priv fn ApiClient.get_one<T>(mut cli: ApiClient, path: str, decode: str -> T) -> Option<T> needs { HostBridge } {
     let r = cli.get(path); if r.ok { .Some(decode(r.body)) } else { .None }
@@ -185,7 +193,9 @@ priv fn ApiClient.list_all<T>(mut cli: ApiClient, path: str, max_pages: u64, dec
         let r = cli.get(next)
         if r.status == 404 && !cli.account_inactive { break }
         if !r.ok { return .None }
-        out.append_move(decode(r.body)); next = r.next_url
+        let items = decode(r.body)
+        if items.is_empty() && r.status != 204 && !json_is_list(r.body) { cli.last_error = BAD_BODY; return .None }
+        out.append_move(items); next = r.next_url
     }
     .Some(move out)
 }

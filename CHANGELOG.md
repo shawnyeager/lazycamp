@@ -2,6 +2,13 @@
 
 All notable changes to **lazycamp** will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- `package.blood` now declares `0.2.0`, matching `lazycamp version`.
+- README, testing guide, and release notes template no longer call the current release an alpha. Known limitations list only what is still missing: uploads, downloads over 32 MB, and replying to Email Forwards.
+- Contributor and design docs give the current tmux flow count (51).
+
 ## [0.2.0] - 2026-12-30
 
 Completes the full 6-item Basecamp 5 feature-parity roadmap — zero open roadmap issues.

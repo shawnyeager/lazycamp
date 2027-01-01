@@ -1483,11 +1483,13 @@ def notification_f_opens_nested_document_folder(t, api):
 def run_custom_env_checks(api):
     """Checks that need custom startup env (poll timer, Omarchy theme hot-reload, >10 page pagination)."""
     failed = 0
+    ran = 0
 
     def run_one(name, fn):
-        nonlocal failed
+        nonlocal failed, ran
         if ONLY not in name:
             return
+        ran += 1
         api.reset()
         home = tempfile.mkdtemp(prefix="bcflow_")
         os.mkdir(f"{home}/bin")
@@ -1841,18 +1843,20 @@ def run_custom_env_checks(api):
     run_one("external_links_open_in_browser", external_links_open_in_browser)
     run_one("editor_authoring_and_mentions", editor_authoring_and_mentions)
     run_one("read_only_blocks_card_todo_writes", read_only_blocks_card_todo_writes)
-    return failed
+    return failed, ran
 
 
 def main():
     if not shutil.which("tmux"):
-        print("tmux not found, skipping TUI flow checks")
-        return 0
+        print("FAIL: tmux not found, so no TUI flow check can run", file=sys.stderr)
+        return 1
     api = Api()
     failed = 0
+    ran = 0
     for f in CHECKS:
         if ONLY not in f.__name__:
             continue
+        ran += 1
         api.reset()
         home = tempfile.mkdtemp(prefix="bcflow_")
         os.mkdir(f"{home}/bin")
@@ -1868,7 +1872,12 @@ def main():
         finally:
             t.tm("kill-server")
             shutil.rmtree(home, ignore_errors=True)
-    failed += run_custom_env_checks(api)
+    custom_failed, custom_ran = run_custom_env_checks(api)
+    failed += custom_failed
+    ran += custom_ran
+    if ran == 0:
+        print("FAIL: no TUI flow check ran", file=sys.stderr)
+        return 1
     print(f"{failed} failed" if failed else "all TUI flow checks passed")
     return 1 if failed else 0
 

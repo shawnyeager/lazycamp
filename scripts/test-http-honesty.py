@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Check that bad networks never duplicate a write or shrink what lazycamp already holds.
+
+Drives the real binary against a local keep-alive mock with isolated HOME and XDG directories.
+It never contacts Basecamp.
+
+Usage: scripts/test-http-honesty.py [binary] [check-name-filter]
+"""
+import http.server
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else f"{ROOT}/dist/lazycamp-omarchy-linux-x86_64")
+ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
+CLIENT_TIMEOUT_S = 15
+COMMENTS = "/recordings/1000/comments.json"
+
+
+def tool(i, name, title, position):
+    return {"id": i, "name": name, "title": title, "enabled": True, "position": position}
+
+
+def todo(i, title, parent):
+    return {"id": i, "content": title, "type": "todo", "comments_count": 1, "parent": {"id": parent, "title": "Launch"},
+            "bucket": {"id": 100, "name": "Harbor"}, "app_url": f"https://app.basecamp.com/1/buckets/100/todos/{i}"}
+
+
+def card_table(i, column):
+    return {"id": i, "title": f"Board {i}", "lists": [{"id": column, "title": "Triage", "type": "Kanban::Triage", "cards_count": 1}]}
+
+
+def projects():
+    dock = [tool(10, "todoset", "To-dos", 1), tool(11, "todoset", "Learning", 2),
+            tool(60, "kanban_board", "Card Table", 3), tool(64, "kanban_board", "Ops Board", 4)]
+    return [{"id": 100 + i, "name": f"Harbor {i:02d}", "status": "active", "dock": dock if i == 0 else []} for i in range(20)]
+
+
+def routes():
+    return {
+        "/my/profile.json": {"id": 1, "name": "Ada Tester"},
+        "/my/assignments.json": {"priorities": [], "non_priorities": [todo(1000, "Task 00", 20)]},
+        "/my/readings.json": {"unreads": [], "reads": []},
+        "/projects.json": projects(),
+        "/todos/1000.json": todo(1000, "Task 00", 20),
+        "/todosets/10.json": {"id": 10}, "/todosets/11.json": {"id": 11},
+        "/todosets/10/todolists.json": [{"id": 20, "title": "Launch", "completed_ratio": "0/1"}],
+        "/todosets/11/todolists.json": [{"id": 22, "title": "Reading", "completed_ratio": "0/1"}],
+        "/todolists/20/todos.json": [todo(3002, "Direct todo", 20)],
+        "/todolists/22/todos.json": [todo(3005, "Second tool todo", 22)],
+        "/card_tables/60.json": card_table(60, 61), "/card_tables/64.json": card_table(64, 65),
+        "/card_tables/lists/61/cards.json": [{"id": 600, "title": "Main card"}],
+        "/card_tables/lists/65/cards.json": [{"id": 650, "title": "Ops card"}],
+    }
+
+
+class Mock:
+    def __init__(self):
+        self.routes = routes()
+        self.raw = {}  # path -> (body bytes, declared Content-Length)
+        self.posts, self.statuses = [], []
+        self.on_post = "ok"
+        mock = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            served = 0
+
+            def log_message(self, *a):
+                pass
+
+            def handle(self):
+                try:
+                    super().handle()
+                except ConnectionError:
+                    pass
+
+            def reply(self, status, body, declared=None, headers=()):
+                self.served += 1
+                declared = len(body) if declared is None else declared
+                self.send_response(status)
+                for k, v in headers:
+                    self.send_header(k, v)
+                if status != 304:
+                    self.send_header("Content-Length", str(declared))
+                self.end_headers()
+                self.wfile.write(body)
+                self.close_connection = declared != len(body)
+
+            def do_GET(self):
+                path, _, query = re.sub(r"^/1(?=/)", "", self.path).partition("?")
+                if path in mock.raw:
+                    mock.statuses.append((path, 200))
+                    return self.reply(200, *mock.raw[path])
+                payload, headers = mock.routes.get(path, []), []
+                if path == "/projects.json":
+                    page = 2 if query == "page=2" else 1
+                    payload = payload[15:] if page == 2 else payload[:15]
+                    etag = f'"projects-{page}"'
+                    if self.headers.get("If-None-Match") == etag:
+                        mock.statuses.append((self.path, 304))
+                        return self.reply(304, b"")
+                    headers.append(("ETag", etag))
+                    if page == 1:
+                        headers.append(("Link", f'<{mock.base}/1/projects.json?page=2>; rel="next"'))
+                mock.statuses.append((self.path, 200))
+                self.reply(200, json.dumps(payload).encode(), headers=headers)
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                mock.posts.append((time.monotonic(), self.path, self.served > 0))
+                if mock.on_post == "close":
+                    self.close_connection = True
+                    return
+                if mock.on_post == "stall":
+                    time.sleep(CLIENT_TIMEOUT_S + 2)
+                    self.close_connection = True
+                    return
+                reply = json.dumps({"id": 9999, "content": json.loads(body)["content"]}).encode()
+                if mock.on_post == "cut":
+                    return self.reply(201, reply[:20], len(reply))
+                self.reply(201, reply)
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.srv.daemon_threads = True
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+
+class App:
+    def __init__(self, mock):
+        self.mock = mock
+        self.home = tempfile.mkdtemp(prefix="lchonest_")
+        self.sock = f"lchonest{os.getpid()}"
+        self.env = {"HOME": self.home, "XDG_CACHE_HOME": f"{self.home}/cache", "XDG_CONFIG_HOME": f"{self.home}/config",
+                    "BASECAMP_TOKEN": "fake", "BASECAMP_ACCOUNT_ID": "1", "BASECAMP_API_URL": mock.base,
+                    "LAZYCAMP_AUTH_URL": f"{mock.base}/authorization.json", "LAZYCAMP_POLL_SECONDS": "0",
+                    "TERM": "tmux-256color", "PATH": "/usr/bin:/bin"}
+        self.cmd = ["/bin/sh", BIN] if BIN.endswith(".com") else [BIN]
+
+    def close(self):
+        self.tmux("kill-server")
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def sync(self):
+        return subprocess.run([*self.cmd, "sync", "--json"], env=self.env, capture_output=True, text=True, timeout=60)
+
+    def cached(self, scope):
+        try:
+            with open(f"{self.home}/cache/lazycamp/cache-1.json") as fh:
+                return next((json.loads(e["payload"]) for e in json.load(fh)["entries"] if e["scope"] == scope), None)
+        except FileNotFoundError:
+            return None
+
+    def tmux(self, *args):
+        return subprocess.run(["tmux", "-L", self.sock, *args], capture_output=True, text=True).stdout
+
+    def open(self):
+        env = [f"{k}={v}" for k, v in self.env.items()]
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "s", "-x", "132", "-y", "36", shlex.join(["env", "-i", *env, *self.cmd]))
+        self.see("Task 00")
+        self.settle()
+
+    def key(self, *keys):
+        for k in keys:
+            self.tmux("send-keys", "-t", "s", k)
+            time.sleep(0.1)
+
+    def screen(self):
+        return self.tmux("capture-pane", "-p", "-t", "s")
+
+    def see(self, text, timeout=6):
+        wait(lambda: text in self.screen(), f"{text!r} on screen", timeout)
+
+    def settle(self):
+        """Wait until the mock has been quiet for half a second."""
+        seen, since = -1, time.monotonic()
+        while time.monotonic() - since < 0.5:
+            if len(self.mock.statuses) != seen:
+                seen, since = len(self.mock.statuses), time.monotonic()
+            time.sleep(0.05)
+
+    def refresh(self):
+        self.key("R")
+        time.sleep(0.2)
+        self.settle()
+
+    def comment(self):
+        self.key("c")
+        self.tmux("send-keys", "-t", "s", "-l", "ship it")
+        time.sleep(0.2)
+        self.key("Enter")
+        wait(lambda: self.mock.posts, "the comment POST", 4)
+
+    def open_project(self):
+        self.key("C-k")
+        self.tmux("send-keys", "-t", "s", "-l", "Harbor 00")
+        time.sleep(0.2)
+        self.key("Enter")
+        self.see("Direct todo")
+        self.settle()
+
+
+def wait(ready, what, timeout):
+    end = time.monotonic() + timeout
+    while not ready():
+        assert time.monotonic() < end, f"timed out waiting for {what}"
+        time.sleep(0.05)
+
+
+def assert_one_comment(app):
+    posts = app.mock.posts
+    gaps = [f"{t - posts[0][0]:.1f}s" for t, _, _ in posts[1:]]
+    assert len(posts) == 1, f"one comment arrived {len(posts)} times, resent after {', '.join(gaps)}"
+    assert posts[0][1] == f"/1{COMMENTS}", posts
+
+
+def comment_is_sent_once_when_the_server_hangs_up(app):
+    app.open()
+    app.mock.on_post = "close"
+    app.comment()
+    app.see("Comment failed")
+    assert_one_comment(app)
+
+
+def comment_is_sent_once_when_the_reply_times_out(app):
+    app.open()
+    app.mock.on_post = "stall"
+    app.comment()
+    time.sleep(CLIENT_TIMEOUT_S + 3)
+    assert_one_comment(app)
+
+
+def comment_with_a_cut_reply_counts_as_posted(app):
+    app.open()
+    app.mock.on_post = "cut"
+    app.comment()
+    app.see("Comment posted")
+    assert_one_comment(app)
+
+
+def short_body_fails_the_sync(app):
+    assert app.sync().returncode == 0
+    whole = json.dumps(projects()[:3]).encode()
+    app.mock.raw["/projects.json"] = (whole, len(whole) + 400)
+    res = app.sync()
+    assert res.returncode != 0, f"a body 400 bytes short of its Content-Length was accepted: {res.stdout.strip()}"
+    assert len(app.cached("projects")) == 20, f"cache now holds {len(app.cached('projects'))} of 20 projects"
+
+
+def malformed_list_fails_the_sync(app):
+    for body in [json.dumps(projects()).encode()[:300], b"<html>maintenance</html>", b"", b'{"error":"nope"}']:
+        app.mock.raw["/projects.json"] = (body, len(body))
+        res = app.sync()
+        assert res.returncode != 0, f"{body[:30]!r} was read as an empty list: {res.stdout.strip()}"
+    for empty in [b"[]", b'{"projects":[]}']:
+        app.mock.raw["/projects.json"] = (empty, len(empty))
+        res = app.sync()
+        assert res.returncode == 0, f"a real empty list {empty!r} failed: {res.stderr.strip()}"
+
+
+def refresh_keeps_every_page_after_a_304(app):
+    app.open()
+    wait(lambda: len(app.cached("projects") or []) == 20, "20 cached projects", 4)
+    for _ in range(2):
+        app.refresh()
+        assert len(app.cached("projects")) == 20, f"20 projects became {len(app.cached('projects'))} after R"
+    assert ("/1/projects.json", 304) in app.mock.statuses, "the mock never answered 304"
+
+
+def bad_tool_body_keeps_that_tools_cache(app):
+    def held():
+        pc = app.cached("proj:100")
+        todos = {s["tool_id"]: [t["content"] for t in s["todos"]] for s in pc["todo_sets"]}
+        cards = {c["tool_id"]: [k["title"] for col in c["table"]["columns"] for k in col["cards"]] for c in pc["card_tables"]}
+        return todos, [t["content"] for t in pc["todos"]], cards
+
+    app.open()
+    app.open_project()
+    want = ({10: ["Direct todo"], 11: ["Second tool todo"]}, ["Direct todo"], {60: ["Main card"], 64: ["Ops card"]})
+    assert held() == want, held()
+
+    cut = json.dumps(app.mock.routes["/todolists/20/todos.json"]).encode()[:60]
+    app.mock.raw["/todolists/20/todos.json"] = (cut, len(cut))
+    app.mock.raw["/card_tables/64.json"] = (b"{", 1)
+    app.mock.routes["/todolists/22/todos.json"] = [todo(3009, "Fresh second todo", 22)]
+    app.refresh()
+    want[0][11] = ["Fresh second todo"]
+    assert held() == want, f"after a bad body the cache holds {held()}"
+
+    app.mock.raw.clear()
+    app.mock.routes["/todolists/20/todos.json"] = []
+    app.refresh()
+    want[0][10] = []
+    assert held() == (want[0], [], want[2]), f"a real empty list was not stored: {held()}"
+
+
+CHECKS = [
+    comment_is_sent_once_when_the_server_hangs_up, comment_is_sent_once_when_the_reply_times_out,
+    comment_with_a_cut_reply_counts_as_posted, short_body_fails_the_sync, malformed_list_fails_the_sync,
+    refresh_keeps_every_page_after_a_304, bad_tool_body_keeps_that_tools_cache,
+]
+
+
+def main():
+    if not shutil.which("tmux"):
+        print("tmux is required")
+        return 1
+    chosen = [c for c in CHECKS if ONLY in c.__name__]
+    failed = 0
+    for check in chosen:
+        app = App(Mock())
+        try:
+            check(app)
+            print(f"PASS {check.__name__}", flush=True)
+        except AssertionError as e:
+            failed += 1
+            print(f"FAIL {check.__name__}: {e}", flush=True)
+        finally:
+            app.close()
+    print(f"{failed} of {len(chosen)} failed")
+    return 1 if failed or not chosen else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

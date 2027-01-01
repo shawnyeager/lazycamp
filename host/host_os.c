@@ -412,7 +412,9 @@ int32_t bc_os_open_url(const uint8_t *url, size_t len) {
     if (bc_on_macos()) {
         char *av[] = {"open", u, NULL}; rc = bc_try_open(av);
     } else if (bc_on_windows()) {
-        char *av[] = {"cmd.exe", "/c", "start", "", u, NULL}; rc = bc_try_open(av);
+        // No shell. A space or quote could still split into extra browser arguments, and a valid URL has neither.
+        char *av[] = {"rundll32.exe", "url.dll,FileProtocolHandler", u, NULL};
+        if (!strpbrk(u, " \"\t\r\n")) rc = bc_try_open(av);
     } else {
         char *av[] = {"xdg-open", u, NULL}; rc = bc_try_open(av);
         if (rc != 0 && web) {
@@ -562,12 +564,6 @@ int64_t bc_os_basecamp_cli_token(uint8_t *out, size_t cap) {
     if (env && env[0]) return bc_fill(env, strlen(env), out, cap);
     const char *home = bc_home();
     char path[PATH_MAX], buf[8192], tok[4096];
-    snprintf(path, sizeof path, "%s/.config/basecamp/credentials.json", home);
-    int fd = open(path, O_RDONLY);
-    if (fd >= 0) {
-        size_t n = bc_read_fd_cap(fd, buf, sizeof buf); close(fd);
-        if (n > 0 && bc_extract_token(buf, tok, sizeof tok)) return bc_fill(tok, strlen(tok), out, cap);
-    }
     char *av[] = {"basecamp", "auth", "token", NULL};
     if (bc_spawn_stdout("basecamp", av, true, tok, sizeof tok)) return bc_fill(tok, strlen(tok), out, cap);
     const char *cands[] = {
@@ -586,6 +582,13 @@ int64_t bc_os_basecamp_cli_token(uint8_t *out, size_t cap) {
             char *av2[] = {exe, "auth", "token", NULL};
             if (bc_spawn_stdout(exe, av2, false, tok, sizeof tok)) return bc_fill(tok, strlen(tok), out, cap);
         }
+    }
+    // Only the CLI can refresh an expired token, so its file is the last resort.
+    snprintf(path, sizeof path, "%s/.config/basecamp/credentials.json", home);
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        size_t n = bc_read_fd_cap(fd, buf, sizeof buf); close(fd);
+        if (n > 0 && bc_extract_token(buf, tok, sizeof tok)) return bc_fill(tok, strlen(tok), out, cap);
     }
     return -1;
 }

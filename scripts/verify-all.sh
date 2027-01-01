@@ -5,7 +5,9 @@
 #   3. Cosmopolitan Fat APE (x86_64 zero-red-zone + aarch64 +reserve-x28 + /zip/cacert.pem) build
 #   4. Multi-arch execution test: native Omarchy, x86_64 APE, isolated single-file APE, and aarch64 QEMU
 #   5. Isolated Mock Basecamp 5 HTTP protocol + offline cache + real PTY TUI checks, plus tmux-driven TUI flows
-#   6. Read-only live environment diagnostics (`doctor`) — never mutates any real Basecamp account
+#   6. `doctor` diagnostics in an empty HOME with a fake token — never reads or contacts a real Basecamp account
+# Required tools: python3, tmux, qemu-aarch64-static (qemu-user-static), objdump (binutils).
+# A missing tool fails the gate. No check is skipped.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,6 +17,25 @@ cd "$ROOT"
 echo "============================================================"
 echo "  LAZYCAMP FULL VERIFICATION SUITE"
 echo "============================================================"
+
+missing=()
+for tool in python3 tmux qemu-aarch64-static objdump; do
+  command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+  echo "ERROR: required verification tools not found: ${missing[*]}" >&2
+  exit 1
+fi
+
+# Every lazycamp command loads credentials at startup, even `version`. An empty HOME is not enough, because
+# lazycamp then asks the `basecamp` CLI, which can read the system keyring. The fake token stops that lookup.
+SANDBOX="$(mktemp -d /tmp/lazycamp_verify_XXXXXX)"
+trap 'rm -rf "$SANDBOX"' EXIT
+mkdir -p "$SANDBOX/home" "$SANDBOX/iso"
+isolated() {
+  env -i PATH="$PATH" HOME="$SANDBOX/home" TERM="${TERM:-dumb}" \
+    BASECAMP_TOKEN=verify-fake-token BASECAMP_ACCOUNT_ID=1 BASECAMP_API_URL=http://127.0.0.1:9 "$@"
+}
 
 echo "[1/6] Blood check & lint (--dead)..."
 "$BLOOD" check
@@ -34,31 +55,37 @@ APE="./dist/lazycamp.com"
 ARM64_ELF="./build/cosmo/lazycamp-arm64.elf"
 
 echo "[5/6] Verifying native Omarchy, x86_64 APE, isolated single-file APE, and aarch64 QEMU..."
-"$NATIVE" version
-"$NATIVE" doctor
-/bin/sh "$APE" version
-/bin/sh "$APE" platform --json | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["cosmopolitan"] is True; print("  APE platform OK:", d["os"], d["arch"], "omarchy=", d["omarchy"], "zip_assets=", d["zip_assets"])'
+isolated "$NATIVE" version
+isolated "$NATIVE" doctor
+isolated "$NATIVE" doctor --json | python3 -c 'import sys,json; d={r[0]: r[2] for r in json.load(sys.stdin)}; assert d["basecamp auth"] == "source: env" and d["account id"] == "1" and d["offline cache"].startswith(sys.argv[1] + "/"), d; print("  doctor isolation OK:", d["offline cache"])' "$SANDBOX/home"
+isolated /bin/sh "$APE" version
+isolated /bin/sh "$APE" platform --json | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["cosmopolitan"] is True; print("  APE platform OK:", d["os"], d["arch"], "omarchy=", d["omarchy"], "zip_assets=", d["zip_assets"])'
 
 # Verify true single-file portability (copy APE alone to empty temp dir with no repo nearby)
-ISO_DIR="$(mktemp -d /tmp/lazycamp_iso_XXXXXX)"
-trap 'rm -rf "$ISO_DIR"' EXIT
-cp "$APE" "$ISO_DIR/lazycamp.com"
-chmod +x "$ISO_DIR/lazycamp.com"
-(cd "$ISO_DIR" && /bin/sh ./lazycamp.com version && /bin/sh ./lazycamp.com platform --json | grep -q '"zip_assets":true')
+cp "$APE" "$SANDBOX/iso/lazycamp.com"
+chmod +x "$SANDBOX/iso/lazycamp.com"
+(cd "$SANDBOX/iso" && isolated /bin/sh ./lazycamp.com version && isolated /bin/sh ./lazycamp.com platform --json | grep -q '"zip_assets":true')
 echo "  Isolated single-file APE portability OK (/zip/cacert.pem embedded)"
 
-if command -v qemu-aarch64-static >/dev/null 2>&1 && [ -x "$ARM64_ELF" ]; then
-  echo "  -> Executing aarch64 Cosmopolitan slice under qemu-aarch64-static:"
-  qemu-aarch64-static "$ARM64_ELF" version
-  qemu-aarch64-static "$ARM64_ELF" platform --json | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["cosmopolitan"] is True and d["arch"]=="aarch64"; print("  aarch64 QEMU APE OK:", d["os"], d["arch"])'
-fi
+echo "  -> Executing aarch64 Cosmopolitan slice under qemu-aarch64-static:"
+isolated qemu-aarch64-static "$ARM64_ELF" version
+isolated qemu-aarch64-static "$ARM64_ELF" platform --json | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["cosmopolitan"] is True and d["arch"]=="aarch64"; print("  aarch64 QEMU APE OK:", d["os"], d["arch"])'
 
 echo "[6/6] Running isolated Basecamp 5 HTTP protocol + offline cache + PTY + tmux TUI flows (native + Cosmopolitan APE)..."
-./scripts/test-mock-basecamp.sh
+# The mock suite sets BASECAMP_TOKEN, but a LAZYCAMP_TOKEN from the caller's shell would win over it.
+env -u LAZYCAMP_TOKEN ./scripts/test-mock-basecamp.sh
 echo "  -> Running tmux TUI flow suite on native Omarchy binary..."
 ./scripts/test-tui-flows.py "$NATIVE"
 echo "  -> Running tmux TUI flow suite on Cosmopolitan Fat APE..."
 ./scripts/test-tui-flows.py "$APE"
+echo "  -> Running HTTP honesty suite on native Omarchy binary..."
+./scripts/test-http-honesty.py "$NATIVE"
+echo "  -> Running HTTP honesty suite on Cosmopolitan Fat APE..."
+./scripts/test-http-honesty.py "$APE"
+echo "  -> Running TUI write-honesty suite on native Omarchy binary..."
+./scripts/test-tui-write-honesty.py "$NATIVE"
+echo "  -> Running TUI write-honesty suite on Cosmopolitan Fat APE..."
+./scripts/test-tui-write-honesty.py "$APE"
 
 echo "============================================================"
 echo "  ALL 6 LAZYCAMP VERIFICATION STAGES PASSED!"

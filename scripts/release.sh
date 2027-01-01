@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Package and publish a lazycamp GitHub release (defaults to --prerelease for alpha/beta tags).
+# Package and publish a lazycamp GitHub release (-alpha, -beta, and -rc tags are marked --prerelease).
 # Usage:
-#   ./scripts/release.sh v0.1.0-alpha.1 [--draft] [--skip-verify]
+#   ./scripts/release.sh v0.2.0 [--draft] [--skip-verify]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -67,7 +67,7 @@ curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts
 curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts/install.sh | sh -s -- --ape
 \`\`\`
 
-**Safe alpha testing:** run \`lazycamp --read-only\` first to browse your live Basecamp workspace with all writes blocked. See [TESTING.md](https://github.com/shawnyeager/lazycamp/blob/master/TESTING.md).
+**Safe first run:** run \`lazycamp --read-only\` first to browse your live Basecamp workspace with all writes blocked. See [TESTING.md](https://github.com/shawnyeager/lazycamp/blob/master/TESTING.md).
 
 ### Artifacts
 - \`lazycamp-omarchy-linux-x86_64.tar.gz\` — stripped native Linux \`x86_64\` binary, Papercraft & Arcade Omarchy theme-adaptable icon templates, Original fallback PNGs, and \`install-omarchy.sh\`

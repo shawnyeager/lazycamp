@@ -66,13 +66,25 @@ pub fn load_credentials(platform: PlatformInfo) -> Credentials needs { HostBridg
     if host_read_file_text(credentials_file_path(platform)) is .Some(raw) {
         if (try std.json.decode<Credentials>(raw)) is .Ok(c) && !c.access_token.is_empty() {
             c.source = "lazycamp"
-            return c
+            let .Some(tok) = host_basecamp_cli_token() else { return c }
+            if !saved_token_rejected(platform, c.access_token) { return c }
+            host_log("saved lazycamp token got http 401; using the basecamp CLI login")
+            return Credentials { access_token: move tok, source: "basecamp-cli" }
         }
     }
     if host_basecamp_cli_token() is .Some(tok) && !tok.is_empty() {
         return Credentials { access_token: move tok, source: "basecamp-cli" }
     }
     Credentials {}
+}
+
+/// Saved tokens carry no expiry, so only Basecamp can tell. Any answer but 401, or none within 3s, keeps the saved token.
+priv fn saved_token_rejected(platform: PlatformInfo, token: str) -> bool needs { HostBridge } {
+    let cfg = load_config(platform)
+    let url = if cfg.account_id > 0 || !cfg.api_base_url.is_empty() { "${scoped_api_base(cfg)}/my/profile.json" }
+        else { host_env("LAZYCAMP_AUTH_URL") ?? "https://3.basecampapi.com/authorization.json" }
+    let hdrs: Vec<(str, str)> = [("User-Agent", cfg.user_agent.clone()), ("Accept", "application/json"), ("Authorization", "Bearer ${token}")]
+    host_http_call(encode_http_req("GET", url, hdrs, "", 3000, true).view_of()).status == 401
 }
 
 pub fn save_credentials(platform: PlatformInfo, cred: Credentials) -> bool needs { HostBridge } {

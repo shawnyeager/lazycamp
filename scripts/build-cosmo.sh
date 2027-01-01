@@ -16,6 +16,11 @@ mkdir -p "$BUILD/ir_x86" "$BUILD/ir_arm64" "$BUILD/obj_x86" "$BUILD/obj_arm64" "
 
 cd "$ROOT"
 
+if ! command -v objdump >/dev/null 2>&1; then
+  echo "[cosmo-build] ERROR: objdump not found (install binutils); the red-zone check cannot run." >&2
+  exit 1
+fi
+
 echo "[cosmo-build] 1/6 Checking Blood project..."
 "$BLOOD" check
 
@@ -49,7 +54,14 @@ done
 wait_all "${pids[@]}"
 
 # Verify ZERO red-zone instructions in x86_64 Blood objects (Windows x64 interrupt safety!)
-rz=$(objdump -d "$BUILD/obj_x86"/*.o | grep -E '\-0x[0-9a-f]+\(%rsp\)' | grep -v 'lock orl' || true)
+# objdump runs on its own so its failure stops the build. Only grep's "no match" is allowed to be nonzero.
+DISASM="$BUILD/obj_x86/disasm.txt"
+objdump -d "$BUILD/obj_x86"/*.o > "$DISASM"
+if ! grep -q '(%rsp)' "$DISASM"; then
+  echo "[cosmo-build] ERROR: objdump produced no x86_64 stack accesses, so the red-zone check proves nothing." >&2
+  exit 1
+fi
+rz=$(grep -E '\-0x[0-9a-f]+\(%rsp\)' "$DISASM" | grep -v 'lock orl' || true)
 if [ -n "$rz" ]; then
   echo "[cosmo-build] ERROR: red-zone instructions detected in x86_64 objects!" >&2
   echo "$rz" | head -n 5 >&2

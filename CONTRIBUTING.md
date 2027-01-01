@@ -28,7 +28,7 @@ Every change must keep all 6 verification stages green:
 1. `blood check` and `blood lint --dead` with **0 findings** and **0 dead definitions**.
 2. `blood test --guard` including `tui.lint_layout == 0`, `tui.audit_frame == 0`, and `tui.audit_focus == 0` across all views, zoom modes, and breakpoints (`140×40`, `116×34`, `80×24`).
 3. Native Omarchy `x86_64` build + Cosmopolitan Fat APE (`x86_64` 0 red-zone instructions + `aarch64` `+reserve-x28`).
-4. Mock Basecamp 5 protocol, offline cache, PTY, and all 26 tmux TUI flows on **both** native and APE binaries.
+4. Mock Basecamp 5 protocol, offline cache, PTY, and all 51 tmux TUI flows on **both** native and APE binaries.
 5. **Never** run mutating tests against a live Basecamp account—all write tests use isolated mock fixtures.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PRODUCT.md](docs/PRODUCT.md), and [docs/DESIGN.md](docs/DESIGN.md) for architecture, UX philosophy, and craft specs.

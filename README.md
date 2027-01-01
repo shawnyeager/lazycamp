@@ -14,7 +14,7 @@
   <a href="https://madewithblood.com/p/shawnyeager/lazycamp"><img src="https://img.shields.io/badge/showcase-madewithblood.com-8b1e2d.svg" alt="Made with Blood"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.2.0-orange.svg" alt="v0.2.0"></a>
-  <a href="TESTING.md"><img src="https://img.shields.io/badge/alpha_testing-guide-green.svg" alt="Alpha Testing Guide"></a>
+  <a href="TESTING.md"><img src="https://img.shields.io/badge/testing-guide-green.svg" alt="Testing Guide"></a>
 </p>
 
 <p align="center">
@@ -111,7 +111,7 @@ lazycamp                       # full interactive cockpit
 lazycamp --theme blood         # obsidian & crimson built-in Blood theme
 ```
 
-Testing the alpha? Start with the 5-minute **[TESTING.md](TESTING.md)** guide.
+`v0.2.0` is the current release and is still pre-1.0. New here? Start with `--read-only` and the 5-minute **[TESTING.md](TESTING.md)** guide.
 
 ---
 
@@ -134,7 +134,7 @@ Press **`?`** in-app or see **[docs/KEYBINDINGS.md](docs/KEYBINDINGS.md)** for t
 
 | Doc | What's Inside |
 |---|---|
-| **[TESTING.md](TESTING.md)** | 5-minute alpha/beta testing checklist, `--read-only` guide, and bug reporting |
+| **[TESTING.md](TESTING.md)** | 5-minute first-run checklist, `--read-only` guide, known limitations, and bug reporting |
 | **[docs/KEYBINDINGS.md](docs/KEYBINDINGS.md)** | Complete keyboard shortcut reference by context |
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Blood `0.0.28` architecture, Cosmopolitan Fat APE internals, and building from source |
 | **[ROADMAP.md](ROADMAP.md)** | Basecamp 5 feature-parity roadmap |

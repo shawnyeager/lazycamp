@@ -271,6 +271,9 @@ test "html_to_markdown preserves mentions, headings, lists, quotes, and code" {
     let html = "<h1>Plan</h1><div>Hey <bc-attachment content-type=\"application/vnd.basecamp.mention\" sgid=\"sgid-ada\"><figure><figcaption>Ada Lovelace</figcaption></figure></bc-attachment>, see <a href=\"https://basecamp.com\">Basecamp</a></div><ul><li><strong>First</strong> step</li></ul><blockquote>Remember</blockquote><pre>let x = 1</pre>"
     let md = html_to_markdown(html)
     assert md.contains("# Plan")
+    assert html_to_markdown("<h2>Terms</h2><div>body</div>").contains("## Terms")
+    assert markdown_to_html("## Terms\n\nbody", []).contains("<h2>Terms</h2>")
+    assert markdown_to_html(html_to_markdown("<h2>Terms</h2>"), []).contains("<h2>Terms</h2>")
     assert md.contains("@Ada Lovelace")
     assert md.contains("[Basecamp](https://basecamp.com)")
     assert md.contains("- **First** step")

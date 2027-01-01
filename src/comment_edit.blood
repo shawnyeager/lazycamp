@@ -1,0 +1,193 @@
+/// Edits to a rich comment that leave every untouched byte of its Basecamp HTML alone.
+namespace lazycamp
+
+/// A slice of comment HTML and the text the one-line composer shows for it. Tags show nothing.
+priv struct HtmlPiece {
+    priv html: str = "", priv text: str = ""
+    priv is_tag: bool = false, priv closes_inline: bool = false
+    /// A whole `<bc-attachment>`: a file or a mention.
+    priv is_atom: bool = false
+}
+
+/// `text` replaces the visible pieces `from..to`.
+priv struct Hunk { priv from: u64, priv to: u64, priv text: str }
+
+priv fn HtmlPiece.is_file(p: HtmlPiece) -> bool { p.is_atom && !p.text.starts_with("@") }
+
+priv fn breaks_line(name: str) -> bool {
+    match name {
+        "br" | "hr" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li" | "blockquote" | "pre" | "td" | "th" => true,
+        _ => is_block_tag(name),
+    }
+}
+
+/// Length of the character or entity at `at`.
+priv fn char_len(html: str, at: u64) -> u64 {
+    if html.byte(at) == '&' && (try html.find_from(";", at)) is .Ok(semi) && semi - at <= 10 {
+        let raw = "${html[at..(semi + 1)]}"
+        if decode_entities(raw) != raw { return raw.len() }
+    }
+    std.num.max(std.text.decode_char(html, at).len, 1u64)
+}
+
+priv fn html_pieces(html: str) -> Vec<HtmlPiece> {
+    let out: Vec<HtmlPiece> = []; let lower = std.text.ascii_lower_str(html); let n = html.len(); let i = 0u64
+    let gap = false; let spaced = true
+    while i < n {
+        if !starts_tag(html, i) {
+            let end = i + char_len(html, i); let raw = "${html[i..end]}"; i = end
+            let text = html_to_plain(raw)
+            if text.is_empty() && !spaced && !gap && html_to_plain("x${raw}x") == "x x" { text = " " }
+            if !text.is_empty() && text != " " && gap && !spaced { out.push(HtmlPiece { text: " " }) }
+            if !text.is_empty() { spaced = text == " "; gap = false }
+            out.push(HtmlPiece { html: move raw, text: move text }); continue
+        }
+        let end = if std.text.matches_at(html, i, "<!--") {
+            if (try html.find_from("-->", i)) is .Ok(e) { e + 3 } else { n }
+        } else if find_tag_end(html, i) is .Some(e) { e + 1 } else { n }
+        let closing = html.byte(i + 1) == '/'
+        let from = if closing { i + 2 } else { i + 1 }; let to = from
+        while to < end && (std.text.is_ascii_alnum(html.byte(to)) || html.byte(to) == '-') { to += 1 }
+        let name = "${lower[from..to]}"
+        if name == "bc-attachment" && !closing {
+            if html.byte(end - 2) != '/' && (try lower.find_from("</bc-attachment", end)) is .Ok(stop) { end = skip_past_gt(html, stop) }
+            let atom = HtmlPiece { html: "${html[i..end]}", is_atom: true }
+            atom.text = html_to_plain(atom.html)
+            let is_file = atom.is_file()
+            if (gap || is_file) && !spaced { out.push(HtmlPiece { text: " " }) }
+            out.push(move atom); spaced = false; gap = is_file
+        } else {
+            let breaks = breaks_line(name); gap = gap || breaks
+            out.push(HtmlPiece { html: "${html[i..end]}", is_tag: true, closes_inline: closing && !breaks })
+        }
+        i = end
+    }
+    let last = out.len()
+    while last > 0 && out[last - 1].text.is_empty() { last -= 1 }
+    if last > 0 && out[last - 1].text == " " { out[last - 1].text = "" }
+    out
+}
+
+/// The line the inline composer shows for a comment.
+pub fn comment_edit_text(html: str) -> str { std.text.join([ p.text.clone() for p in html_pieces(html) ], "") }
+
+/// Applies `text`, an edit of `comment_edit_text(html)`, to `html`. `.Err` names a file the edit would drop.
+pub fn edit_comment_html(html: str, text: str, people: Vec<BcPerson>) -> Result<str, str> {
+    let pieces = html_pieces(html)
+    let vis = [ i for i in 0..pieces.len() if !pieces[i].text.is_empty() ]
+    let old: Vec<u32> = []
+    for i in vis { let cp: u32 = std.text.decode_char(pieces[i].text, 0).c; old.push(if pieces[i].is_atom { std.u32.MAX } else { cp }) }
+    let hunks: Vec<Hunk> = []; let from = 0u64; let at = 0u64
+    for k in 0..vis.len() {
+        let p = pieces[vis[k]]
+        if !p.is_atom { continue }
+        let .Ok(pos) = (try text.find_from(p.text, at)) else {
+            if p.is_file() { return .Err(p.text.clone()) }
+            continue
+        }
+        diff_text(old, from, k, scalars("${text[at..pos]}"), mut hunks)
+        from = k + 1; at = pos + p.text.len()
+    }
+    diff_text(old, from, vis.len(), scalars("${text[at..text.len()]}"), mut hunks)
+
+    let dropped = Vec.filled(pieces.len(), false); let added = Vec.filled(pieces.len() + 1, "")
+    for h in join_plain_hunks(hunks, pieces, vis) {
+        let rich = false
+        if h.from < h.to || h.from == 0 {
+            for k in h.from..h.to { dropped[vis[k]] = true }
+            push_inline_html(mut added[if h.from < vis.len() { vis[h.from] } else { pieces.len() }], h.text, people, mut rich)
+            continue
+        }
+        let after = vis[h.from - 1]; let words = h.text.clone()
+        // Words added at a line break belong to the line above it.
+        if h.from > 1 && pieces[after].html.is_empty() && words.ends_with(" ") { after = vis[h.from - 2]; words = " ${words[0..(words.len() - 1)]}" }
+        let spot = after + 1
+        while spot < pieces.len() && pieces[spot].closes_inline { spot += 1 }
+        push_inline_html(mut added[spot], words, people, mut rich)
+    }
+    let out = std.text.with_capacity(html.len() + text.len())
+    for i in 0..pieces.len() {
+        out.push(added[i])
+        if !dropped[i] { out.push(pieces[i].html) }
+    }
+    out.push(added[pieces.len()])
+    .Ok(move out)
+}
+
+priv fn scalars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() { let cp: u32 = c; out.push(cp) }
+    out
+}
+
+/// Hunks turning `old[from..to]` into `new`, keeping shared runs of 4+ characters so edits around a tag leave it in place.
+priv fn diff_text(old: Vec<u32>, from: u64, to: u64, new: Vec<u32>, mut hunks: Vec<Hunk>) {
+    let a0 = from; let a1 = to; let b0 = 0u64; let b1 = new.len()
+    while a0 < a1 && b0 < b1 && old[a0] == new[b0] { a0 += 1; b0 += 1 }
+    while a0 < a1 && b0 < b1 && old[a1 - 1] == new[b1 - 1] { a1 -= 1; b1 -= 1 }
+    if a0 == a1 && b0 == b1 { return }
+    let best = 0u64; let a_end = 0u64; let b_end = 0u64
+    let runs = Vec.filled(b1 - b0 + 1, 0u64)
+    for a in a0..a1 {
+        let diag = 0u64
+        for b in b0..b1 {
+            let slot = b - b0 + 1; let above = runs[slot]
+            runs[slot] = if old[a] == new[b] { diag + 1 } else { 0u64 }
+            if runs[slot] > best { best = runs[slot]; a_end = a + 1; b_end = b + 1 }
+            diag = above
+        }
+    }
+    if best >= 4 {
+        diff_text(old, a0, a_end - best, new.slice(b0, b_end - best), mut hunks)
+        diff_text(old, a_end, a1, new.slice(b_end, b1), mut hunks)
+        return
+    }
+    let text = ""
+    for b in b0..b1 { text.push_scalar(new[b]) }
+    hunks.push(Hunk { from: a0, to: a1, text: move text })
+}
+
+/// Joins hunks with only plain text between them, so Markdown typed around existing words still pairs up.
+priv fn join_plain_hunks(hunks: Vec<Hunk>, pieces: Vec<HtmlPiece>, vis: Vec<u64>) -> Vec<Hunk> {
+    let out: Vec<Hunk> = []
+    for h in hunks {
+        let last = out.len()
+        let plain = last > 0
+        if plain {
+            let prev_to = out[last - 1].to
+            let start = if prev_to > 0 { vis[prev_to - 1] + 1 } else { vis[0] }
+            let stop = if h.to > h.from { vis[h.from] } else { vis[h.from - 1] + 1 }
+            for i in start..stop { if pieces[i].is_tag || pieces[i].is_atom { plain = false } }
+        }
+        if !plain { out.push(Hunk { from: h.from, to: h.to, text: h.text.clone() }); continue }
+        for k in out[last - 1].to..h.from { out[last - 1].text.push(pieces[vis[k]].text) }
+        out[last - 1].text.push(h.text); out[last - 1].to = h.to
+    }
+    out
+}
+
+/// Markdown edited in `$$EDITOR` back to HTML, reusing `prev`'s own file and mention elements.
+pub fn comment_markdown_to_html(prev: str, md: str, people: Vec<BcPerson>) -> str {
+    let atoms = html_pieces(prev); atoms.retain { p => p.is_atom }
+    let known = people.clone()
+    for a in atoms {
+        if a.is_file() { continue }
+        let name = "${a.text[1..a.text.len()]}"
+        if !known.any({ p => p.name.trim() == name }) { known.push(BcPerson { name: move name, attachable_sgid: a.attr("sgid") }) }
+    }
+    let out = markdown_to_html(md, known)
+    for a in atoms {
+        let sgid = a.attr("sgid"); let caption = clean_label(a.attr("caption"))
+        let bare = if sgid.is_empty() { html_escape(a.text) } else { "<bc-attachment sgid=\"${html_escape(sgid)}\"></bc-attachment>" }
+        // `html_to_markdown` writes a file's caption as text after it, and the original element already holds it.
+        let captioned = "$bare ${html_escape(caption)}"
+        let found = if !sgid.is_empty() && !caption.is_empty() && out.contains(captioned) { move captioned } else { move bare }
+        if (try out.find(found)) is .Ok(at) { out = "${out[0..at]}${a.html}${out[(at + found.len())..out.len()]}" }
+    }
+    out
+}
+
+priv fn HtmlPiece.attr(p: HtmlPiece, name: str) -> str {
+    let end = find_tag_end(p.html, 0) ?? p.html.len()
+    tag_attr("${p.html[1..end]}", name)
+}

@@ -1,0 +1,44 @@
+namespace lazycamp
+
+priv const PDF: str = "<bc-attachment sgid=\"s-pdf\" content-type=\"application/pdf\" filename=\"a.pdf\" caption=\"Signed\"></bc-attachment>"
+priv const DAN: str = "<bc-attachment sgid=\"s-dan\" content-type=\"application/vnd.basecamp.mention\"><figure><figcaption>Dan Gone</figcaption></figure></bc-attachment>"
+
+priv fn edited(html: str, text: str) -> str {
+    let people: Vec<BcPerson> = [BcPerson { id: 2, name: "Bob Builder", attachable_sgid: "s-bob" }]
+    match edit_comment_html(html, text, people) { .Ok(h) => h, .Err(e) => "refused: $e" }
+}
+
+test "an unchanged comment edit returns the same HTML" {
+    let samples = [
+        "<div>Hi&nbsp;<b>there</b>,<br><br>all &amp; sundry </div>\n<ul>\n<li>x</li>\n<li>y</li></ul>",
+        "<div>See ${DAN}</div>${PDF}<div>thanks</div>", "plain text\nsecond line", "<p>1 < 2 &lt; 3 \u{1F468}\u{200D}\u{1F469} José</p>",
+        "<div></div>", "<!-- note --><p>a</p><p> </p>", "<div>cut <a href=\"http",
+    ]
+    for html in samples { assert edited(html, comment_edit_text(html)) == html }
+    assert comment_edit_text(samples[0]) == "Hi there, all & sundry x y"
+    assert comment_edit_text(samples[1]) == "See @Dan Gone [Attachment: a.pdf] Signed thanks"
+}
+
+test "a comment edit changes only the words that changed" {
+    assert edited("<p>Please <b>sign</b> this</p>", "Please <now> sign this & that") == "<p>Please &lt;now&gt; <b>sign</b> this &amp; that</p>"
+    assert edited("<p>Please <b>sign it</b> by Monday</p>", "Kindly sign it by Friday") == "<p>Kindly <b>sign it</b> by Friday</p>"
+    assert edited("<div><b>Old</b></div>", "New") == "<div><b>New</b></div>"
+    assert edited("<div>one <i>two</i></div><div>three</div>", "one two and a half three") == "<div>one <i>two</i> and a half</div><div>three</div>"
+    assert edited("<div>call me</div>", "**call** me, @Bob Builder") == "<div><strong>call</strong> me, <bc-attachment sgid=\"s-bob\"></bc-attachment></div>"
+}
+
+test "a comment edit keeps files and lets a mention go" {
+    let html = "<div>See ${DAN}</div>${PDF}"
+    assert edited(html, "See @Dan Gone soon [Attachment: a.pdf] Signed ok") == "<div>See ${DAN} soon</div>${PDF} ok"
+    assert edited(html, "See [Attachment: a.pdf] Signed") == "<div>See </div>${PDF}"
+    assert edited(html, "See @Dan Gone") == "refused: [Attachment: a.pdf] Signed"
+}
+
+test "an editor round trip keeps the original file and mention elements" {
+    let html = "<div>See ${DAN}</div>${PDF}<div>thanks</div>"
+    let out = comment_markdown_to_html(html, html_to_markdown(html).replace("thanks", "cheers"), [])
+    assert out.contains(DAN) && out.contains(PDF) && out.contains("cheers")
+    assert !out.replace(PDF, "").contains("Signed")
+    let no_sgid = "<div>x</div><bc-attachment filename=\"b.pdf\"></bc-attachment>"
+    assert comment_markdown_to_html(no_sgid, html_to_markdown(no_sgid), []).contains("<bc-attachment filename=\"b.pdf\"></bc-attachment>")
+}

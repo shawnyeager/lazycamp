@@ -65,6 +65,12 @@ priv fn cli_id(rest: Vec<str>, idx: u64) -> i64 { let v = parse_i64_or(cli_arg(r
 priv fn cli_usage_err(msg: str) -> u8 needs { HostBridge } { host_eprintln("usage: $msg"); 2u8 }
 priv fn cli_fail(label: str, err: str) -> u8 needs { HostBridge } { host_eprintln("lazycamp: $label: $err"); 1u8 }
 
+/// `--` and `warn` rows are advisory. Only a `fail` row fails the command.
+priv fn doctor_exit_code(rows: Vec<Vec<str>>) -> u8 {
+    for r in rows { if r[1] == "fail" { return 1u8 } }
+    0u8
+}
+
 priv fn cli_paint(c: CliOpts, rgb: Rgb, s: str) -> str {
     if !c.color { return s.clone() }
     "\x1b[38;2;${rgb.r.to_u64()};${rgb.g.to_u64()};${rgb.b.to_u64()}m${s}\x1b[0m"
@@ -159,16 +165,16 @@ pub fn run_cli(move raw_args: Vec<str>, mut store: WorkspaceStore, pal: Palette)
                     let t0 = host_mono_ms()
                     let prof = store.api.get_my_profile()
                     let ms = host_mono_ms() - t0
-                    if prof is .Some(me) {
+                    if prof is .Some(me) && me.id > 0 {
                         let who = if c.redact { "authenticated" } else if !me.name.is_empty() { me.name.clone() } else { "ok" }
                         rows.push(["api check", "ok", "${who} (${ms}ms)"])
                     } else {
-                        rows.push(["api check", "fail", "${if store.api.last_error.is_empty() { "request failed" } else { store.api.last_error.clone() }} (${ms}ms)"])
+                        rows.push(["api check", "fail", "${if store.api.last_error.is_empty() { "response was not a Basecamp profile" } else { store.api.last_error.clone() }} (${ms}ms)"])
                     }
                 }
             }
             if c.json { host_println(std.json.encode(rows)) } else { cli_table(c, ["CHECK", "STATE", "DETAIL"], rows) }
-            0u8
+            doctor_exit_code(rows)
         }
         "sync" => {
             if !store.authenticated { return cli_fail("not authenticated", "run `basecamp auth login` or `lazycamp auth token`") }
@@ -250,4 +256,9 @@ test "cli arg parsing strips flags cleanly" {
     let parsed = parse_cli(["doctor", "--json", "--no-color", "--check-api", "--redact"], default_dark_palette(), true)
     assert parsed.json && !parsed.color && parsed.check_api && parsed.redact && parsed.rest.len() == 1 && parsed.rest[0] == "doctor"
     assert redact_home("/home/alice/.cache/lazycamp/cache.json", "/home/alice") == "~/.cache/lazycamp/cache.json"
+}
+
+test "doctor exits nonzero only when a check fails" {
+    assert doctor_exit_code([["api check", "fail", "HTTP 401"], ["tls", "ok", ""]]) == 1u8
+    assert doctor_exit_code([["api check", "ok", "me"], ["basecamp auth", "--", ""], ["ca roots", "warn", ""]]) == 0u8
 }

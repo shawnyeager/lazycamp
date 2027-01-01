@@ -121,7 +121,7 @@ pub struct UiState {
     pub last_completed: i64 = 0, pub last_trashed: Option<TrashBackup> = .None
     pub show_completed_todos: bool = false, pub show_on_hold: bool = false, pub step_sel: u64 = 0
     pub palette: Palette = default_dark_palette(), pub zone: Zone = Zone {}
-    pub follow_omarchy: bool = true, pub read_only: bool = false, pub running: bool = true, pub term_cols: u16 = 120, pub term_rows: u16 = 34
+    pub follow_omarchy: bool = true, pub read_only: bool = false, pub running: bool = true, pub force_quit: bool = false, pub term_cols: u16 = 120, pub term_rows: u16 = 34
     pub account_epoch: u64 = 0
 }
 

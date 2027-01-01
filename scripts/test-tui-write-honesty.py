@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Check that the TUI never claims a write it did not send, against the mock API in test-tui-flows.py.
+
+Usage: scripts/test-tui-write-honesty.py [binary] [check-name-filter]
+"""
+import importlib.util
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("flows", f"{HERE}/test-tui-flows.py")
+flows = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(flows)
+Tui, ME, BOB = flows.Tui, flows.ME, flows.BOB
+
+CONTRACT = ('<bc-attachment sgid="sgid-contract" content-type="application/pdf" filename="contract.pdf" '
+            'href="https://storage.3.basecamp.com/1/blobs/k9/download/contract.pdf" caption="Signed copy"></bc-attachment>')
+DAN = ('<bc-attachment sgid="sgid-dan" content-type="application/vnd.basecamp.mention">'
+       '<figure><figcaption>Dan Departed</figcaption></figure></bc-attachment>')
+RICH = f'<div>Please <strong>sign</strong> the <a href="https://example.com/c">contract</a>, {DAN}</div><h2>Terms</h2>{CONTRACT}'
+CHECKS = []
+
+
+def check(f):
+    CHECKS.append(f)
+    return f
+
+
+def until(cond, timeout=4.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return cond()
+
+
+def ready(api, home, **kw):
+    t = Tui(api, home, **kw)
+    t.see("Task 00")
+    t.wait("Syncing", gone=True)
+    return t
+
+
+def completions(api):
+    return [p for _, p, _ in api.writes if p.endswith("/completion.json")]
+
+
+def puts(api):
+    return [b["content"] for m, p, b in api.writes if m == "PUT" and p == "/comments/77.json"]
+
+
+def with_own_comment(api, home, html=RICH, **kw):
+    api.routes["/recordings/1000/comments.json"] = [
+        {"id": 77, "content": html, "creator": ME, "created_at": "2026-01-10T03:00:00Z"}]
+    t = ready(api, home, **kw)
+    t.see("Please sign")
+    t.key("4", "E")
+    t.see("[Attachment: contract.pdf]")
+    return t
+
+
+@check
+def signed_out_writes_change_nothing(api, home):
+    t = ready(api, home)
+    t.key("q")
+    t.see("EXITED")
+    t = Tui(api, home, extra_env={"BASECAMP_TOKEN": "", "LAZYCAMP_TOKEN": ""})
+    t.see("Task 00", 6.0)
+    t.see("Not signed in")
+    for key in ("Space", "D", "B", "e", "d", "c"):
+        t.key(key)
+        scr = t.screen()
+        for claim in ("Completed", "Trashed", "Bookmarked"):
+            assert claim not in scr, f"{key} claimed {claim!r} while signed out"
+        assert "nothing was changed" in scr, f"{key} gave no signed-out error"
+        assert "Task 00" in t.selected(), f"{key} changed local state while signed out"
+    assert not api.writes, api.writes
+
+
+@check
+def refresh_reloads_the_open_ping(api, home):
+    t = ready(api, home)
+    t.workspace_row(3)
+    t.see("Hey Ada ping hello")
+    api.routes["/chats/800/lines.json"].append(
+        {"id": 802, "content": "Second ping line", "type": "Chat::Lines::Text", "creator": BOB, "created_at": "2026-01-10T03:05:00Z"})
+    t.key("R")
+    t.see("Second ping line")
+
+
+@check
+def poll_reloads_the_open_ping(api, home):
+    t = ready(api, home, extra_env={"LAZYCAMP_POLL_SECONDS": "1"})
+    t.workspace_row(3)
+    t.see("Hey Ada ping hello")
+    api.routes["/chats/800/lines.json"].append(
+        {"id": 802, "content": "Second ping line", "type": "Chat::Lines::Text", "creator": BOB, "created_at": "2026-01-10T03:05:00Z"})
+    t.see("Second ping line")
+
+
+@check
+def refresh_reloads_the_open_checkin(api, home):
+    t = ready(api, home)
+    t.project(5)
+    t.see("Shipped Lazycamp")
+    api.routes["/questions/901/answers.json"].append(
+        {"id": 911, "content": "<p>Second answer</p>", "group_on": flows.day(0), "creator": BOB, "created_at": "2026-01-10T03:05:00Z"})
+    t.key("R")
+    t.see("Second answer")
+
+
+@check
+def unchanged_comment_edit_sends_nothing(api, home):
+    t = with_own_comment(api, home)
+    t.key("Enter")
+    time.sleep(0.5)
+    assert not puts(api), f"E then Enter rewrote the comment: {puts(api)}"
+    t.see("No changes made")
+
+
+@check
+def comment_edit_keeps_markup_and_attachments(api, home):
+    t = with_own_comment(api, home)
+    t.key("Home")
+    t.type("Hi! ")
+    t.key("End")
+    t.type(" by *Friday*")
+    t.key("Enter")
+    assert until(lambda: puts(api)), "edit was not sent"
+    want = RICH.replace("Please", "Hi! Please") + " by <em>Friday</em>"
+    assert puts(api) == [want], f"\n got {puts(api)}\nwant {want}"
+
+
+@check
+def comment_edit_refuses_to_drop_an_attachment(api, home):
+    t = with_own_comment(api, home)
+    t.key("C-u")
+    t.type("All new text")
+    t.key("Enter")
+    time.sleep(0.5)
+    assert not puts(api), f"attachment dropped: {puts(api)}"
+    t.see("All new text")
+    t.see("keep [Attachment: contract.pdf]")
+
+
+@check
+def comment_edit_in_editor_keeps_attachments(api, home):
+    ed = f"{home}/bin/ed.sh"
+    with open(ed, "w") as fh:
+        fh.write("#!/bin/sh\nsed -i 's/Please/Kindly/' \"$1\"\n")
+    os.chmod(ed, 0o755)
+    t = with_own_comment(api, home, extra_env={"VISUAL": ed})
+    t.key("End")
+    t.type(" soon")
+    t.key("C-e")
+    assert until(lambda: puts(api)), "editor save was not sent"
+    got = puts(api)[0]
+    for part in ("Kindly <strong>sign</strong>", CONTRACT, DAN, "soon"):
+        assert part in got, f"{part!r} missing from {got}"
+    assert got.count("Signed copy") == 1, got
+
+
+@check
+def failed_editor_comment_edit_reopens_the_draft(api, home):
+    ed = f"{home}/bin/ed.sh"
+    with open(ed, "w") as fh:
+        fh.write(f"#!/bin/sh\ncp \"$1\" {home}/seed.md\nsed -i 's/Please/Kindly/' \"$1\"\ntouch \"$1\"\n")
+    os.chmod(ed, 0o755)
+    api.wfail = True
+    t = with_own_comment(api, home, extra_env={"VISUAL": ed})
+    t.key("C-e")
+    t.see("Ctrl+E to reopen")
+    api.wfail = False
+    api.writes.clear()
+    t.key("E")
+    t.see("[Attachment: contract.pdf]")
+    t.key("C-e")
+    assert until(lambda: puts(api)), "retry was not sent"
+    assert "Kindly **sign**" in open(f"{home}/seed.md").read(), "the failed draft was lost"
+    assert CONTRACT in puts(api)[0] and "Kindly" in puts(api)[0], puts(api)
+
+
+@check
+def quit_flushes_every_queued_write(api, home):
+    t = ready(api, home)
+    api.wdelay = 2.0
+    t0 = time.time()
+    t.key("Space", "Space", "Space", "q")
+    told = t.wait("changes before quitting", 1.0)
+    t.see("EXITED", 12.0)
+    print(f"  exited after {time.time() - t0:.1f}s with {len(completions(api))} of 3 completions sent")
+    assert len(set(completions(api))) == 3, f"quit dropped writes, sent {completions(api)}"
+    assert told, "quit did not say it was still saving"
+
+
+@check
+def quit_stays_open_when_a_write_fails(api, home):
+    t = ready(api, home)
+    api.wdelay, api.wfail = 1.0, True
+    t.key("Space", "q")
+    t.see("Could not update", 4.0)
+    time.sleep(0.5)
+    assert "EXITED" not in t.screen(), "quit hid a failed write"
+    assert "Task 00" in t.screen(), "failed completion was not rolled back"
+    t.key("q")
+    t.see("EXITED", 2.0)
+
+
+@check
+def account_switch_waits_for_queued_writes(api, home):
+    t = ready(api, home)
+    api.wdelay = 1.5
+    t.key("Space", "Space", "C-k")
+    t.type("switch account")
+    t.key("Enter")
+    t.see("Northstar")
+    t.key("Down", "Enter")
+    t.see("before switching accounts", 1.0)
+    assert until(lambda: len(completions(api)) == 2, 6.0), completions(api)
+
+
+@check
+def signed_out_download_does_not_claim_progress(api, home):
+    t = ready(api, home)
+    t.project(1)
+    t.pick("Root doc 01")
+    t.see("[Attachment: map.png]")
+    t.key("q")
+    t.see("EXITED")
+    t = Tui(api, home, extra_env={"BASECAMP_TOKEN": "", "LAZYCAMP_TOKEN": ""})
+    t.see("Task 00", 6.0)
+    t.see("Not signed in")
+    t.project(1)
+    t.pick("Root doc 01")
+    t.see("[Attachment: map.png]")
+    t.key("d")
+    time.sleep(0.4)
+    scr = t.screen()
+    assert "Downloading" not in scr, scr
+    t.key("Enter")
+    time.sleep(0.6)
+    scr = t.screen()
+    assert "Downloading" not in scr, scr
+    assert "Saved" not in scr, scr
+    assert "nothing was changed" in scr, scr
+    assert t.saved() == {}, t.saved()
+    assert not api.download_auth, api.download_auth
+
+
+@check
+def editor_comment_keeps_h2(api, home):
+    ed = f"{home}/bin/ed.sh"
+    with open(ed, "w") as fh:
+        fh.write("#!/bin/sh\nsed -i 's/Please/Kindly/' \"$1\"\n")
+    os.chmod(ed, 0o755)
+    t = with_own_comment(api, home, extra_env={"VISUAL": ed})
+    t.key("C-e")
+    assert until(lambda: puts(api)), "editor save was not sent"
+    got = puts(api)[0]
+    assert "<h2>Terms</h2>" in got, got
+    assert "<h1>Terms</h1>" not in got, got
+
+
+@check
+def second_q_force_quits_while_saving(api, home):
+    t = ready(api, home)
+    api.wdelay = 8.0
+    t.key("Space", "q")
+    t.see("Press q again", 2.0)
+    t0 = time.time()
+    t.key("q")
+    t.see("EXITED", 3.0)
+    assert time.time() - t0 < 4.0, "force quit waited for the delayed write"
+
+
+def main():
+    if not shutil.which("tmux"):
+        print("tmux not found", file=sys.stderr)
+        return 1
+    api, failed = flows.Api(), 0
+    for f in CHECKS:
+        if flows.ONLY not in f.__name__:
+            continue
+        api.reset()
+        home = tempfile.mkdtemp(prefix="bcwrite_")
+        os.mkdir(f"{home}/bin")
+        try:
+            f(api, home)
+            print(f"PASS {f.__name__}", flush=True)
+        except AssertionError as e:
+            failed += 1
+            print(f"FAIL {f.__name__}: {e}", flush=True)
+        finally:
+            flows.subprocess.run(["tmux", "-L", f"bcflow{os.getpid()}", "kill-server"], capture_output=True)
+            shutil.rmtree(home, ignore_errors=True)
+    print(f"{failed} failed" if failed else "all write-honesty checks passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

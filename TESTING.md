@@ -1,6 +1,6 @@
-# Alpha & Beta Testing Guide
+# Testing Guide
 
-Thanks for testing **lazycamp**! This 5-minute guide gets you installed, connected safely, and reporting high-signal feedback.
+Thanks for testing **lazycamp**! The current release is `v0.2.0`. It is still pre-1.0, so start in `--read-only` mode. This 5-minute guide gets you installed, connected safely, and reporting high-signal feedback.
 
 ---
 
@@ -77,15 +77,15 @@ Please try these flows and let us know what felt great, slow, confusing, or brok
 
 ---
 
-## 5. Known Alpha Limitations
+## 5. Known Limitations
 
-These are already tracked in [ROADMAP.md](ROADMAP.md)—no need to re-report unless you hit a crash:
+These are known in `v0.2.0`, so there is no need to report them unless you hit a crash:
 
-- **Multi-line `$EDITOR` authoring & `@mentions` (`Ctrl+E` / `@` + `Tab`)**: Press `Ctrl+E` directly (or inside an inline composer) to compose/edit messages, docs, comments, Campfire, Pings, and Check-ins in `$VISUAL`/`$EDITOR` as Markdown with `@Name` completion (`<bc-attachment sgid="...">`); drafts are preserved if submission fails and blocked in `--read-only`.
-- **Attachments**: `d` downloads files up to 32 MB. Use `o` for larger ones. Uploading files is not wired yet.
-- **Email Forward replies**: Basecamp's API lists replies but cannot create them, so `c` points you to the browser (`o`).
-- **Global server search (`S` / `Ctrl+K`)**: Press `S` (or type an unmatched query in `Ctrl+K`) to query `GET /search.json` across projects with type (`[ ]`) and project (`p`) filters, then press `Enter` (or `f` from Tasks/Notifications/Calendar/Activity) to jump straight into the recording's project & tool.
-- **Bookmarks, Pings, accounts, yank**: `B` toggles a Basecamp bookmark (`POST/DELETE /recordings/{id}/bookmark.json`) and `[1]─Workspace → Bookmarks` lists `GET /my/bookmarks.json`. From People, `i` or `m` opens or creates a 1:1 Ping (`POST /circles.json` with `user_ids`). From Pings, `a` opens the person picker. `Ctrl+K → Switch account` changes the live account without restarting. `y` copies the selected URL through OSC-52, including in `--read-only`.
+- **Uploads**: Uploading files is not wired yet. Use `o` to add files in Basecamp.
+- **Downloads over 32 MB**: `d` downloads files up to 32 MB. Use `o` for larger ones.
+- **Email Forward replies are read-only**: Basecamp's API lists replies but cannot create them, so `c` points you to the browser (`o`).
+
+See [ROADMAP.md](ROADMAP.md) for what has shipped and what is out of scope.
 
 ---
 
@@ -103,4 +103,4 @@ If something fails inside the TUI (unexpected HTTP status, slow endpoint, or fai
 LAZYCAMP_LOG=/tmp/lazycamp.log lazycamp
 ```
 
-Then open a [Bug Report](https://github.com/shawnyeager/lazycamp/issues/new?template=bug_report.yml) or share impressions via [Alpha Feedback](https://github.com/shawnyeager/lazycamp/issues/new?template=alpha_feedback.yml).
+Then open a [Bug Report](https://github.com/shawnyeager/lazycamp/issues/new?template=bug_report.yml) or share impressions via the [Feedback form](https://github.com/shawnyeager/lazycamp/issues/new?template=alpha_feedback.yml).

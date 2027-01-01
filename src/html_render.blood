@@ -14,6 +14,8 @@ pub struct RichLine {
     pub is_quote: bool = false
     pub is_code: bool = false
     pub is_hr: bool = false
+    /// 1-6 when this line is a heading, else 0.
+    pub heading_level: u64 = 0
 }
 
 pub fn RichLine.plain(line: RichLine) -> str {
@@ -103,7 +105,9 @@ pub fn markdown_to_html_info(text: str, people: Vec<BcPerson>) -> (str, bool) {
         }
         if parse_md_heading(tr) is .Some(body) {
             rich = true; prev_was_div = false
-            out.push("<h1>"); push_inline_html(mut out, body, people, mut rich); out.push("</h1>")
+            let level = 0u64
+            while level < tr.len() && tr.byte(level) == '#' { level += 1 }
+            out.push("<h$level>"); push_inline_html(mut out, body, people, mut rich); out.push("</h$level>")
             i += 1; continue
         }
         if parse_md_quote(tr) is .Some(_) {
@@ -174,7 +178,12 @@ pub fn html_to_markdown(html: str) -> str {
         let row = ""
         if line.is_quote { row.push("> ") }
         let all_heading = !line.is_quote && line.spans.all({ sp => sp.style == .Heading || sp.text.trim().is_empty() })
-        if all_heading { row.push("# ") }
+        if all_heading {
+            let level = if line.heading_level == 0 { 1u64 } else { line.heading_level }
+            let marks = 0u64
+            while marks < level { row.push("#"); marks += 1 }
+            row.push(" ")
+        }
         for si in 0..line.spans.len() {
             let sp = line.spans[si]
             if si == 0 && sp.style == .Muted && sp.text == "\u{2022} " { row.push("- "); continue }
@@ -557,7 +566,7 @@ priv struct ListLevel { priv ordered: bool, priv next: i64, priv base: u64, priv
 
 priv struct RichBuilder {
     priv lines: Vec<RichLine> = [], priv cur: Vec<RichSpan> = [], priv width: u64 = 0, priv keep_newlines: bool = false
-    priv bold: u64 = 0, priv italic: u64 = 0, priv code: u64 = 0, priv heading: u64 = 0, priv mark: u64 = 0, priv struck: u64 = 0
+    priv bold: u64 = 0, priv italic: u64 = 0, priv code: u64 = 0, priv heading: u64 = 0, priv heading_level: u64 = 0, priv mark: u64 = 0, priv struck: u64 = 0
     priv quote: u64 = 0, priv pre: u64 = 0, priv pre_fresh: bool = false
     priv link_href: str = "", priv link_has_text: bool = false
     priv lists: Vec<ListLevel> = [], priv marker: str = "", priv cells: u64 = 0, priv gap: bool = false, priv gap_in_quote: bool = false
@@ -639,7 +648,11 @@ priv fn RichBuilder.open(mut b: RichBuilder, name: str, tag: str) {
         "em" | "i" => b.italic += 1, "mark" => b.mark += 1, "s" | "strike" | "del" => b.struck += 1,
         "code" | "kbd" | "samp" | "tt" | "var" => b.code += 1,
         "q" => b.put("\u{201C}", b.style()),
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h7" | "h8" => { b.end_line(); b.want_gap(); b.heading += 1 },
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h7" | "h8" => {
+            b.end_line(); b.want_gap(); b.heading += 1
+            b.heading_level = if name.len() >= 2 && std.text.is_ascii_digit(name.byte(1)) { (name.byte(1) - '0').to_u64() } else { 1 }
+            if b.heading_level > 6 { b.heading_level = 6 }
+        },
         "p" => { b.end_line(); b.want_gap() },
         "blockquote" => { b.end_line(); b.want_gap(); b.quote += 1 },
         "pre" => { b.end_line(); b.want_gap(); b.pre += 1; b.pre_fresh = true },
@@ -669,7 +682,7 @@ priv fn RichBuilder.close(mut b: RichBuilder, name: str) {
         "em" | "i" => b.italic = dec(b.italic), "mark" => b.mark = dec(b.mark),
         "s" | "strike" | "del" => b.struck = dec(b.struck), "code" | "kbd" | "samp" | "tt" | "var" => b.code = dec(b.code),
         "q" => b.put("\u{201D}", b.style()),
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h7" | "h8" => { b.end_line(); b.heading = dec(b.heading); b.want_gap() },
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h7" | "h8" => { b.end_line(); b.heading = dec(b.heading); if b.heading == 0 { b.heading_level = 0 }; b.want_gap() },
         "p" => { b.end_line(); b.want_gap() },
         "blockquote" => { b.end_line(); b.quote = dec(b.quote); b.want_gap() },
         "pre" => { b.end_line(); b.pre = dec(b.pre); b.want_gap() },
@@ -830,7 +843,8 @@ priv fn RichBuilder.end_line(mut b: RichBuilder) {
     let list_ind = if b.lists.is_empty() { 0u64 } else { b.lists[b.lists.len() - 1].hang }
     let hang = std.num.min(list_ind + 2 * dec(b.quote), limit / 2)
     let mw = text_width(marker)
-    let w = LineWrapper { limit, indent: if hang >= mw { hang - mw } else { 0u64 }, hang, is_quote, is_code }
+    let heading_level = if b.heading > 0 { b.heading_level } else { 0u64 }
+    let w = LineWrapper { limit, indent: if hang >= mw { hang - mw } else { 0u64 }, hang, is_quote, is_code, heading_level }
     if !marker.is_empty() { w.used = mw; w.row.push(RichSpan { text: move marker, style: .Muted }) }
     w.wrap(spans)
     std.Vec.append_move(mut b.lines, std.mem.take(mut w.lines))
@@ -842,7 +856,7 @@ priv fn only_spaces(spans: Vec<RichSpan>) -> bool {
 }
 
 priv struct LineWrapper {
-    priv limit: u64, priv indent: u64, priv hang: u64, priv is_quote: bool, priv is_code: bool
+    priv limit: u64, priv indent: u64, priv hang: u64, priv is_quote: bool, priv is_code: bool, priv heading_level: u64 = 0
     priv lines: Vec<RichLine> = [], priv row: Vec<RichSpan> = [], priv used: u64 = 0, priv has_text: bool = false
     priv word: Vec<RichSpan> = [], priv word_width: u64 = 0, priv space: Option<(RichStyle, str, str)> = .None
 }
@@ -888,6 +902,6 @@ priv fn LineWrapper.put_cluster(mut w: LineWrapper, cl: str, from: RichSpan) {
 
 priv fn LineWrapper.end_row(mut w: LineWrapper) {
     if w.row.is_empty() { return }
-    w.lines.push(RichLine { spans: std.mem.take(mut w.row), indent: w.indent, is_quote: w.is_quote, is_code: w.is_code })
+    w.lines.push(RichLine { spans: std.mem.take(mut w.row), indent: w.indent, is_quote: w.is_quote, is_code: w.is_code, heading_level: w.heading_level })
     w.indent = w.hang; w.used = 0; w.has_text = false
 }
