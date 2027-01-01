@@ -1,18 +1,41 @@
 /// Defensive Basecamp 4/5 JSON decoders (never fail on malformed/partial payloads) and request body encoders.
-/// A decoder cannot tell a bad body from an empty one. `ApiClient` rejects bad bodies with `json_is_valid` and `json_is_list` first.
+/// A decoder cannot tell a bad body from an empty one. `ApiClient` rejects bad bodies with the `json_is_*` checks first.
 namespace lazycamp
 
 pub fn json_is_valid(json: str) -> bool { !jd_parse(json).is_empty() }
 
-/// True for an array, or for an object that wraps one such as `{"projects": []}`.
-pub fn json_is_list(json: str) -> bool {
-    let doc = jd_parse(json)
-    if doc.is_empty() { return false }
-    let root = doc.root()
-    if !root.is_object() { return root.is_array() }
-    let it = root.fields()
-    while it.next(root) is .Some(f) { if f.value.is_array() { return true } }
-    false
+/// True for `[]`, or for an object whose `wrapper` field is `[]`. Pass "" for an endpoint that only sends a bare array.
+/// An error such as `{"errors":["maintenance"]}` or `["maintenance"]` is not an empty list.
+pub fn json_is_empty_list(json: str, wrapper: str) -> bool {
+    jd_one(json) { n =>
+        if n.is_array() { n.at(0).is_none() }
+        else if !wrapper.is_empty() && n.get(wrapper) is .Some(v) { v.is_array() && v.at(0).is_none() }
+        else { false }
+    }
+}
+/// A company can turn Pings off. Basecamp then answers 403 with this error, and the person has no Pings.
+pub fn json_says_pings_off(json: str) -> bool { jd_one(json) { n => jd_str(n, "error") == "Pings have been disabled" } }
+
+/// True for a single to-do, card, profile, or other Basecamp record. Every record has an id.
+pub fn json_is_record(json: str) -> bool { jd_one(json) { n => jd_int(n, "id") > 0 } }
+pub fn json_is_auth_info(json: str) -> bool { jd_one(json) { n => jd_has_lists(n, ["accounts"]) } }
+pub fn json_is_card_table(json: str) -> bool { jd_one(json) { n => jd_int(n, "id") > 0 && jd_has_lists(n, ["lists"]) } }
+pub fn json_is_readings(json: str) -> bool { jd_one(json) { n => jd_has_lists(n, ["unreads", "reads"]) } }
+pub fn json_is_assignments(json: str) -> bool { jd_one(json) { n => jd_has_lists(n, ["priorities", "non_priorities"]) } }
+pub fn json_is_upcoming_schedule(json: str) -> bool {
+    jd_one(json) { n => jd_has_lists(n, ["schedule_entries", "recurring_schedule_entry_occurrences", "assignables"]) }
+}
+/// A chart that is switched off may leave out its dots.
+pub fn json_is_hill_chart(json: str) -> bool {
+    jd_one(json) { n => jd_has_lists(n, ["dots"]) || (n.get("enabled").is_some() && !jd_bool(n, "enabled")) }
+}
+
+priv fn jd_has_lists(n: std.json.DocNode, keys: Vec<str>) -> bool {
+    for key in keys {
+        let .Some(v) = n.get(key) else { return false }
+        if !v.is_array() { return false }
+    }
+    true
 }
 
 priv fn jd_parse(json: str) -> std.json.Doc {
@@ -334,7 +357,6 @@ pub fn decode_upcoming_schedule(json: str) -> Vec<BcScheduleEntry> {
     let doc = jd_parse(json)
     if doc.is_empty() { return [] }
     let root = doc.root()
-    if root.is_array() { return jd_each(root, read_schedule_entry) }
     let out = jd_items(root, "schedule_entries", read_schedule_entry)
     for occ in move jd_items(root, "recurring_schedule_entry_occurrences", read_schedule_entry) {
         occ.kind = "occurrence"
@@ -509,7 +531,6 @@ pub fn decode_assignments(json: str) -> Vec<BcAssignment> {
     let doc = jd_parse(json)
     if doc.is_empty() { return [] }
     let root = doc.root()
-    if root.is_array() { return jd_each(root, read_assignment) }
     let all = jd_items(root, "priorities", read_assignment)
     for item in mut all { item.priority = true }
     all.append_move(jd_items(root, "non_priorities", read_assignment))
@@ -702,7 +723,36 @@ test "search decoder handles array and wrapped payloads with bucket fallback" {
 }
 
 test "a cut or foreign body is not mistaken for an empty list" {
-    for json in ["", "[", "[{\"id\":1},{\"id\"", "<html>502</html>"] { assert !json_is_valid(json) && !json_is_list(json) }
-    for json in ["null", "{}", "{\"error\":\"nope\"}"] { assert json_is_valid(json) && !json_is_list(json) }
-    for json in ["[]", "{\"projects\":[]}"] { assert json_is_valid(json) && json_is_list(json) }
+    for json in ["", "[", "[{\"id\":1},{\"id\"", "<html>502</html>"] { assert !json_is_valid(json) && !json_is_empty_list(json, "projects") }
+    for json in ["null", "{}", "{\"error\":\"nope\"}"] { assert json_is_valid(json) && !json_is_empty_list(json, "projects") }
+    assert json_is_empty_list("[]", "") && json_is_empty_list("[]", "projects") && json_is_empty_list("{\"projects\":[]}", "projects")
+}
+
+test "an error that holds an array is not mistaken for an empty list" {
+    for json in ["{\"errors\":[\"maintenance\"]}", "{\"errors\":[]}", "[\"maintenance\"]", "{\"projects\":[\"maintenance\"]}", "{\"projects\":null}"] {
+        assert !json_is_empty_list(json, "projects") && !json_is_empty_list(json, "")
+    }
+    assert !json_is_empty_list("{\"projects\":[]}", "") && !json_is_empty_list("{\"projects\":[]}", "events")
+}
+
+test "only the documented refusal means Pings are off" {
+    assert json_says_pings_off("{\"error\":\"Pings have been disabled\"}")
+    for json in ["", "[]", "{}", "{\"error\":\"Forbidden\"}", "{\"errors\":[\"Pings have been disabled\"]}"] { assert !json_says_pings_off(json) }
+}
+
+test "a valid body of the wrong shape is not mistaken for an empty one" {
+    for json in ["", "null", "[]", "{}", "{\"error\":\"maintenance\"}", "{\"errors\":[\"maintenance\"]}", "{\"id\":0}"] {
+        assert !json_is_record(json) && !json_is_auth_info(json) && !json_is_card_table(json) && !json_is_hill_chart(json)
+        assert !json_is_readings(json) && !json_is_assignments(json) && !json_is_upcoming_schedule(json)
+    }
+    assert !json_is_card_table("{\"id\":60,\"title\":\"Board\"}") && !json_is_card_table("{\"id\":60,\"lists\":null}")
+    assert !json_is_assignments("{\"priorities\":[]}") && !json_is_readings("{\"reads\":[]}") && !json_is_hill_chart("{\"enabled\":true}")
+}
+
+test "a real empty body keeps its shape" {
+    assert json_is_record("{\"id\":1}") && json_is_auth_info("{\"accounts\":[]}") && json_is_card_table("{\"id\":60,\"lists\":[]}")
+    assert json_is_readings("{\"unreads\":[],\"reads\":[]}")
+    assert json_is_assignments("{\"priorities\":[],\"non_priorities\":[]}")
+    assert json_is_upcoming_schedule("{\"schedule_entries\":[],\"recurring_schedule_entry_occurrences\":[],\"assignables\":[]}")
+    assert json_is_hill_chart("{\"enabled\":true,\"dots\":[]}") && json_is_hill_chart("{\"enabled\":false}")
 }

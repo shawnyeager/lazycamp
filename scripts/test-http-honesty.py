@@ -22,7 +22,26 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else f"{ROOT}/dist/lazycamp-omarchy-linux-x86_64")
 ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
 CLIENT_TIMEOUT_S = 15
+with open(f"{ROOT}/package.blood") as fh:
+    VERSION = re.search(r'version: "([^"]+)"', fh.read()).group(1)
+STOCK_AGENT = "lazycamp/{} (https://github.com/shawnyeager/lazycamp)"
 COMMENTS = "/recordings/1000/comments.json"
+# Valid JSON that no single-object endpoint sends.
+WRONG_SHAPES = [b'{"error":"maintenance"}', b'{"errors":["maintenance"]}', b"[]", b"{}", b"null"]
+# Valid JSON that is not a list, or not a list of records.
+NOT_LISTS = [b'{"error":"maintenance"}', b'{"errors":["maintenance"]}', b'["maintenance"]', b"{}", b"null"]
+# What a global sync loads: name in the error -> (path, cache scope, bodies that are not an answer).
+SECTIONS = {
+    "assignments": ("/my/assignments.json", "assignments", WRONG_SHAPES),
+    "notifications": ("/my/readings.json", "notifications", WRONG_SHAPES),
+    "profile": ("/my/profile.json", "me", WRONG_SHAPES),
+    "schedule": ("/reports/schedules/upcoming.json", "schedule", WRONG_SHAPES),
+    "projects": ("/projects.json", "projects", NOT_LISTS),
+    "people": ("/people.json", "people", NOT_LISTS),
+    "pings": ("/circles.json", "pings", NOT_LISTS),
+    "activity": ("/reports/progress.json", "activity", NOT_LISTS),
+    "bookmarks": ("/my/bookmarks.json", "bookmarks", NOT_LISTS),
+}
 
 
 def tool(i, name, title, position):
@@ -49,9 +68,16 @@ def routes():
         "/my/profile.json": {"id": 1, "name": "Ada Tester"},
         "/my/assignments.json": {"priorities": [], "non_priorities": [todo(1000, "Task 00", 20)]},
         "/my/readings.json": {"unreads": [], "reads": []},
+        "/people.json": [{"id": 2, "name": "Bob Builder"}],
+        "/circles.json": [{"id": 800, "title": "Bob Builder"}],
+        "/reports/progress.json": [{"id": 850, "action": "completed", "target": "Launch checklist"}],
+        "/my/bookmarks.json": [{"id": 70, "recording": {"id": 7000, "title": "Saved memo", "type": "Document"}}],
+        "/reports/schedules/upcoming.json": {"schedule_entries": [{"id": 500, "summary": "Standup", "starts_at": "2027-01-04T15:00:00Z"}],
+                                             "recurring_schedule_entry_occurrences": [], "assignables": []},
         "/projects.json": projects(),
-        "/todos/1000.json": todo(1000, "Task 00", 20),
+        "/todos/1000.json": {**todo(1000, "Task 00", 20), "description": "<p>Body of task zero</p>"},
         "/todosets/10.json": {"id": 10}, "/todosets/11.json": {"id": 11},
+        "/todosets/10/hill.json": {"enabled": True, "dots": [{"id": 20, "label": "Launch", "position": 40}]},
         "/todosets/10/todolists.json": [{"id": 20, "title": "Launch", "completed_ratio": "0/1"}],
         "/todosets/11/todolists.json": [{"id": 22, "title": "Reading", "completed_ratio": "0/1"}],
         "/todolists/20/todos.json": [todo(3002, "Direct todo", 20)],
@@ -66,7 +92,9 @@ class Mock:
     def __init__(self):
         self.routes = routes()
         self.raw = {}  # path -> (body bytes, declared Content-Length)
-        self.posts, self.statuses = [], []
+        self.refused = {}  # path -> (status, body bytes)
+        self.lost_pages = set()  # paths whose first page links to a second page that answers 404
+        self.posts, self.statuses, self.agents = [], [], []
         self.on_post = "ok"
         mock = self
 
@@ -97,9 +125,13 @@ class Mock:
 
             def do_GET(self):
                 path, _, query = re.sub(r"^/1(?=/)", "", self.path).partition("?")
+                mock.agents.append(self.headers.get("User-Agent"))
                 if path in mock.raw:
                     mock.statuses.append((path, 200))
                     return self.reply(200, *mock.raw[path])
+                if path in mock.refused:
+                    mock.statuses.append((path, mock.refused[path][0]))
+                    return self.reply(*mock.refused[path])
                 payload, headers = mock.routes.get(path, []), []
                 if path == "/projects.json":
                     page = 2 if query == "page=2" else 1
@@ -111,6 +143,11 @@ class Mock:
                     headers.append(("ETag", etag))
                     if page == 1:
                         headers.append(("Link", f'<{mock.base}/1/projects.json?page=2>; rel="next"'))
+                if path in mock.lost_pages:
+                    if query == "page=2":
+                        mock.statuses.append((self.path, 404))
+                        return self.reply(404, b"")
+                    headers.append(("Link", f'<{mock.base}{self.path}?page=2>; rel="next"'))
                 mock.statuses.append((self.path, 200))
                 self.reply(200, json.dumps(payload).encode(), headers=headers)
 
@@ -150,8 +187,11 @@ class App:
         self.tmux("kill-server")
         shutil.rmtree(self.home, ignore_errors=True)
 
+    def run(self, *args):
+        return subprocess.run([*self.cmd, *args], env=self.env, capture_output=True, text=True, timeout=60)
+
     def sync(self):
-        return subprocess.run([*self.cmd, "sync", "--json"], env=self.env, capture_output=True, text=True, timeout=60)
+        return self.run("sync", "--json")
 
     def cached(self, scope):
         try:
@@ -163,9 +203,12 @@ class App:
     def tmux(self, *args):
         return subprocess.run(["tmux", "-L", self.sock, *args], capture_output=True, text=True).stdout
 
-    def open(self):
-        env = [f"{k}={v}" for k, v in self.env.items()]
+    def launch(self, **extra):
+        env = [f"{k}={v}" for k, v in {**self.env, **extra}.items()]
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "s", "-x", "132", "-y", "36", shlex.join(["env", "-i", *env, *self.cmd]))
+
+    def open(self):
+        self.launch()
         self.see("Task 00")
         self.settle()
 
@@ -200,12 +243,12 @@ class App:
         self.key("Enter")
         wait(lambda: self.mock.posts, "the comment POST", 4)
 
-    def open_project(self):
+    def open_project(self, shows="Direct todo"):
         self.key("C-k")
         self.tmux("send-keys", "-t", "s", "-l", "Harbor 00")
         time.sleep(0.2)
         self.key("Enter")
-        self.see("Direct todo")
+        self.see(shows)
         self.settle()
 
 
@@ -257,7 +300,7 @@ def short_body_fails_the_sync(app):
 
 
 def malformed_list_fails_the_sync(app):
-    for body in [json.dumps(projects()).encode()[:300], b"<html>maintenance</html>", b"", b'{"error":"nope"}']:
+    for body in [json.dumps(projects()).encode()[:300], b"<html>maintenance</html>", b"", *NOT_LISTS]:
         app.mock.raw["/projects.json"] = (body, len(body))
         res = app.sync()
         assert res.returncode != 0, f"{body[:30]!r} was read as an empty list: {res.stdout.strip()}"
@@ -303,10 +346,351 @@ def bad_tool_body_keeps_that_tools_cache(app):
     assert held() == (want[0], [], want[2]), f"a real empty list was not stored: {held()}"
 
 
+def lost_later_page_fails_the_project(app):
+    path = "/todolists/20/todos.json"
+
+    def held():
+        return [t["content"] for s in app.cached("proj:100")["todo_sets"] if s["tool_id"] == 10 for t in s["todos"]]
+
+    app.mock.lost_pages = {path}
+    app.open()
+    app.open_project(shows="Sync error")
+    assert (f"/1{path}?page=2", 404) in app.mock.statuses, "page 2 was never asked for"
+    screen = app.screen()
+    assert "Could not load to-dos (HTTP 404)" in screen, f"no error names the to-dos:\n{screen}"
+    assert "Synced just now" not in screen, "page 1 of a longer list was reported as a good sync"
+
+    app.mock.lost_pages = set()
+    app.mock.routes[path] = [todo(3002, "Direct todo", 20), todo(3003, "Page two todo", 20)]
+    app.refresh()
+    app.see("Synced just now")
+    assert held() == ["Direct todo", "Page two todo"], held()
+
+    app.mock.routes[path] = [todo(3002, "Direct todo", 20)]
+    app.mock.lost_pages = {path}
+    app.refresh()
+    app.see("Sync error")
+    assert held() == ["Direct todo", "Page two todo"], f"a lost page 2 cut the cache to {held()}"
+
+    app.mock.lost_pages = set()
+    app.mock.refused = {path: (404, b"")}
+    app.refresh()
+    app.see("Synced just now")
+    assert held() == [], f"a to-do list that is gone still holds {held()}"
+
+
+def held_scopes(app):
+    return {scope: app.cached(scope) for _, scope, _ in SECTIONS.values()}
+
+
+def fill_cache(app):
+    app.mock.routes["/my/readings.json"]["reads"] = [{"id": 1, "title": "Old note"}]
+    res = app.sync()
+    assert res.returncode == 0, f"a good sync failed: {res.stderr.strip()}"
+    held = held_scopes(app)
+    assert all(held.values()), f"the first sync left a scope empty: {held}"
+    return held
+
+
+def assert_sync_fails(app, name, want, what):
+    res = app.sync()
+    assert res.returncode != 0, f"{what} was read as a good answer: {res.stdout.strip()}"
+    assert f"{name} (" in res.stderr, f"the error does not name {name}: {res.stderr.strip()}"
+    assert held_scopes(app) == want, f"{what} changed the cache to {held_scopes(app)}"
+
+
+def empty_account(mock):
+    mock.routes.update({path: [] for path, _, _ in SECTIONS.values() if path != "/my/profile.json"})
+    mock.routes["/my/assignments.json"] = {"priorities": [], "non_priorities": []}
+    mock.routes["/my/readings.json"] = {"unreads": [], "reads": []}
+    mock.routes["/reports/schedules/upcoming.json"] = {"schedule_entries": [], "recurring_schedule_entry_occurrences": [], "assignables": []}
+
+
+def wrong_shape_fails_the_sync(app):
+    want = fill_cache(app)
+    for name, (path, _, bodies) in SECTIONS.items():
+        for body in bodies:
+            app.mock.raw = {path: (body, len(body))}
+            assert_sync_fails(app, name, want, f"{body!r} from {path}")
+
+
+def refused_section_fails_the_sync(app):
+    want = fill_cache(app)
+    for name, (path, _, _) in SECTIONS.items():
+        for status in (403, 404):
+            app.mock.refused = {path: (status, b'{"error":"Forbidden"}')}
+            assert_sync_fails(app, name, want, f"HTTP {status} from {path}")
+
+
+def pings_turned_off_pass_the_sync(app):
+    fill_cache(app)
+    app.mock.refused = {"/circles.json": (403, b'{"error":"Pings have been disabled"}')}
+    res = app.sync()
+    assert res.returncode == 0, f"a company with Pings off cannot sync: {res.stderr.strip()}"
+    assert app.cached("pings") == [], f"the cache still holds pings: {app.cached('pings')}"
+
+
+def failed_section_shows_in_the_tui(app):
+    app.open()
+    app.see("Synced just now")
+    for name in ("schedule", "people", "pings", "activity", "bookmarks"):
+        path = SECTIONS[name][0]
+        app.mock.raw = {path: (WRONG_SHAPES[0], len(WRONG_SHAPES[0]))}
+        app.refresh()
+        app.see("Sync error")
+        app.see(f"Could not load {name}")
+        app.mock.raw = {}
+        app.refresh()
+        app.see("Synced just now")
+
+
+def real_empty_answers_clear_the_cache(app):
+    fill_cache(app)
+    empty_account(app.mock)
+    res = app.sync()
+    assert res.returncode == 0, f"real empty answers failed: {res.stderr.strip()}"
+    assert json.loads(res.stdout) == {"ok": True, "projects": 0, "assignments": 0, "notifications": 0, "schedule": 0}, res.stdout
+    left = [scope for scope, held in held_scopes(app).items() if held and scope != "me"]
+    assert not left, f"the cache still holds {left}"
+
+    app.launch(BASECAMP_API_URL="http://127.0.0.1:9")
+    app.see("Sync error")
+    assert "Task 00" not in app.screen(), "the finished task came back when the API was down"
+
+
+def wrong_shape_is_not_a_list_of_accounts(app):
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": []}
+    assert app.run("auth", "accounts", "--json").returncode == 0, "a real empty account list failed"
+    for body in WRONG_SHAPES:
+        app.mock.raw = {"/authorization.json": (body, len(body))}
+        res = app.run("auth", "accounts", "--json")
+        assert res.returncode != 0, f"{body!r} was read as an empty account list: {res.stdout.strip()}"
+
+
+def auth_accounts_asks_the_api_url(app):
+    def listed(what, *args):
+        app.mock.statuses.clear()
+        res = app.run("auth", "accounts", *args)
+        assert res.returncode == 0 and "Harbor" in res.stdout, f"{what} exited {res.returncode}: {(res.stdout + res.stderr).strip()}"
+        assert ("/authorization.json", 200) in app.mock.statuses, f"{what} asked {app.mock.statuses}"
+
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": [{"product": "bc3", "id": 1, "name": "Harbor"}]}
+    del app.env["LAZYCAMP_AUTH_URL"]
+    listed("BASECAMP_API_URL")
+    app.env["BASECAMP_API_URL"] = f"{app.mock.base}/1"
+    listed("BASECAMP_API_URL with an account path")
+    del app.env["BASECAMP_ACCOUNT_ID"]
+    listed("BASECAMP_API_URL with no account chosen")
+    assert not os.path.exists(f"{app.home}/config/lazycamp/config.json"), "a one-off API URL was saved to config.json"
+    del app.env["BASECAMP_API_URL"]
+    listed("--api-url with no account chosen", "--api-url", app.mock.base)
+    app.env["BASECAMP_ACCOUNT_ID"] = "1"
+    listed("--api-url", "--api-url", app.mock.base)
+
+    app.mock.refused = {"/authorization.json": (401, b"")}
+    res = app.run("auth", "accounts", "--api-url", app.mock.base)
+    assert res.returncode != 0 and "HTTP 401" in res.stderr, f"a refusal did not end the lookup: {res.stderr.strip()}"
+
+
+def auth_account_clears_a_stale_name(app):
+    """Switching to an id the lookup cannot name must not keep the previous account name."""
+    path = f"{app.home}/config/lazycamp/config.json"
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": [{"product": "bc3", "id": 5, "name": "Harbor"}]}
+    for name in ("LAZYCAMP_AUTH_URL", "BASECAMP_API_URL", "BASECAMP_ACCOUNT_ID"):
+        del app.env[name]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+
+    def saved():
+        with open(path) as fh:
+            return json.load(fh)
+
+    def switch(account_id):
+        with open(path, "w") as fh:
+            json.dump({"account_id": 5, "account_name": "Harbor"}, fh)
+        return app.run("auth", "account", str(account_id), "--api-url", app.mock.base)
+
+    res = switch(5)
+    config = saved()
+    assert res.returncode == 0 and "Harbor" in res.stdout, f"a listed account lost its name: {(res.stdout + res.stderr).strip()}"
+    assert config.get("account_id") == 5 and config.get("account_name") == "Harbor", f"a listed account saved {config}"
+    assert config.get("api_base_url", "") != app.mock.base, f"a one-off API URL was saved: {config}"
+
+    res = switch(7)
+    config = saved()
+    assert res.returncode == 0, f"auth account 7 exited {res.returncode}: {(res.stdout + res.stderr).strip()}"
+    assert "Harbor" not in res.stdout, f"auth account 7 kept the previous name: {res.stdout.strip()!r}"
+    assert config.get("account_id") == 7, f"auth account 7 saved {config}"
+    assert not config.get("account_name"), f"auth account 7 saved a name it did not look up: {config}"
+    assert config.get("api_base_url", "") != app.mock.base, f"a one-off API URL was saved: {config}"
+
+    app.mock.refused = {"/authorization.json": (500, b"")}
+    res = switch(7)
+    config = saved()
+    assert "Harbor" not in res.stdout, f"a failed lookup kept the previous name: {res.stdout.strip()!r}"
+    assert config.get("account_id") == 7 and not config.get("account_name"), f"a failed lookup saved {config}"
+
+
+def auth_token_clears_a_stale_name(app):
+    """Saving a token with an explicit account id must not keep a name that was not looked up."""
+    path = f"{app.home}/config/lazycamp/config.json"
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": [{"product": "bc3", "id": 5, "name": "Harbor"}]}
+    for name in ("LAZYCAMP_AUTH_URL", "BASECAMP_API_URL", "BASECAMP_ACCOUNT_ID"):
+        del app.env[name]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+
+    def saved():
+        with open(path) as fh:
+            return json.load(fh)
+
+    def save_token(*args, previous):
+        with open(path, "w") as fh:
+            json.dump(previous, fh)
+        return app.run("auth", "token", "tok", *args, "--api-url", app.mock.base)
+
+    res = save_token(previous={"account_id": 2, "account_name": "Old"})
+    config = saved()
+    assert res.returncode == 0 and "Saved credentials (account 5)." in res.stdout, f"a listed lookup failed: {(res.stdout + res.stderr).strip()}"
+    assert config.get("account_id") == 5 and config.get("account_name") == "Harbor", f"a listed lookup saved {config}"
+    assert config.get("api_base_url", "") != app.mock.base, f"a one-off API URL was saved: {config}"
+
+    res = save_token("7", previous={"account_id": 5, "account_name": "Harbor"})
+    config = saved()
+    assert res.returncode == 0, f"auth token tok 7 exited {res.returncode}: {(res.stdout + res.stderr).strip()}"
+    assert "Saved credentials (account 7)." in res.stdout, f"auth token tok 7 did not save: {res.stdout.strip()!r}"
+    assert config.get("account_id") == 7, f"auth token tok 7 saved {config}"
+    assert not config.get("account_name"), f"auth token tok 7 saved a name it did not look up: {config}"
+    assert config.get("api_base_url", "") != app.mock.base, f"a one-off API URL was saved: {config}"
+
+
+def one_off_api_url_is_never_saved(app):
+    """`auth account` and `auth token` save the account they chose and nothing else."""
+    path = f"{app.home}/config/lazycamp/config.json"
+    saved_api = Mock()
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": [{"product": "bc3", "id": 1, "name": "Harbor"}]}
+    for name in ("LAZYCAMP_AUTH_URL", "BASECAMP_API_URL", "BASECAMP_ACCOUNT_ID"):
+        del app.env[name]
+    app.env["LAZYCAMP_THEME"] = "light"
+    os.makedirs(os.path.dirname(path))
+    first_run = {"api_base_url": "", "theme": "auto"}
+    for saved in (None, {"account_id": 2, "account_name": "Old", "api_base_url": saved_api.base, "theme": "dark"}):
+        for command in (("account", "1"), ("token", "fake"), ("token", "fake", "1")):
+            for args, env in ((("--api-url", app.mock.base), {}), ((), {"BASECAMP_API_URL": app.mock.base})):
+                what = f"auth {' '.join(command)} with {args or env} over {saved}"
+                if saved:
+                    with open(path, "w") as fh:
+                        json.dump(saved, fh)
+                elif os.path.exists(path):
+                    os.remove(path)
+                app.env.update(env)
+                res = app.run("auth", *command, *args)
+                app.env.pop("BASECAMP_API_URL", None)
+                assert res.returncode == 0, f"{what} exited {res.returncode}: {(res.stdout + res.stderr).strip()}"
+                with open(path) as fh:
+                    config = json.load(fh)
+                want = {**(saved or first_run), "account_id": 1}
+                if command != ("token", "fake", "1"):  # only this form skips the account lookup
+                    want["account_name"] = "Harbor"
+                else:
+                    want["account_name"] = ""
+                assert {k: config[k] for k in want} == want, f"{what} saved {config}"
+
+    app.mock.statuses.clear()
+    res = app.sync()
+    assert res.returncode == 0, f"a plain sync after the one-off failed: {res.stderr.strip()}"
+    assert ("/1/projects.json", 200) in saved_api.statuses, f"a plain sync asked the saved API for {saved_api.statuses}"
+    assert not app.mock.statuses, f"a plain sync asked the one-off API for {app.mock.statuses}"
+
+
+def saved_token_is_checked_at_the_api_url(app):
+    """A saved token next to a `basecamp` login is checked before use. That check must not go to another API."""
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": [{"product": "bc3", "id": 1, "name": "Harbor"}]}
+    for name in ("LAZYCAMP_AUTH_URL", "BASECAMP_API_URL", "BASECAMP_TOKEN"):
+        del app.env[name]
+    for path, text in {"config/lazycamp/credentials.json": '{"access_token":"saved"}', ".local/bin/basecamp": "#!/bin/sh\necho cli\n"}.items():
+        os.makedirs(os.path.dirname(f"{app.home}/{path}"), exist_ok=True)
+        with open(f"{app.home}/{path}", "w") as fh:
+            fh.write(text)
+    os.chmod(f"{app.home}/.local/bin/basecamp", 0o755)
+    res = app.run("auth", "accounts", "--api-url", app.mock.base)
+    assert res.returncode == 0 and "Harbor" in res.stdout, res.stderr.strip()
+    assert ("/1/my/profile.json", 200) in app.mock.statuses, f"the saved token was checked elsewhere; the mock saw {app.mock.statuses}"
+
+
+def requests_name_this_version(app):
+    def sent():
+        app.mock.agents.clear()
+        for args in (("sync",), ("auth", "accounts")):
+            res = app.run(*args)
+            assert res.returncode == 0, res.stderr.strip()
+        return set(app.mock.agents)
+
+    def save_agent(agent):
+        os.makedirs(f"{app.home}/config/lazycamp", exist_ok=True)
+        with open(f"{app.home}/config/lazycamp/config.json", "w") as fh:
+            json.dump({"user_agent": agent}, fh)
+
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": []}
+    stock = {STOCK_AGENT.format(VERSION)}
+    assert sent() == stock, f"requests say {set(app.mock.agents)}"
+    save_agent(STOCK_AGENT.format("0.1"))
+    assert sent() == stock, f"an older release's saved default still goes out: {set(app.mock.agents)}"
+    save_agent("Harbor bot (ada@example.com)")
+    assert sent() == {"Harbor bot (ada@example.com)"}, f"a chosen User-Agent was replaced by {set(app.mock.agents)}"
+    app.env["BASECAMP_USER_AGENT"] = "Override (ada@example.com)"
+    assert sent() == {"Override (ada@example.com)"}, f"BASECAMP_USER_AGENT lost to {set(app.mock.agents)}"
+
+
+def wrong_shape_keeps_each_tools_cache(app):
+    def held():
+        pc = app.cached("proj:100")
+        return {"/card_tables/60.json": [k["title"] for c in pc["card_tables"] if c["tool_id"] == 60 for col in c["table"]["columns"] for k in col["cards"]],
+                "/todosets/10.json": [t["content"] for s in pc["todo_sets"] if s["tool_id"] == 10 for t in s["todos"]],
+                "/todosets/10/hill.json": [d["label"] for d in pc["hill_chart"]["dots"]]}
+
+    app.mock.routes["/todosets/10.json"]["todos_count"] = 1
+    app.mock.routes["/buckets/100/todosets/10/todos.json"] = [todo(3001, "Loose todo", 10)]
+    app.open()
+    app.open_project()
+    app.key("]", "]", "]")
+    app.see("Main card")
+    want = {"/card_tables/60.json": ["Main card"], "/todosets/10.json": ["Loose todo", "Direct todo"], "/todosets/10/hill.json": ["Launch"]}
+    assert held() == want, held()
+    for path in want:
+        for body in WRONG_SHAPES:
+            app.mock.raw = {path: (body, len(body))}
+            app.refresh()
+            assert held() == want, f"{body!r} from {path} changed the cache to {held()}"
+            screen = app.screen()
+            assert "Main card" in screen, f"{body!r} from {path} took the card off the screen"
+            assert "Synced just now" not in screen, f"{body!r} from {path} was reported as a good sync"
+        app.mock.raw = {}
+        app.refresh()
+        app.see("Synced just now")
+
+    app.mock.routes["/card_tables/60.json"] = {"id": 60, "title": "Board 60", "lists": []}
+    app.refresh()
+    app.see("Synced just now")
+    assert held() == {**want, "/card_tables/60.json": []}, f"a real empty card table was not stored: {held()}"
+    assert "Main card" not in app.screen(), "a real empty card table left the old card on screen"
+
+
+def wrong_shape_keeps_the_open_description(app):
+    app.open()
+    app.see("Body of task zero")
+    for body in WRONG_SHAPES:
+        app.mock.raw = {"/todos/1000.json": (body, len(body))}
+        app.refresh()
+        assert "Body of task zero" in app.screen(), f"{body!r} wiped the description"
+
+
 CHECKS = [
     comment_is_sent_once_when_the_server_hangs_up, comment_is_sent_once_when_the_reply_times_out,
     comment_with_a_cut_reply_counts_as_posted, short_body_fails_the_sync, malformed_list_fails_the_sync,
-    refresh_keeps_every_page_after_a_304, bad_tool_body_keeps_that_tools_cache,
+    refresh_keeps_every_page_after_a_304, bad_tool_body_keeps_that_tools_cache, lost_later_page_fails_the_project,
+    wrong_shape_fails_the_sync, refused_section_fails_the_sync, pings_turned_off_pass_the_sync,
+    failed_section_shows_in_the_tui, real_empty_answers_clear_the_cache, wrong_shape_is_not_a_list_of_accounts,
+    auth_accounts_asks_the_api_url, auth_account_clears_a_stale_name, auth_token_clears_a_stale_name, one_off_api_url_is_never_saved, saved_token_is_checked_at_the_api_url,
+    requests_name_this_version, wrong_shape_keeps_each_tools_cache, wrong_shape_keeps_the_open_description,
 ]
 
 
