@@ -124,6 +124,9 @@ class Mock:
                 self.close_connection = declared != len(body)
 
             def do_GET(self):
+                # Local port scanners also reach this server, so ignore requests without our Bearer token.
+                if not (self.headers.get("Authorization") or "").startswith("Bearer "):
+                    return self.reply(404, b"")
                 path, _, query = re.sub(r"^/1(?=/)", "", self.path).partition("?")
                 mock.agents.append(self.headers.get("User-Agent"))
                 if path in mock.raw:

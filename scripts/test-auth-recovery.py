@@ -56,9 +56,15 @@ class Mock:
                     pass
 
             def answer(self, good_status):
+                auth = self.headers.get("Authorization") or ""
+                if not auth.startswith("Bearer "):
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 sent = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
                 path = re.sub(r"^/\d+(?=/)", "", self.path.partition("?")[0])
-                token = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+                token = auth.removeprefix("Bearer ")
                 mock.hits.append((self.command, self.path, token))
                 time.sleep(mock.delay)
                 status, body = good_status, json.dumps({"id": 9999, **sent} if sent else ROUTES.get(path, [])).encode()
