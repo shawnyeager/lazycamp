@@ -22,12 +22,14 @@ pub struct Credentials {
 pub fn config_file_path(platform: PlatformInfo) -> str { "${platform.config_dir}/config.json" }
 pub fn credentials_file_path(platform: PlatformInfo) -> str { "${platform.config_dir}/credentials.json" }
 
+priv fn read_config_file(platform: PlatformInfo) -> AppConfig needs { HostBridge } {
+    let .Some(raw) = host_read_file_text(config_file_path(platform)) else { return AppConfig {} }
+    (try std.json.decode<AppConfig>(raw)).ok() ?? AppConfig {}
+}
+
+/// The config for this process. Env overrides are mixed in, so never write the result back to disk.
 pub fn load_config(platform: PlatformInfo) -> AppConfig needs { HostBridge } {
-    let cfg = if host_read_file_text(config_file_path(platform)) is .Some(raw) {
-        (try std.json.decode<AppConfig>(raw)).ok() ?? AppConfig {}
-    } else {
-        AppConfig {}
-    }
+    let cfg = read_config_file(platform)
     if cfg.user_agent.is_empty() { cfg.user_agent = "lazycamp/0.1 (https://github.com/shawnyeager/lazycamp)" }
     if cfg.theme.is_empty() { cfg.theme = "auto" }
 
@@ -52,11 +54,15 @@ pub fn load_config(platform: PlatformInfo) -> AppConfig needs { HostBridge } {
     cfg
 }
 
-pub fn save_config(platform: PlatformInfo, cfg: AppConfig) -> bool needs { HostBridge } {
+/// Changes only the account in the config file, so env vars and flags of this process stay out of it.
+pub fn save_active_account(platform: PlatformInfo, account_id: i64, account_name: str) -> bool needs { HostBridge } {
+    let cfg = read_config_file(platform)
+    cfg.account_id = account_id
+    cfg.account_name = account_name.clone()
     host_write_file_text(config_file_path(platform), std.json.encode(cfg), 420) // 0644
 }
 
-pub fn load_credentials(platform: PlatformInfo) -> Credentials needs { HostBridge } {
+pub fn load_credentials(platform: PlatformInfo, cfg: AppConfig) -> Credentials needs { HostBridge } {
     for env_key in ["LAZYCAMP_TOKEN", "BASECAMP_TOKEN"] {
         if host_env(env_key) is .Some(tok) {
             let t = tok.trim()
@@ -67,8 +73,8 @@ pub fn load_credentials(platform: PlatformInfo) -> Credentials needs { HostBridg
         if (try std.json.decode<Credentials>(raw)) is .Ok(c) && !c.access_token.is_empty() {
             c.source = "lazycamp"
             let .Some(tok) = host_basecamp_cli_token() else { return c }
-            if !saved_token_rejected(platform, c.access_token) { return c }
-            host_log("saved lazycamp token got http 401; using the basecamp CLI login")
+            if keep_saved_token(cfg, c.access_token) { return c }
+            host_log("Basecamp did not accept the saved lazycamp token; using the basecamp CLI login")
             return Credentials { access_token: move tok, source: "basecamp-cli" }
         }
     }
@@ -78,14 +84,19 @@ pub fn load_credentials(platform: PlatformInfo) -> Credentials needs { HostBridg
     Credentials {}
 }
 
-/// Saved tokens carry no expiry, so only Basecamp can tell. Any answer but 401, or none within 3s, keeps the saved token.
-priv fn saved_token_rejected(platform: PlatformInfo, token: str) -> bool needs { HostBridge } {
-    let cfg = load_config(platform)
-    let url = if cfg.account_id > 0 || !cfg.api_base_url.is_empty() { "${scoped_api_base(cfg)}/my/profile.json" }
-        else { host_env("LAZYCAMP_AUTH_URL") ?? "https://3.basecampapi.com/authorization.json" }
-    let hdrs: Vec<(str, str)> = [("User-Agent", cfg.user_agent.clone()), ("Accept", "application/json"), ("Authorization", "Bearer ${token}")]
-    host_http_call(encode_http_req("GET", url, hdrs, "", 3000, true).view_of()).status == 401
+/// Saved tokens carry no expiry, so only Basecamp can tell. Any answer that does not name the user or their accounts
+/// loses to the CLI login. No answer at all keeps the saved token, because a later 401 still switches to the CLI.
+priv fn keep_saved_token(cfg: AppConfig, token: str) -> bool needs { HostBridge } {
+    let probe = ApiClient.new(scoped_api_base(cfg), token, cfg.user_agent)
+    probe.timeout_ms = 1500 // A GET is tried twice, so a stalled server costs about 3s.
+    probe.max_retry_wait_s = 1
+    let accepted = if cfg.account_id > 0 || !cfg.api_base_url.is_empty() { (probe.get_my_profile() ?? BcPerson {}).id > 0 }
+        else { !(probe.fetch_authorization() ?? BcAuthInfo {}).accounts.is_empty() }
+    accepted || probe.offline
 }
+
+/// A token from the environment was chosen for this process, so a 401 must not swap it for another login.
+pub fn can_refresh_from_cli(cred: Credentials) -> bool { cred.source == "basecamp-cli" || cred.source == "lazycamp" }
 
 pub fn save_credentials(platform: PlatformInfo, cred: Credentials) -> bool needs { HostBridge } {
     host_write_file_text(credentials_file_path(platform), std.json.encode(cred), 384) // 0600

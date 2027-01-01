@@ -159,6 +159,7 @@ pub enum MutationOutcome {
 pub struct MutationRep { pub ok: bool = false, pub error: str = "", pub fresh_tokens: Vec<str> = [], pub outcome: MutationOutcome = .None }
 
 pub struct WorkspaceStore {
+    priv custom_api: bool = false // `--api-url` was given: no offline cache, no account discovery
     pub authenticated: bool = false, pub cache_path: str = "", pub platform: PlatformInfo = PlatformInfo {}
     pub config: AppConfig = AppConfig {}, pub creds: Credentials = Credentials {}, pub api: ApiClient = ApiClient {}
     pub account_name: str = "", pub me: BcPerson = BcPerson {}
@@ -182,43 +183,48 @@ pub struct WorkspaceStore {
     pub last_sync_ms: i64 = 0, pub sync_errors: Map<i64, str> = Map.new(), pub last_error: str = ""
 }
 
-pub fn WorkspaceStore.init(api_url_override: str, account_override: i64, hydrate_cache: bool) -> WorkspaceStore needs { HostBridge } {
+/// Reads local files only. Commands that need Basecamp call `sign_in` next.
+pub fn WorkspaceStore.init(api_url_override: str, account_override: i64) -> WorkspaceStore needs { HostBridge } {
     let platform = decode_platform_info(host_platform_json())
     let config = load_config(platform)
     if account_override > 0 { config.account_id = account_override }
     if !api_url_override.is_empty() { config.api_base_url = api_url_override.clone() }
-    let creds = load_credentials(platform)
-    let authenticated = !creds.access_token.is_empty() || !api_url_override.is_empty()
-    let last_error = ""
+    let s = WorkspaceStore { platform, config, custom_api: !api_url_override.is_empty() }
+    s.target_account()
+    s
+}
+
+priv fn WorkspaceStore.target_account(mut s: WorkspaceStore) {
+    s.cache_path = if s.custom_api { "" } else { cache_db_path(s.platform, s.config.account_id) }
+    s.account_name = if !s.config.account_name.is_empty() { s.config.account_name.clone() } else if s.config.account_id > 0 { "Basecamp #${s.config.account_id}" } else { "Basecamp" }
+    s.api = ApiClient.new(scoped_api_base(s.config), s.creds.access_token, s.config.user_agent)
+    s.api.can_refresh_cli_token = can_refresh_from_cli(s.creds)
+}
+
+/// Loads the login and the offline cache. This may run the `basecamp` CLI and call Basecamp, so offline commands must not use it.
+pub fn WorkspaceStore.sign_in(mut s: WorkspaceStore) needs { HostBridge } {
+    s.creds = load_credentials(s.platform, s.config)
+    s.authenticated = !s.creds.access_token.is_empty() || s.custom_api
     // Auto-discover default Basecamp account when authenticated without a configured account_id
-    if authenticated && config.account_id == 0 && api_url_override.is_empty() && !creds.access_token.is_empty() {
-        let probe = ApiClient.new("https://3.basecampapi.com", creds.access_token, config.user_agent)
-        probe.can_refresh_cli_token = creds.source == "basecamp-cli"
+    if s.config.account_id == 0 && !s.custom_api && !s.creds.access_token.is_empty() {
+        let probe = ApiClient.new("https://3.basecampapi.com", s.creds.access_token, s.config.user_agent)
+        probe.can_refresh_cli_token = can_refresh_from_cli(s.creds)
         if probe.fetch_authorization() is .Some(info) && !info.accounts.is_empty() {
             let chosen = info.accounts[0].clone()
             for a in info.accounts { if a.product == "bc3" { chosen = a.clone(); break } }
             if chosen.id > 0 {
-                config.account_id = chosen.id
-                if !chosen.name.is_empty() { config.account_name = chosen.name.clone() }
-                let _ = save_config(platform, config)
+                s.config.account_id = chosen.id
+                if !chosen.name.is_empty() { s.config.account_name = chosen.name.clone() }
+                let _ = save_active_account(s.platform, s.config.account_id, s.config.account_name)
                 host_log("auto-discovered Basecamp account ${chosen.id}")
             }
         } else if !probe.last_error.is_empty() {
-            last_error = "Could not discover Basecamp account (${probe.last_error}); set BASECAMP_ACCOUNT_ID or run `lazycamp auth accounts`"
-            host_log(last_error)
+            s.last_error = "Could not discover Basecamp account (${probe.last_error}); set BASECAMP_ACCOUNT_ID or run `lazycamp auth accounts`"
+            host_log(s.last_error)
         }
     }
-    let db_path = if api_url_override.is_empty() { cache_db_path(platform, config.account_id) } else { "" }
-    let acct = if !config.account_name.is_empty() { config.account_name.clone() } else if config.account_id > 0 { "Basecamp #${config.account_id}" } else { "Basecamp" }
-    let api = ApiClient.new(scoped_api_base(config), creds.access_token, config.user_agent)
-    api.can_refresh_cli_token = creds.source == "basecamp-cli"
-    let store = WorkspaceStore {
-        authenticated,
-        cache_path: move db_path, platform, config, creds, api,
-        account_name: move acct, last_error,
-    }
-    if hydrate_cache && !store.cache_path.is_empty() { store.load_from_cache() }
-    store
+    s.target_account()
+    s.load_from_cache()
 }
 
 pub fn WorkspaceStore.has_cached_data(s: WorkspaceStore) -> bool { !s.projects.is_empty() || !s.assignments.is_empty() || !s.notifications.is_empty() }
@@ -986,7 +992,7 @@ pub fn WorkspaceStore.switch_account(mut s: WorkspaceStore, account_id: i64, acc
     if account_id <= 0 { return }
     s.config.account_id = account_id
     s.config.account_name = account_name.clone()
-    if s.config.api_base_url.is_empty() { let _ = save_config(s.platform, s.config) }
+    if s.config.api_base_url.is_empty() { let _ = save_active_account(s.platform, account_id, account_name) }
     s.account_name = if !account_name.is_empty() { account_name.clone() } else { "Basecamp #${account_id}" }
     s.cache_path = if s.config.api_base_url.is_empty() { cache_db_path(s.platform, account_id) } else { "" }
     s.clear_account_state()
@@ -998,7 +1004,7 @@ pub fn WorkspaceStore.switch_account(mut s: WorkspaceStore, account_id: i64, acc
 pub fn WorkspaceStore.refresh_global(mut s: WorkspaceStore) needs { HostBridge, std.tasks.Tasks } {
     if !s.authenticated { return }
     let api = ApiClient.for_sync(s.api.base_url, s.api.token, s.api.user_agent)
-    api.can_refresh_cli_token = s.creds.source == "basecamp-cli"
+    api.can_refresh_cli_token = s.api.can_refresh_cli_token
     s.apply_global_sync(fetch_global_sync_with(mut api))
 }
 
