@@ -1,6 +1,6 @@
 BLOOD ?= $(shell command -v blood 2>/dev/null || echo $(HOME)/.blood/bin/blood)
 
-.PHONY: all setup check lint test omarchy cosmo verify flows screenshots clean
+.PHONY: all setup check lint test omarchy cosmo verify flows test-install screenshots clean
 
 all: omarchy cosmo
 
@@ -24,6 +24,11 @@ cosmo:
 
 flows:
 	./scripts/test-tui-flows.py
+
+# Depends on the builds because the release tarball carries its own copy of install-omarchy.sh.
+test-install: all
+	./scripts/test-install.py
+	./scripts/test-install-omarchy.py
 
 verify:
 	./scripts/verify-all.sh
