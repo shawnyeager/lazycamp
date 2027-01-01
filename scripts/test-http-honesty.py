@@ -492,6 +492,44 @@ def auth_accounts_asks_the_api_url(app):
     assert res.returncode != 0 and "HTTP 401" in res.stderr, f"a refusal did not end the lookup: {res.stderr.strip()}"
 
 
+def auth_account_clears_a_stale_name(app):
+    """Switching to an id the lookup cannot name must not keep the previous account name."""
+    path = f"{app.home}/config/lazycamp/config.json"
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": [{"product": "bc3", "id": 5, "name": "Harbor"}]}
+    for name in ("LAZYCAMP_AUTH_URL", "BASECAMP_API_URL", "BASECAMP_ACCOUNT_ID"):
+        del app.env[name]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+
+    def saved():
+        with open(path) as fh:
+            return json.load(fh)
+
+    def switch(account_id):
+        with open(path, "w") as fh:
+            json.dump({"account_id": 5, "account_name": "Harbor"}, fh)
+        return app.run("auth", "account", str(account_id), "--api-url", app.mock.base)
+
+    res = switch(5)
+    config = saved()
+    assert res.returncode == 0 and "Harbor" in res.stdout, f"a listed account lost its name: {(res.stdout + res.stderr).strip()}"
+    assert config.get("account_id") == 5 and config.get("account_name") == "Harbor", f"a listed account saved {config}"
+    assert config.get("api_base_url", "") != app.mock.base, f"a one-off API URL was saved: {config}"
+
+    res = switch(7)
+    config = saved()
+    assert res.returncode == 0, f"auth account 7 exited {res.returncode}: {(res.stdout + res.stderr).strip()}"
+    assert "Harbor" not in res.stdout, f"auth account 7 kept the previous name: {res.stdout.strip()!r}"
+    assert config.get("account_id") == 7, f"auth account 7 saved {config}"
+    assert not config.get("account_name"), f"auth account 7 saved a name it did not look up: {config}"
+    assert config.get("api_base_url", "") != app.mock.base, f"a one-off API URL was saved: {config}"
+
+    app.mock.refused = {"/authorization.json": (500, b"")}
+    res = switch(7)
+    config = saved()
+    assert "Harbor" not in res.stdout, f"a failed lookup kept the previous name: {res.stdout.strip()!r}"
+    assert config.get("account_id") == 7 and not config.get("account_name"), f"a failed lookup saved {config}"
+
+
 def one_off_api_url_is_never_saved(app):
     """`auth account` and `auth token` save the account they chose and nothing else."""
     path = f"{app.home}/config/lazycamp/config.json"
@@ -617,7 +655,7 @@ CHECKS = [
     refresh_keeps_every_page_after_a_304, bad_tool_body_keeps_that_tools_cache, lost_later_page_fails_the_project,
     wrong_shape_fails_the_sync, refused_section_fails_the_sync, pings_turned_off_pass_the_sync,
     failed_section_shows_in_the_tui, real_empty_answers_clear_the_cache, wrong_shape_is_not_a_list_of_accounts,
-    auth_accounts_asks_the_api_url, one_off_api_url_is_never_saved, saved_token_is_checked_at_the_api_url,
+    auth_accounts_asks_the_api_url, auth_account_clears_a_stale_name, one_off_api_url_is_never_saved, saved_token_is_checked_at_the_api_url,
     requests_name_this_version, wrong_shape_keeps_each_tools_cache, wrong_shape_keeps_the_open_description,
 ]
 

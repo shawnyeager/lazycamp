@@ -218,9 +218,10 @@ priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge
             let aid = cli_id(c.rest, 2)
             if aid <= 0 { return cli_usage_err("lazycamp auth account <account_id>") }
             store.config.account_id = aid
+            store.config.account_name = ""
             if store.authenticated {
                 if store.api.fetch_authorization() is .Some(info) {
-                    for a in info.accounts { if a.id == aid && !a.name.is_empty() { store.config.account_name = a.name.clone(); break } }
+                    for a in info.accounts { if a.id == aid { store.config.account_name = a.name.clone(); break } }
                 }
             }
             let _ = save_account(store.platform, aid, store.config.account_name)
