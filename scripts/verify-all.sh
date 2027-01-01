@@ -6,7 +6,7 @@
 #   4. Multi-arch execution test: native Omarchy, x86_64 APE, isolated single-file APE, and aarch64 QEMU
 #   5. Isolated Mock Basecamp 5 HTTP protocol + offline cache + real PTY TUI checks, plus tmux-driven TUI flows
 #   6. `doctor` diagnostics in an empty HOME with a fake token — never reads or contacts a real Basecamp account
-# Required tools: python3, tmux, qemu-aarch64-static (qemu-user-static), objdump (binutils).
+# Required tools: python3, tmux, qemu-aarch64-static (qemu-user-static), objdump (binutils), curl, openssl.
 # A missing tool fails the gate. No check is skipped.
 set -euo pipefail
 
@@ -19,7 +19,7 @@ echo "  LAZYCAMP FULL VERIFICATION SUITE"
 echo "============================================================"
 
 missing=()
-for tool in python3 tmux qemu-aarch64-static objdump; do
+for tool in python3 tmux qemu-aarch64-static objdump curl openssl; do
   command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
@@ -27,8 +27,8 @@ if [ "${#missing[@]}" -gt 0 ]; then
   exit 1
 fi
 
-# Every lazycamp command loads credentials at startup, even `version`. An empty HOME is not enough, because
-# lazycamp then asks the `basecamp` CLI, which can read the system keyring. The fake token stops that lookup.
+# `doctor` checks credentials, and in an empty HOME would fall back to the `basecamp` CLI (which may read the
+# system keyring). The fake token and closed local URL keep verification completely isolated from real accounts.
 SANDBOX="$(mktemp -d /tmp/lazycamp_verify_XXXXXX)"
 trap 'rm -rf "$SANDBOX"' EXIT
 mkdir -p "$SANDBOX/home" "$SANDBOX/iso"
@@ -86,6 +86,14 @@ echo "  -> Running TUI write-honesty suite on native Omarchy binary..."
 ./scripts/test-tui-write-honesty.py "$NATIVE"
 echo "  -> Running TUI write-honesty suite on Cosmopolitan Fat APE..."
 ./scripts/test-tui-write-honesty.py "$APE"
+echo "  -> Running auth recovery suite on native Omarchy binary..."
+./scripts/test-auth-recovery.py "$NATIVE"
+echo "  -> Running auth recovery suite on Cosmopolitan Fat APE..."
+./scripts/test-auth-recovery.py "$APE"
+echo "  -> Running universal installer suite..."
+./scripts/test-install.py
+echo "  -> Running Omarchy installer suite..."
+./scripts/test-install-omarchy.py
 
 echo "============================================================"
 echo "  ALL 6 LAZYCAMP VERIFICATION STAGES PASSED!"

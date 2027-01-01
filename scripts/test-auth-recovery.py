@@ -30,6 +30,7 @@ ROUTES = {
     "/projects.json": [{"id": 100, "name": "Harbor", "status": "active"}],
     "/my/assignments.json": {"priorities": [], "non_priorities": [TASK]},
     "/my/readings.json": {"unreads": [], "reads": []},
+    "/reports/schedules/upcoming.json": {"schedule_entries": [], "recurring_schedule_entry_occurrences": [], "assignables": []},
     "/todos/1000.json": TASK,
 }
 
