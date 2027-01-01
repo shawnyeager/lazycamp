@@ -2,7 +2,7 @@
 # Universal installer for lazycamp (Omarchy Linux, generic Linux, macOS, BSD).
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts/install.sh | sh
-#   LAZYCAMP_VERSION=v0.1.0-alpha.1 sh install.sh [--ape | --native]
+#   LAZYCAMP_VERSION=v0.2.0 sh install.sh [--ape | --native]
 set -eu
 
 REPO="${LAZYCAMP_REPO:-shawnyeager/lazycamp}"
@@ -104,10 +104,19 @@ install_binary() {
 # Install $BIN_DIR/lazycamp as a script that starts the APE beside it. Without APE binfmt support, the kernel
 # rejects a direct execve of the APE ("Exec format error"), so a desktop launcher could not start it.
 install_ape_command() {
+  ape_command >"$STAGED" && chmod +x "$STAGED" || return 1
+  mv -f "$STAGED" "$BIN_DIR/lazycamp"
+}
+
+ape_command() {
   ape="$(CDPATH='' cd -- "$BIN_DIR" && pwd)/lazycamp.com" || return 1
   quoted="$(printf '%s\n' "$ape" | sed "s/'/'\\\\''/g")"
-  printf '#!/bin/sh\nexec /bin/sh '\''%s'\'' "$@"\n' "$quoted" >"$STAGED" && chmod +x "$STAGED" || return 1
-  mv -f "$STAGED" "$BIN_DIR/lazycamp"
+  printf '#!/bin/sh\nexec /bin/sh '\''%s'\'' "$@"\n' "$quoted"
+}
+
+# True if $BIN_DIR/lazycamp is the script from an earlier APE install. Only then is lazycamp.com ours to remove.
+has_ape_command() {
+  [ -f "$BIN_DIR/lazycamp" ] && ape_command | cmp -s - "$BIN_DIR/lazycamp"
 }
 
 echo "Installing lazycamp $VERSION ($OS/$ARCH, mode: $MODE)..."
@@ -116,7 +125,10 @@ if [ "$MODE" = "native" ]; then
   BUNDLE="lazycamp-omarchy-linux-x86_64"
   fetch "$BUNDLE.tar.gz"
   tar -C "$TMP" -xzf "$TMP/$BUNDLE.tar.gz"
+  UNUSED_APE=""
+  if has_ape_command; then UNUSED_APE="$BIN_DIR/lazycamp.com"; fi
   if install_binary "$TMP/$BUNDLE/lazycamp" lazycamp; then
+    [ -z "$UNUSED_APE" ] || rm -f "$UNUSED_APE"
     # install-omarchy.sh always targets ~/.local/bin, so it would ignore a custom LAZYCAMP_BIN_DIR.
     if [ "$BIN_DIR" = "$HOME/.local/bin" ] && [ -x "$TMP/$BUNDLE/install-omarchy.sh" ]; then
       "$TMP/$BUNDLE/install-omarchy.sh"
