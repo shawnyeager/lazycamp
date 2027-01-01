@@ -166,8 +166,9 @@ priv fn join_plain_hunks(hunks: Vec<Hunk>, pieces: Vec<HtmlPiece>, vis: Vec<u64>
     out
 }
 
-/// Markdown edited in `$$EDITOR` back to HTML, reusing `prev`'s own file and mention elements. `.Err` names a file the edit would drop.
-pub fn comment_markdown_to_html(prev: str, md: str, people: Vec<BcPerson>) -> Result<str, str> {
+/// Markdown edited in `$$EDITOR` back to HTML for a comment, message or document, reusing `prev`'s own file and mention elements.
+/// `.Err` names a file the edit would drop.
+pub fn edited_markdown_to_html(prev: str, md: str, people: Vec<BcPerson>) -> Result<str, str> {
     let atoms = html_pieces(prev); atoms.retain { p => p.is_atom }
     let known = people.clone()
     for a in atoms {

@@ -607,7 +607,14 @@ priv fn prepare_editor_req(
         _ => ""
     }
     let typed = inline_text.trim()
-    if mode == .EditComment && typed == comment_edit_text(comment_html(store, parent_id, target_id)).trim() { typed = "" }
+    let shown = match mode {
+        .EditMessage => (store.find_message(target_id) ?? BcMessage {}).subject
+        .EditDocument => (store.find_document(target_id, vault_id) ?? BcDocument {}).title
+        .EditComment => comment_edit_text(comment_html(store, parent_id, target_id))
+        _ => ""
+    }
+    // An inline field left as it opened holds no edit, so a kept draft reopens.
+    if typed == shown.trim() { typed = "" }
     if saved_draft_matches(ui, mode, target_id, pid) && (!from_inline || typed.is_empty()) {
         let seed = "${ui.saved_editor_draft}${footer}"
         return .Some(EditorReq { mode, target_id, parent_id, vault_id, is_root_vault, project_id: pid, seed, baseline, is_edit, from_inline })
@@ -1851,6 +1858,18 @@ priv fn build_compose_mutation(mut ui: UiState, mut store: WorkspaceStore, mode:
     }
 }
 
+/// `md` saved in `$$EDITOR` as HTML for an edit of `prev`. `.None` when it would drop a file: the whole text `clean` is kept as a draft and nothing is sent.
+priv fn edited_body_html(mut ui: UiState, store: WorkspaceStore, req: EditorReq, prev: str, md: str, clean: str, now_ms: i64) -> Option<str> {
+    match edited_markdown_to_html(prev, md, store.people) {
+        .Ok(html) => .Some(move html)
+        .Err(file) => {
+            save_editor_draft(mut ui, req.mode, req.target_id, req.parent_id, req.vault_id, req.is_root_vault, req.project_id, clean)
+            ui.set_toast(.Warn, "Not saved: keep $file in the text — draft kept (Ctrl+E to reopen)", now_ms)
+            .None
+        }
+    }
+}
+
 /// Pure handler for `$$EDITOR` exit: validates edits, converts Markdown + `@mentions` to Basecamp HTML, and builds the mutation.
 pub fn apply_editor_result(
     mut ui: UiState, mut store: WorkspaceStore, req: EditorReq, exit_code: i32, file_saved: bool,
@@ -1933,7 +1952,7 @@ pub fn apply_editor_result(
             ui.inline_mode = .None; ui.compose_target_id = req.target_id; ui.compose_parent_id = req.parent_id
             ui.compose_vault_id = req.vault_id; ui.compose_is_root_vault = req.is_root_vault
             if saved_draft_matches(ui, req.mode, req.target_id, req.project_id) { clear_saved_editor_draft(mut ui) }
-            let html = markdown_to_html(body_md, store.people)
+            let .Some(html) = edited_body_html(mut ui, store, req, prev.content, body_md, clean, now_ms) else { return UiEffect {} }
             let draft = if body_md.is_empty() { subject.clone() } else { "Subject: ${subject}\n\n${body_md}" }
             store.patch_message_local(req.target_id, subject, .Some(html.clone()))
             ui.set_toast(.Ok, "Updated message", now_ms)
@@ -1978,7 +1997,7 @@ pub fn apply_editor_result(
             ui.inline_mode = .None; ui.compose_target_id = req.target_id; ui.compose_parent_id = req.parent_id
             ui.compose_vault_id = req.vault_id; ui.compose_is_root_vault = req.is_root_vault
             if saved_draft_matches(ui, req.mode, req.target_id, req.project_id) { clear_saved_editor_draft(mut ui) }
-            let html = markdown_to_html(body_md, store.people)
+            let .Some(html) = edited_body_html(mut ui, store, req, prev.content, body_md, clean, now_ms) else { return UiEffect {} }
             let draft = if body_md.is_empty() { title.clone() } else { "Title: ${title}\n\n${body_md}" }
             store.patch_document_local(req.target_id, req.vault_id, title, .Some(html.clone()))
             ui.set_toast(.Ok, "Updated document", now_ms)
@@ -1990,15 +2009,9 @@ pub fn apply_editor_result(
             if saved_draft_matches(ui, req.mode, req.target_id, req.project_id) { clear_saved_editor_draft(mut ui) }
             if req.mode == .EditComment {
                 let prev = comment_html(store, req.parent_id, req.target_id)
-                match comment_markdown_to_html(prev, clean, store.people) {
-                    // The newline marks Markdown: a failed save must reopen in the editor, since the inline composer edits plain text.
-                    .Ok(html) => return queue_comment_edit(mut ui, mut store, req.parent_id, req.target_id, html, "$clean\n", now_ms)
-                    .Err(file) => {
-                        save_editor_draft(mut ui, req.mode, req.target_id, req.parent_id, req.vault_id, req.is_root_vault, req.project_id, clean)
-                        ui.set_toast(.Warn, "Not saved: keep $file in the text — draft kept (Ctrl+E to reopen)", now_ms)
-                        return UiEffect {}
-                    }
-                }
+                let .Some(html) = edited_body_html(mut ui, store, req, prev, clean, clean, now_ms) else { return UiEffect {} }
+                // The newline marks Markdown: a failed save must reopen in the editor, since the inline composer edits plain text.
+                return queue_comment_edit(mut ui, mut store, req.parent_id, req.target_id, html, "$clean\n", now_ms)
             }
             build_compose_mutation(mut ui, mut store, req.mode, req.target_id, clean, today, now_ms)
         }

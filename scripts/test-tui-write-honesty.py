@@ -5,6 +5,7 @@ Usage: scripts/test-tui-write-honesty.py [binary] [check-name-filter]
 """
 import importlib.util
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -22,6 +23,7 @@ CONTRACT = ('<bc-attachment sgid="sgid-contract" content-type="application/pdf" 
 DAN = ('<bc-attachment sgid="sgid-dan" content-type="application/vnd.basecamp.mention">'
        '<figure><figcaption>Dan Departed</figcaption></figure></bc-attachment>')
 RICH = f'<div>Please <strong>sign</strong> the <a href="https://example.com/c">contract</a>, {DAN}</div><h2>Terms</h2>{CONTRACT}'
+DOC_FILES = re.findall(r"<bc-attachment.*?</bc-attachment>", flows.doc(401, "")["content"])
 CHECKS = []
 
 
@@ -324,6 +326,110 @@ def editor_keeps_a_heading_with_link_and_code(api, home):
     t.key("C-e")
     assert until(lambda: puts(api)), "editor save was not sent"
     assert heading in puts(api)[0] and "Kindly sign" in puts(api)[0], puts(api)
+
+
+def editor(home, script):
+    """An $EDITOR that runs `script` on the draft "$1"."""
+    ed = f"{home}/bin/ed.sh"
+    with open(ed, "w") as fh:
+        fh.write(f"#!/bin/sh\n{script}\n")
+    os.chmod(ed, 0o755)
+    return {"VISUAL": ed}
+
+
+def drop_then_name_files(home, title, names):
+    """First run keeps only the title and new text. The second adds the files back by name."""
+    back = "".join(f"\\n{n}\\n" for n in names)
+    return editor(home, f"""if [ -e {home}/seed.md ]; then cp "$1" {home}/seed2.md; printf '{back}' >> "$1"
+else cp "$1" {home}/seed.md; printf '{title}\\n\\nAll new text without file\\n' > "$1"; fi""")
+
+
+def open_doc(api, home, env):
+    t = ready(api, home, extra_env=env)
+    t.project(1)
+    t.pick("Root doc 01")
+    t.see("[Attachment: map.png]")
+    return t
+
+
+def open_message(api, home, env):
+    for tool in api.routes["/projects.json"][0]["dock"]:
+        if tool["name"] == "message_board":
+            tool["enabled"] = True
+    api.routes["/message_boards/80/messages.json"] = [
+        {"id": 801, "subject": "Contract ready", "content": RICH, "creator": ME, "created_at": "2026-01-10T03:00:00Z"}]
+    t = ready(api, home, extra_env=env)
+    t.project(7)
+    t.see("Contract ready")
+    t.see("[Attachment: contract.pdf]")
+    return t
+
+
+def sent(api, path):
+    return [b.get("content") for m, p, b in api.writes if m == "PUT" and p == path]
+
+
+def refuses_then_takes_files_back(api, home, t, path, files, names, claim):
+    t.key("C-e")
+    assert until(lambda: os.path.exists(f"{home}/seed.md")), "editor did not open"
+    time.sleep(0.5)
+    # Only this item's path: the force-quit checks leave slow requests that the mock logs several seconds later.
+    assert not sent(api, path), f"file dropped: {sent(api, path)}"
+    t.see(f"keep {names[0]}")
+    scr = t.screen()
+    assert claim not in scr and "All new text" not in scr, f"the refused save changed the screen:\n{scr}"
+    # `e` then Ctrl+E is the other way in. It must reopen the draft too, not start over from the server copy.
+    t.key("e", "C-e")
+    assert until(lambda: sent(api, path)), "the draft with its files named again was not sent"
+    assert "All new text without file" in open(f"{home}/seed2.md").read(), "the refused draft was lost"
+    got = sent(api, path)
+    assert len(got) == 1 and "All new text without file" in got[0] and all(got[0].count(f) == 1 for f in files), got
+
+
+@check
+def document_editor_refuses_to_drop_a_file(api, home):
+    names = ["[Attachment: plan.pdf]", "[Attachment: map.png]"]
+    t = open_doc(api, home, drop_then_name_files(home, "Title: Root doc 01", names))
+    refuses_then_takes_files_back(api, home, t, "/documents/401.json", DOC_FILES, names, "Updated document")
+
+
+@check
+def message_editor_refuses_to_drop_a_file(api, home):
+    names = ["[Attachment: contract.pdf]"]
+    t = open_message(api, home, drop_then_name_files(home, "Subject: Contract ready", names))
+    refuses_then_takes_files_back(api, home, t, "/messages/801.json", [CONTRACT], names, "Updated message")
+
+
+@check
+def document_editor_keeps_files_downloadable(api, home):
+    t = open_doc(api, home, editor(home, "sed -i 's/Doc body/Edited body/' \"$1\""))
+    t.key("C-e")
+    assert until(lambda: sent(api, "/documents/401.json")), "editor save was not sent"
+    got = sent(api, "/documents/401.json")
+    assert len(got) == 1 and "Edited body 401" in got[0] and all(got[0].count(f) == 1 for f in DOC_FILES), got
+    t.see("Edited body 401")
+    t.see("[Attachment: plan.pdf]")
+    t.key("d")
+    t.see("Download File")
+    t.key("Enter")
+    t.see("Saved plan.pdf")
+    assert t.saved() == {"plan.pdf": flows.BLOB}, list(t.saved())
+
+
+@check
+def message_editor_keeps_the_original_file(api, home):
+    t = open_message(api, home, editor(home, "sed -i 's/Please/Kindly/' \"$1\""))
+    t.key("C-e")
+    assert until(lambda: sent(api, "/messages/801.json")), "editor save was not sent"
+    got = sent(api, "/messages/801.json")
+    assert len(got) == 1, got
+    for part in ("Kindly <strong>sign</strong>", CONTRACT, DAN):
+        assert got[0].count(part) == 1, f"{part!r} missing from {got[0]}"
+    assert got[0].count("Signed copy") == 1, got[0]
+    t.see("Kindly sign")
+    t.key("d")
+    t.see("Saved contract.pdf")
+    assert t.saved() == {"contract.pdf": flows.BLOB}, list(t.saved())
 
 
 @check

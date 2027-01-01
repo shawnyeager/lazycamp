@@ -9,7 +9,7 @@ priv fn edited(html: str, text: str) -> str {
 }
 
 priv fn from_editor(html: str, md: str) -> str {
-    match comment_markdown_to_html(html, md, []) { .Ok(h) => h, .Err(e) => "refused: $e" }
+    match edited_markdown_to_html(html, md, []) { .Ok(h) => h, .Err(e) => "refused: $e" }
 }
 
 test "an unchanged comment edit returns the same HTML" {
