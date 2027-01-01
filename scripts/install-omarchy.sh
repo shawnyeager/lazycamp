@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Omarchy Linux (and XDG Linux) installer for lazycamp.
 # Works both from a source checkout (using dist/) and from an extracted release tarball.
-# Installs ~/.local/bin/lazycamp, theme-adaptable Omarchy icon templates (Papercraft + Arcade),
-# fallback Original icons, and the Omarchy TUI desktop launcher entry.
+# Installs ~/.local/bin/lazycamp (plus lazycamp.com for the APE), theme-adaptable Omarchy icon templates
+# (Papercraft + Arcade), fallback Original icons, and the Omarchy TUI desktop launcher entry.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -35,8 +35,23 @@ HICOLOR="$HOME/.local/share/icons/hicolor"
 OMARCHY_ICONS="$HOME/.config/omarchy/icons"
 
 mkdir -p "$BIN_DIR" "$APP_DIR"
-cp -f "$SRC" "$BIN_DIR/lazycamp"
-chmod +x "$BIN_DIR/lazycamp"
+if [[ "$SRC" == *.com ]]; then
+  # Without APE binfmt support, the kernel rejects a direct execve of the APE ("Exec format error"), so a
+  # desktop launcher could not start it. Install lazycamp as a script that starts the APE beside it.
+  # Rename both into place, because writing into a file that is running can fail or crash it.
+  STAGED="$BIN_DIR/.lazycamp.$$"
+  trap 'rm -f "$STAGED"' EXIT
+  cp -f "$SRC" "$STAGED"
+  chmod +x "$STAGED"
+  mv -f "$STAGED" "$BIN_DIR/lazycamp.com"
+  quoted="$(printf '%s\n' "$BIN_DIR/lazycamp.com" | sed "s/'/'\\\\''/g")"
+  printf '#!/bin/sh\nexec /bin/sh '\''%s'\'' "$@"\n' "$quoted" >"$STAGED"
+  chmod +x "$STAGED"
+  mv -f "$STAGED" "$BIN_DIR/lazycamp"
+else
+  cp -f "$SRC" "$BIN_DIR/lazycamp"
+  chmod +x "$BIN_DIR/lazycamp"
+fi
 
 IS_OMARCHY=0
 if command -v omarchy-theme-set-icons >/dev/null 2>&1 || [ -d "$HOME/.local/state/omarchy" ]; then
