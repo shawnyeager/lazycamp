@@ -190,6 +190,53 @@ def native_installs_only_the_native_binary(tmp, release):
 
 
 @check
+def native_over_ape_removes_the_unused_ape(tmp, release):
+    box = Box(tmp, release, bin_name="Shawn's \"$HOME\" bin")
+    box.install("--ape")
+    box.install("--native")
+    assert os.listdir(box.bin) == ["lazycamp"], os.listdir(box.bin)
+    assert box.build() == "native"
+
+
+@check
+def native_over_ape_removes_the_ape_of_the_other_installer(tmp, release):
+    def install_omarchy(box, mode):
+        subprocess.run([f"{ROOT}/scripts/install-omarchy.sh", mode], env=box.env, check=True, capture_output=True)
+
+    box = Box(f"{tmp}/1", release, bin_name="home/.local/bin")
+    box.install("--ape")
+    install_omarchy(box, "native")
+    assert os.listdir(box.bin) == ["lazycamp"], os.listdir(box.bin)
+    box = Box(f"{tmp}/2", release, bin_name="home/.local/bin")
+    install_omarchy(box, "ape")
+    box.install("--native")
+    assert os.listdir(box.bin) == ["lazycamp"], os.listdir(box.bin)
+
+
+@check
+def native_keeps_a_lazycamp_com_it_did_not_install(tmp, release):
+    for name, command in [("none", None), ("script", b'#!/bin/sh\nexec lazycamp.com "$@"\n')]:
+        box = Box(f"{tmp}/{name}", release)
+        os.makedirs(box.bin)
+        for path, content in [(f"{box.bin}/lazycamp.com", b"the user's file"), (box.cmd, command)]:
+            if content:
+                with open(path, "wb") as f:
+                    f.write(content)
+        box.install("--native")
+        box.install("--native")
+        assert read(f"{box.bin}/lazycamp.com") == b"the user's file"
+
+
+@check
+def failed_native_install_keeps_the_working_ape(tmp, release):
+    box = Box(tmp, release)
+    box.install("--ape")
+    release.publish(release.assets["lazycamp.com"], broken_bundle())
+    box.install("--native", ok=False)
+    assert box.build() == "ape"
+
+
+@check
 def forced_native_fails_without_falling_back(tmp, release):
     release.publish(release.assets["lazycamp.com"], broken_bundle())
     box = Box(tmp, release)
