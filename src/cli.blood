@@ -204,9 +204,7 @@ priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge
         }
         "accounts" => {
             if !store.authenticated { return cli_fail("not authenticated", "run `basecamp auth login` or `lazycamp auth token`") }
-            let probe = ApiClient.new("https://3.basecampapi.com", store.creds.access_token, store.config.user_agent)
-            probe.can_refresh_cli_token = store.creds.source == "basecamp-cli"
-            let .Some(info) = probe.fetch_authorization() else { return cli_fail("could not list accounts", probe.last_error) }
+            let .Some(info) = store.api.fetch_authorization() else { return cli_fail("could not list accounts", store.api.last_error) }
             if c.json { host_println(std.json.encode(info.accounts)) }
             else {
                 cli_table(c, ["", "ID", "PRODUCT", "NAME"], [
@@ -221,9 +219,7 @@ priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge
             if aid <= 0 { return cli_usage_err("lazycamp auth account <account_id>") }
             store.config.account_id = aid
             if store.authenticated {
-                let probe = ApiClient.new("https://3.basecampapi.com", store.creds.access_token, store.config.user_agent)
-                probe.can_refresh_cli_token = store.creds.source == "basecamp-cli"
-                if probe.fetch_authorization() is .Some(info) {
+                if store.api.fetch_authorization() is .Some(info) {
                     for a in info.accounts { if a.id == aid && !a.name.is_empty() { store.config.account_name = a.name.clone(); break } }
                 }
             }
@@ -235,7 +231,7 @@ priv fn cli_auth(c: CliOpts, mut store: WorkspaceStore) -> u8 needs { HostBridge
             let tok = cli_arg(c.rest, 2).trim(); let aid = cli_id(c.rest, 3)
             if tok.is_empty() { return cli_usage_err("lazycamp auth token <access_token> [account_id]") }
             if aid == 0 {
-                let probe = ApiClient.new("https://3.basecampapi.com", tok, store.config.user_agent)
+                let probe = ApiClient.new(scoped_api_base(store.config), tok, store.config.user_agent)
                 let .Some(info) = probe.fetch_authorization() else { return cli_fail("could not verify token", "${probe.last_error}; pass account_id to skip verification") }
                 if !info.accounts.is_empty() {
                     aid = info.accounts[0].id

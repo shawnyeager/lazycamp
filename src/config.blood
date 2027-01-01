@@ -1,12 +1,15 @@
 /// Configuration, 0600 credential persistence, and Basecamp CLI config interop.
 namespace lazycamp
 
+priv const USER_AGENT_SUFFIX: str = " (https://github.com/shawnyeager/lazycamp)"
+pub const USER_AGENT: str = "lazycamp/${CLI_VERSION}${USER_AGENT_SUFFIX}"
+
 @derive(std.Json)
 pub struct AppConfig {
     pub account_id: i64 = 0
     pub account_name: str = ""
     pub api_base_url: str = ""
-    pub user_agent: str = "lazycamp/0.1 (https://github.com/shawnyeager/lazycamp)"
+    pub user_agent: str = USER_AGENT
     pub theme: str = "auto"
     pub last_project_id: i64 = 0
 }
@@ -28,7 +31,7 @@ pub fn load_config(platform: PlatformInfo) -> AppConfig needs { HostBridge } {
     } else {
         AppConfig {}
     }
-    if cfg.user_agent.is_empty() { cfg.user_agent = "lazycamp/0.1 (https://github.com/shawnyeager/lazycamp)" }
+    if cfg.user_agent.is_empty() || is_stock_user_agent(cfg.user_agent) { cfg.user_agent = USER_AGENT }
     if cfg.theme.is_empty() { cfg.theme = "auto" }
 
     // Fallback account_id from official basecamp CLI config if unset
@@ -52,11 +55,14 @@ pub fn load_config(platform: PlatformInfo) -> AppConfig needs { HostBridge } {
     cfg
 }
 
+/// `save_config` writes the default too, so a config.json from an older release still names that release.
+priv fn is_stock_user_agent(ua: str) -> bool { ua.starts_with("lazycamp/") && ua.ends_with(USER_AGENT_SUFFIX) }
+
 pub fn save_config(platform: PlatformInfo, cfg: AppConfig) -> bool needs { HostBridge } {
     host_write_file_text(config_file_path(platform), std.json.encode(cfg), 420) // 0644
 }
 
-pub fn load_credentials(platform: PlatformInfo) -> Credentials needs { HostBridge } {
+pub fn load_credentials(platform: PlatformInfo, cfg: AppConfig) -> Credentials needs { HostBridge } {
     for env_key in ["LAZYCAMP_TOKEN", "BASECAMP_TOKEN"] {
         if host_env(env_key) is .Some(tok) {
             let t = tok.trim()
@@ -67,7 +73,7 @@ pub fn load_credentials(platform: PlatformInfo) -> Credentials needs { HostBridg
         if (try std.json.decode<Credentials>(raw)) is .Ok(c) && !c.access_token.is_empty() {
             c.source = "lazycamp"
             let .Some(tok) = host_basecamp_cli_token() else { return c }
-            if !saved_token_rejected(platform, c.access_token) { return c }
+            if !saved_token_rejected(cfg, c.access_token) { return c }
             host_log("saved lazycamp token got http 401; using the basecamp CLI login")
             return Credentials { access_token: move tok, source: "basecamp-cli" }
         }
@@ -79,8 +85,7 @@ pub fn load_credentials(platform: PlatformInfo) -> Credentials needs { HostBridg
 }
 
 /// Saved tokens carry no expiry, so only Basecamp can tell. Any answer but 401, or none within 3s, keeps the saved token.
-priv fn saved_token_rejected(platform: PlatformInfo, token: str) -> bool needs { HostBridge } {
-    let cfg = load_config(platform)
+priv fn saved_token_rejected(cfg: AppConfig, token: str) -> bool needs { HostBridge } {
     let url = if cfg.account_id > 0 || !cfg.api_base_url.is_empty() { "${scoped_api_base(cfg)}/my/profile.json" }
         else { host_env("LAZYCAMP_AUTH_URL") ?? "https://3.basecampapi.com/authorization.json" }
     let hdrs: Vec<(str, str)> = [("User-Agent", cfg.user_agent.clone()), ("Accept", "application/json"), ("Authorization", "Bearer ${token}")]
@@ -111,6 +116,15 @@ pub fn scoped_api_base(cfg: AppConfig) -> str {
     "${strip_account_suffix(base)}/${cfg.account_id}"
 }
 
+/// Where the API at `base_url` lists a token's accounts. Only Basecamp's own API falls back to Launchpad,
+/// so a token meant for another API is never sent there.
+pub fn authorization_urls(base_url: str) -> Vec<str> {
+    let root = strip_account_suffix(base_url)
+    let urls: Vec<str> = ["${root}/authorization.json"]
+    if root == "https://3.basecampapi.com" { urls.push("https://launchpad.37signals.com/authorization.json") }
+    urls
+}
+
 pub fn effective_api_base(cfg: AppConfig) -> str {
     if !cfg.api_base_url.is_empty() {
         let s = cfg.api_base_url.clone()
@@ -137,4 +151,17 @@ test "config json roundtrip" {
     assert effective_api_base(back) == "https://3.basecampapi.com/1234567"
     let mock = AppConfig { account_id: 2, api_base_url: "http://127.0.0.1:9/1" }
     assert scoped_api_base(mock) == "http://127.0.0.1:9/2"
+}
+
+test "accounts are listed by the API in use" {
+    assert authorization_urls("http://127.0.0.1:9") == ["http://127.0.0.1:9/authorization.json"]
+    assert authorization_urls("http://127.0.0.1:9/2") == ["http://127.0.0.1:9/authorization.json"]
+    let live = ["https://3.basecampapi.com/authorization.json", "https://launchpad.37signals.com/authorization.json"]
+    assert authorization_urls(effective_api_base(AppConfig {})) == live
+    assert authorization_urls(scoped_api_base(AppConfig { account_id: 7 })) == live
+}
+
+test "only a default User-Agent is replaced by this release's" {
+    assert is_stock_user_agent(USER_AGENT) && is_stock_user_agent("lazycamp/0.1 (https://github.com/shawnyeager/lazycamp)")
+    assert !is_stock_user_agent("lazycamp/0.1 (ada@example.com)") && !is_stock_user_agent("Harbor bot (https://github.com/shawnyeager/lazycamp)")
 }

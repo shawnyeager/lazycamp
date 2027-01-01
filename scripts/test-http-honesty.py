@@ -22,6 +22,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else f"{ROOT}/dist/lazycamp-omarchy-linux-x86_64")
 ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
 CLIENT_TIMEOUT_S = 15
+with open(f"{ROOT}/package.blood") as fh:
+    VERSION = re.search(r'version: "([^"]+)"', fh.read()).group(1)
+STOCK_AGENT = "lazycamp/{} (https://github.com/shawnyeager/lazycamp)"
 COMMENTS = "/recordings/1000/comments.json"
 # Valid JSON that no single-object endpoint sends.
 WRONG_SHAPES = [b'{"error":"maintenance"}', b'{"errors":["maintenance"]}', b"[]", b"{}", b"null"]
@@ -90,7 +93,8 @@ class Mock:
         self.routes = routes()
         self.raw = {}  # path -> (body bytes, declared Content-Length)
         self.refused = {}  # path -> (status, body bytes)
-        self.posts, self.statuses = [], []
+        self.lost_pages = set()  # paths whose first page links to a second page that answers 404
+        self.posts, self.statuses, self.agents = [], [], []
         self.on_post = "ok"
         mock = self
 
@@ -121,6 +125,7 @@ class Mock:
 
             def do_GET(self):
                 path, _, query = re.sub(r"^/1(?=/)", "", self.path).partition("?")
+                mock.agents.append(self.headers.get("User-Agent"))
                 if path in mock.raw:
                     mock.statuses.append((path, 200))
                     return self.reply(200, *mock.raw[path])
@@ -138,6 +143,11 @@ class Mock:
                     headers.append(("ETag", etag))
                     if page == 1:
                         headers.append(("Link", f'<{mock.base}/1/projects.json?page=2>; rel="next"'))
+                if path in mock.lost_pages:
+                    if query == "page=2":
+                        mock.statuses.append((self.path, 404))
+                        return self.reply(404, b"")
+                    headers.append(("Link", f'<{mock.base}{self.path}?page=2>; rel="next"'))
                 mock.statuses.append((self.path, 200))
                 self.reply(200, json.dumps(payload).encode(), headers=headers)
 
@@ -233,12 +243,12 @@ class App:
         self.key("Enter")
         wait(lambda: self.mock.posts, "the comment POST", 4)
 
-    def open_project(self):
+    def open_project(self, shows="Direct todo"):
         self.key("C-k")
         self.tmux("send-keys", "-t", "s", "-l", "Harbor 00")
         time.sleep(0.2)
         self.key("Enter")
-        self.see("Direct todo")
+        self.see(shows)
         self.settle()
 
 
@@ -336,6 +346,39 @@ def bad_tool_body_keeps_that_tools_cache(app):
     assert held() == (want[0], [], want[2]), f"a real empty list was not stored: {held()}"
 
 
+def lost_later_page_fails_the_project(app):
+    path = "/todolists/20/todos.json"
+
+    def held():
+        return [t["content"] for s in app.cached("proj:100")["todo_sets"] if s["tool_id"] == 10 for t in s["todos"]]
+
+    app.mock.lost_pages = {path}
+    app.open()
+    app.open_project(shows="Sync error")
+    assert (f"/1{path}?page=2", 404) in app.mock.statuses, "page 2 was never asked for"
+    screen = app.screen()
+    assert "Could not load to-dos (HTTP 404)" in screen, f"no error names the to-dos:\n{screen}"
+    assert "Synced just now" not in screen, "page 1 of a longer list was reported as a good sync"
+
+    app.mock.lost_pages = set()
+    app.mock.routes[path] = [todo(3002, "Direct todo", 20), todo(3003, "Page two todo", 20)]
+    app.refresh()
+    app.see("Synced just now")
+    assert held() == ["Direct todo", "Page two todo"], held()
+
+    app.mock.routes[path] = [todo(3002, "Direct todo", 20)]
+    app.mock.lost_pages = {path}
+    app.refresh()
+    app.see("Sync error")
+    assert held() == ["Direct todo", "Page two todo"], f"a lost page 2 cut the cache to {held()}"
+
+    app.mock.lost_pages = set()
+    app.mock.refused = {path: (404, b"")}
+    app.refresh()
+    app.see("Synced just now")
+    assert held() == [], f"a to-do list that is gone still holds {held()}"
+
+
 def held_scopes(app):
     return {scope: app.cached(scope) for _, scope, _ in SECTIONS.values()}
 
@@ -424,6 +467,70 @@ def wrong_shape_is_not_a_list_of_accounts(app):
         assert res.returncode != 0, f"{body!r} was read as an empty account list: {res.stdout.strip()}"
 
 
+def auth_accounts_asks_the_api_url(app):
+    def listed(what, *args):
+        app.mock.statuses.clear()
+        res = app.run("auth", "accounts", *args)
+        assert res.returncode == 0 and "Harbor" in res.stdout, f"{what} exited {res.returncode}: {(res.stdout + res.stderr).strip()}"
+        assert ("/authorization.json", 200) in app.mock.statuses, f"{what} asked {app.mock.statuses}"
+
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": [{"product": "bc3", "id": 1, "name": "Harbor"}]}
+    del app.env["LAZYCAMP_AUTH_URL"]
+    listed("BASECAMP_API_URL")
+    app.env["BASECAMP_API_URL"] = f"{app.mock.base}/1"
+    listed("BASECAMP_API_URL with an account path")
+    del app.env["BASECAMP_ACCOUNT_ID"]
+    listed("BASECAMP_API_URL with no account chosen")
+    assert not os.path.exists(f"{app.home}/config/lazycamp/config.json"), "a one-off API URL was saved to config.json"
+    del app.env["BASECAMP_API_URL"]
+    listed("--api-url with no account chosen", "--api-url", app.mock.base)
+    app.env["BASECAMP_ACCOUNT_ID"] = "1"
+    listed("--api-url", "--api-url", app.mock.base)
+
+    app.mock.refused = {"/authorization.json": (401, b"")}
+    res = app.run("auth", "accounts", "--api-url", app.mock.base)
+    assert res.returncode != 0 and "HTTP 401" in res.stderr, f"a refusal did not end the lookup: {res.stderr.strip()}"
+
+
+def saved_token_is_checked_at_the_api_url(app):
+    """A saved token next to a `basecamp` login is checked before use. That check must not go to another API."""
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": [{"product": "bc3", "id": 1, "name": "Harbor"}]}
+    for name in ("LAZYCAMP_AUTH_URL", "BASECAMP_API_URL", "BASECAMP_TOKEN"):
+        del app.env[name]
+    for path, text in {"config/lazycamp/credentials.json": '{"access_token":"saved"}', ".local/bin/basecamp": "#!/bin/sh\necho cli\n"}.items():
+        os.makedirs(os.path.dirname(f"{app.home}/{path}"), exist_ok=True)
+        with open(f"{app.home}/{path}", "w") as fh:
+            fh.write(text)
+    os.chmod(f"{app.home}/.local/bin/basecamp", 0o755)
+    res = app.run("auth", "accounts", "--api-url", app.mock.base)
+    assert res.returncode == 0 and "Harbor" in res.stdout, res.stderr.strip()
+    assert ("/1/my/profile.json", 200) in app.mock.statuses, f"the saved token was checked elsewhere; the mock saw {app.mock.statuses}"
+
+
+def requests_name_this_version(app):
+    def sent():
+        app.mock.agents.clear()
+        for args in (("sync",), ("auth", "accounts")):
+            res = app.run(*args)
+            assert res.returncode == 0, res.stderr.strip()
+        return set(app.mock.agents)
+
+    def save_agent(agent):
+        os.makedirs(f"{app.home}/config/lazycamp", exist_ok=True)
+        with open(f"{app.home}/config/lazycamp/config.json", "w") as fh:
+            json.dump({"user_agent": agent}, fh)
+
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": []}
+    stock = {STOCK_AGENT.format(VERSION)}
+    assert sent() == stock, f"requests say {set(app.mock.agents)}"
+    save_agent(STOCK_AGENT.format("0.1"))
+    assert sent() == stock, f"an older release's saved default still goes out: {set(app.mock.agents)}"
+    save_agent("Harbor bot (ada@example.com)")
+    assert sent() == {"Harbor bot (ada@example.com)"}, f"a chosen User-Agent was replaced by {set(app.mock.agents)}"
+    app.env["BASECAMP_USER_AGENT"] = "Override (ada@example.com)"
+    assert sent() == {"Override (ada@example.com)"}, f"BASECAMP_USER_AGENT lost to {set(app.mock.agents)}"
+
+
 def wrong_shape_keeps_each_tools_cache(app):
     def held():
         pc = app.cached("proj:100")
@@ -470,9 +577,10 @@ def wrong_shape_keeps_the_open_description(app):
 CHECKS = [
     comment_is_sent_once_when_the_server_hangs_up, comment_is_sent_once_when_the_reply_times_out,
     comment_with_a_cut_reply_counts_as_posted, short_body_fails_the_sync, malformed_list_fails_the_sync,
-    refresh_keeps_every_page_after_a_304, bad_tool_body_keeps_that_tools_cache,
+    refresh_keeps_every_page_after_a_304, bad_tool_body_keeps_that_tools_cache, lost_later_page_fails_the_project,
     wrong_shape_fails_the_sync, refused_section_fails_the_sync, pings_turned_off_pass_the_sync,
     failed_section_shows_in_the_tui, real_empty_answers_clear_the_cache, wrong_shape_is_not_a_list_of_accounts,
+    auth_accounts_asks_the_api_url, saved_token_is_checked_at_the_api_url, requests_name_this_version,
     wrong_shape_keeps_each_tools_cache, wrong_shape_keeps_the_open_description,
 ]
 

@@ -187,12 +187,12 @@ pub fn WorkspaceStore.init(api_url_override: str, account_override: i64, hydrate
     let config = load_config(platform)
     if account_override > 0 { config.account_id = account_override }
     if !api_url_override.is_empty() { config.api_base_url = api_url_override.clone() }
-    let creds = load_credentials(platform)
+    let creds = load_credentials(platform, config)
     let authenticated = !creds.access_token.is_empty() || !api_url_override.is_empty()
     let last_error = ""
     // Auto-discover default Basecamp account when authenticated without a configured account_id
     if authenticated && config.account_id == 0 && api_url_override.is_empty() && !creds.access_token.is_empty() {
-        let probe = ApiClient.new("https://3.basecampapi.com", creds.access_token, config.user_agent)
+        let probe = ApiClient.new(scoped_api_base(config), creds.access_token, config.user_agent)
         probe.can_refresh_cli_token = creds.source == "basecamp-cli"
         if probe.fetch_authorization() is .Some(info) && !info.accounts.is_empty() {
             let chosen = info.accounts[0].clone()
@@ -200,7 +200,7 @@ pub fn WorkspaceStore.init(api_url_override: str, account_override: i64, hydrate
             if chosen.id > 0 {
                 config.account_id = chosen.id
                 if !chosen.name.is_empty() { config.account_name = chosen.name.clone() }
-                let _ = save_config(platform, config)
+                if config.api_base_url.is_empty() { let _ = save_config(platform, config) }
                 host_log("auto-discovered Basecamp account ${chosen.id}")
             }
         } else if !probe.last_error.is_empty() {

@@ -12,7 +12,7 @@ pub struct CachedPage { pub body: str = "", pub next_url: str = "" }
 
 pub struct ApiClient {
     pub base_url: str = "https://3.basecampapi.com", pub token: str = ""
-    pub user_agent: str = "lazycamp/0.1 (https://github.com/shawnyeager/lazycamp)", pub timeout_ms: i64 = 15000
+    pub user_agent: str = USER_AGENT, pub timeout_ms: i64 = 15000
     pub etags: Map<str, str> = Map.new(), pub bodies: Map<str, CachedPage> = Map.new()
     pub fresh_tokens: Vec<str> = [], pub last_status: i32 = 0, pub last_error: str = ""
     pub request_count: u64 = 0, pub cache_hits: u64 = 0, pub account_inactive: bool = false
@@ -20,7 +20,7 @@ pub struct ApiClient {
 }
 
 pub fn ApiClient.new(base_url: str, token: str, user_agent: str) -> ApiClient {
-    ApiClient { base_url: base_url.clone(), token: token.clone(), user_agent: if user_agent.is_empty() { "lazycamp/0.1 (https://github.com/shawnyeager/lazycamp)" } else { user_agent.clone() } }
+    ApiClient { base_url: base_url.clone(), token: token.clone(), user_agent: if user_agent.is_empty() { USER_AGENT } else { user_agent.clone() } }
 }
 
 pub fn ApiClient.for_sync(base_url: str, token: str, user_agent: str) -> ApiClient {
@@ -189,7 +189,7 @@ priv fn ApiClient.put_one<T>(mut cli: ApiClient, path: str, body: str, decode: s
     let r = cli.put(path, body); if r.ok { .Some(decode(r.body)) } else { .None }
 }
 
-/// Lists part of a project or recording. A 404 means that part is gone, so it has no items.
+/// Lists part of a project or recording. A 404 on its first page means that part is gone, so it has no items.
 priv fn ApiClient.list_all<T>(mut cli: ApiClient, path: str, max_pages: u64, decode: str -> Vec<T>) -> Option<Vec<T>> needs { HostBridge } {
     cli.list_pages(path, max_pages, "", true, decode)
 }
@@ -205,7 +205,7 @@ priv fn ApiClient.list_pages<T>(mut cli: ApiClient, path: str, max_pages: u64, w
         if seen.contains(next) { break }
         seen.push(next.clone()); page += 1
         let r = cli.get(next)
-        if may_be_gone && r.status == 404 && !cli.account_inactive { break }
+        if may_be_gone && page == 1 && r.status == 404 && !cli.account_inactive { break }
         if !r.ok { return .None }
         let items = decode(r.body)
         if items.is_empty() && !json_is_empty_list(r.body, wrapper) { cli.last_error = BAD_BODY; return .None }
@@ -227,8 +227,10 @@ pub fn ApiClient.fetch_authorization(mut cli: ApiClient) -> Option<BcAuthInfo> n
         let url = raw.trim()
         if !url.is_empty() { return cli.get_one(url, json_is_auth_info, decode_auth_info) }
     }
-    if cli.get_one("https://3.basecampapi.com/authorization.json", json_is_auth_info, decode_auth_info) is .Some(a) { return .Some(move a) }
-    cli.get_one("https://launchpad.37signals.com/authorization.json", json_is_auth_info, decode_auth_info)
+    for url in authorization_urls(cli.base_url) {
+        if cli.get_one(url, json_is_auth_info, decode_auth_info) is .Some(a) { return .Some(move a) }
+    }
+    .None
 }
 
 pub fn ApiClient.get_my_profile(mut cli: ApiClient) -> Option<BcPerson> needs { HostBridge } { cli.get_one("/my/profile.json", json_is_record, decode_person) }
