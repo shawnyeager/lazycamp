@@ -492,6 +492,43 @@ def auth_accounts_asks_the_api_url(app):
     assert res.returncode != 0 and "HTTP 401" in res.stderr, f"a refusal did not end the lookup: {res.stderr.strip()}"
 
 
+def one_off_api_url_is_never_saved(app):
+    """`auth account` and `auth token` save the account they chose and nothing else."""
+    path = f"{app.home}/config/lazycamp/config.json"
+    saved_api = Mock()
+    app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": [{"product": "bc3", "id": 1, "name": "Harbor"}]}
+    for name in ("LAZYCAMP_AUTH_URL", "BASECAMP_API_URL", "BASECAMP_ACCOUNT_ID"):
+        del app.env[name]
+    app.env["LAZYCAMP_THEME"] = "light"
+    os.makedirs(os.path.dirname(path))
+    first_run = {"api_base_url": "", "theme": "auto"}
+    for saved in (None, {"account_id": 2, "account_name": "Old", "api_base_url": saved_api.base, "theme": "dark"}):
+        for command in (("account", "1"), ("token", "fake"), ("token", "fake", "1")):
+            for args, env in ((("--api-url", app.mock.base), {}), ((), {"BASECAMP_API_URL": app.mock.base})):
+                what = f"auth {' '.join(command)} with {args or env} over {saved}"
+                if saved:
+                    with open(path, "w") as fh:
+                        json.dump(saved, fh)
+                elif os.path.exists(path):
+                    os.remove(path)
+                app.env.update(env)
+                res = app.run("auth", *command, *args)
+                app.env.pop("BASECAMP_API_URL", None)
+                assert res.returncode == 0, f"{what} exited {res.returncode}: {(res.stdout + res.stderr).strip()}"
+                with open(path) as fh:
+                    config = json.load(fh)
+                want = {**(saved or first_run), "account_id": 1}
+                if command != ("token", "fake", "1"):  # only this form skips the account lookup
+                    want["account_name"] = "Harbor"
+                assert {k: config[k] for k in want} == want, f"{what} saved {config}"
+
+    app.mock.statuses.clear()
+    res = app.sync()
+    assert res.returncode == 0, f"a plain sync after the one-off failed: {res.stderr.strip()}"
+    assert ("/1/projects.json", 200) in saved_api.statuses, f"a plain sync asked the saved API for {saved_api.statuses}"
+    assert not app.mock.statuses, f"a plain sync asked the one-off API for {app.mock.statuses}"
+
+
 def saved_token_is_checked_at_the_api_url(app):
     """A saved token next to a `basecamp` login is checked before use. That check must not go to another API."""
     app.mock.routes["/authorization.json"] = {"identity": {"id": 1}, "accounts": [{"product": "bc3", "id": 1, "name": "Harbor"}]}
@@ -580,8 +617,8 @@ CHECKS = [
     refresh_keeps_every_page_after_a_304, bad_tool_body_keeps_that_tools_cache, lost_later_page_fails_the_project,
     wrong_shape_fails_the_sync, refused_section_fails_the_sync, pings_turned_off_pass_the_sync,
     failed_section_shows_in_the_tui, real_empty_answers_clear_the_cache, wrong_shape_is_not_a_list_of_accounts,
-    auth_accounts_asks_the_api_url, saved_token_is_checked_at_the_api_url, requests_name_this_version,
-    wrong_shape_keeps_each_tools_cache, wrong_shape_keeps_the_open_description,
+    auth_accounts_asks_the_api_url, one_off_api_url_is_never_saved, saved_token_is_checked_at_the_api_url,
+    requests_name_this_version, wrong_shape_keeps_each_tools_cache, wrong_shape_keeps_the_open_description,
 ]
 
 

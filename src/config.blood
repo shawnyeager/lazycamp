@@ -25,7 +25,8 @@ pub struct Credentials {
 pub fn config_file_path(platform: PlatformInfo) -> str { "${platform.config_dir}/config.json" }
 pub fn credentials_file_path(platform: PlatformInfo) -> str { "${platform.config_dir}/credentials.json" }
 
-pub fn load_config(platform: PlatformInfo) -> AppConfig needs { HostBridge } {
+/// What config.json holds, before the `basecamp` CLI fallback and the environment overrides.
+priv fn read_saved_config(platform: PlatformInfo) -> AppConfig needs { HostBridge } {
     let cfg = if host_read_file_text(config_file_path(platform)) is .Some(raw) {
         (try std.json.decode<AppConfig>(raw)).ok() ?? AppConfig {}
     } else {
@@ -33,6 +34,11 @@ pub fn load_config(platform: PlatformInfo) -> AppConfig needs { HostBridge } {
     }
     if cfg.user_agent.is_empty() || is_stock_user_agent(cfg.user_agent) { cfg.user_agent = USER_AGENT }
     if cfg.theme.is_empty() { cfg.theme = "auto" }
+    cfg
+}
+
+pub fn load_config(platform: PlatformInfo) -> AppConfig needs { HostBridge } {
+    let cfg = read_saved_config(platform)
 
     // Fallback account_id from official basecamp CLI config if unset
     if cfg.account_id == 0 {
@@ -55,10 +61,15 @@ pub fn load_config(platform: PlatformInfo) -> AppConfig needs { HostBridge } {
     cfg
 }
 
-/// `save_config` writes the default too, so a config.json from an older release still names that release.
+/// `save_account` writes the default too, so a config.json from an older release still names that release.
 priv fn is_stock_user_agent(ua: str) -> bool { ua.starts_with("lazycamp/") && ua.ends_with(USER_AGENT_SUFFIX) }
 
-pub fn save_config(platform: PlatformInfo, cfg: AppConfig) -> bool needs { HostBridge } {
+/// Changes only the account in config.json. The config in memory also holds `--api-url` and environment
+/// overrides, which last for one run and must not be saved.
+pub fn save_account(platform: PlatformInfo, account_id: i64, account_name: str) -> bool needs { HostBridge } {
+    let cfg = read_saved_config(platform)
+    cfg.account_id = account_id
+    cfg.account_name = account_name.clone()
     host_write_file_text(config_file_path(platform), std.json.encode(cfg), 420) // 0644
 }
 
