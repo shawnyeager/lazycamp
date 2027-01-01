@@ -95,6 +95,8 @@ class MockBasecampHandler(http.server.BaseHTTPRequestHandler):
                 STATE["saw_page2"] = True
                 proj2 = {"id": 950, "name": "Live Mock Project B (Page 2)", "description": "Fetched via Link rel=next!", "status": "active", "dock": []}
                 return self._send_json(200, [proj2])
+        if p == "/todosets/902.json":
+            return self._send_json(200, {"id": 902, "title": "To-dos", "name": "To-dos", "type": "Todoset", "completed_ratio": "0/1", "todos_count": 0, "todolists_count": 1, "completed_loose_todos_count": 0})
         if p == "/todosets/902/todolists.json":
             return self._send_json(200, [{"id": 910, "name": "Mock List", "title": "Mock List", "completed_ratio": "0/1"}])
         if p == "/todolists/910/todos.json":
@@ -136,6 +138,8 @@ class MockBasecampHandler(http.server.BaseHTTPRequestHandler):
                 "priorities": [{"id": 911, "content": "Verify live API toggle", "due_on": "2026-12-30", "bucket": {"id": 900, "name": "Live Mock Project A"}, "parent": {"id": 910, "title": "Mock List"}}],
                 "non_priorities": [],
             })
+        if p == "/reports/schedules/upcoming.json":
+            return self._send_json(200, {"schedule_entries": [], "recurring_schedule_entry_occurrences": [], "assignables": []})
         if p in ("/circles.json", "/my/bookmarks.json", "/reports/progress.json", "/people.json", "/search.json"):
             return self._send_json(200, [])
         return self._send_json(200, [])
