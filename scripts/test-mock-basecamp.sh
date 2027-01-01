@@ -34,7 +34,7 @@ STATE = {
     "messages": [
         {"id": 801, "subject": "Mock Launch", "content": "<p>Hello Basecamp API</p>", "status": "active", "creator": {"id": 1, "name": "Mock User"}, "created_at": "2026-12-29T11:00:00Z", "updated_at": "2026-12-29T11:00:00Z"}
     ],
-    "saw_user_agent": False,
+    "missing_user_agent": [],
     "saw_bearer": False,
     "saw_page2": False,
     "saw_fresh_after": False,
@@ -48,10 +48,11 @@ class MockBasecampHandler(http.server.BaseHTTPRequestHandler):
     def _check_headers(self):
         ua = self.headers.get("User-Agent", "")
         auth = self.headers.get("Authorization", "")
-        if "lazycamp" in ua.lower():
-            STATE["saw_user_agent"] = True
+        # Local port scanners also reach this server, so only judge requests that carry our token.
         if auth == "Bearer test-live-token-xyz":
             STATE["saw_bearer"] = True
+            if not ua.strip():
+                STATE["missing_user_agent"].append(f"{self.command} {self.path}")
         if self.headers.get("Fresh-After"):
             STATE["saw_fresh_after"] = True
 
@@ -201,6 +202,7 @@ tmp_cache = tempfile.mkdtemp(prefix="lazycamp_mock_cache_")
 try:
     base_url = f"http://127.0.0.1:{port}"
     env = os.environ.copy()
+    env.pop("BASECAMP_USER_AGENT", None)
     env["BASECAMP_TOKEN"] = "test-live-token-xyz"
     env["BASECAMP_API_URL"] = base_url
     env["BASECAMP_ACCOUNT_ID"] = "9999999"
@@ -301,7 +303,7 @@ try:
         run_pty_check(binary)
         run_tui_sync_check(binary)
 
-    assert STATE["saw_user_agent"], "User-Agent header was missing!"
+    assert not STATE["missing_user_agent"], f"User-Agent header was missing on {len(STATE['missing_user_agent'])} requests, first: {STATE['missing_user_agent'][0]}"
     assert STATE["saw_bearer"], "Authorization: Bearer header was missing!"
     assert STATE["saw_page2"], "RFC 5988 Link pagination did not fetch page 2!"
 finally:
