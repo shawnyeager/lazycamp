@@ -17,7 +17,7 @@
 
 ## Explicit Non-Goals (Use `o` to Open in Browser or `basecamp` CLI for Scripting)
 
-To keep **lazycamp** fast, small (`4.3 MB` native / `11.5 MB` dual-arch APE), and reliable across every terminal:
+To keep **lazycamp** fast, small (`4.4 MB` native / `11.5 MB` dual-arch APE), and reliable across every terminal:
 
 - Shell scripting & agent automation (pair with the official [`basecamp` CLI](https://github.com/basecamp/basecamp-cli) — same OAuth session).
 - Account admin, billing, user invitations, permissions, and project/template/dock setup.

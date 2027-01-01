@@ -19,7 +19,7 @@
 
 | Target | Artifact | Size | How It Works |
 |---|---|---|---|
-| **Omarchy Native** | `dist/lazycamp-omarchy-linux-x86_64` (`tar.gz` `2.1 MB`) | **4.3 MB** | Blood LLVM native compilation linked against minimal C23 shim (`host/`) + system OpenSSL/Mbed TLS. Tarball bundles Papercraft & Arcade `*.svg.tpl` Omarchy icons, `Original` PNG fallbacks, and `install-omarchy.sh`. |
+| **Omarchy Native** | `dist/lazycamp-omarchy-linux-x86_64` (`tar.gz` `2.1 MB`) | **4.4 MB** | Blood LLVM native compilation linked against minimal C23 shim (`host/`) + system OpenSSL/Mbed TLS. Tarball bundles Papercraft & Arcade `*.svg.tpl` Omarchy icons, `Original` PNG fallbacks, and `install-omarchy.sh`. |
 | **Cosmopolitan Fat APE** | `dist/lazycamp.com` | **11.5 MB** | Blood emits generic LLVM IR shards for both `x86_64` (`noredzone` + `localexec` TLS, verified **0 red-zone instructions** for Windows x64 SEH safety) and `aarch64` (`+reserve-x28` + Cosmopolitan `x28` TLS rewrite, verified under `qemu-aarch64-static`), statically linked with **Mbed TLS 3.6.8 LTS** and Mozilla CA roots embedded in `/zip/cacert.pem`. |
 
 ## Omarchy Theme & Icon Integration

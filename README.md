@@ -29,7 +29,7 @@
 
 | Binary | Language | Targets | Uncompressed |
 |---|---|---|---:|
-| **`lazycamp`** (Omarchy native) | **Blood `0.0.28`** | Linux `x86_64` (`2.1 MB` `.tar.gz` w/ icons) | **4.3 MB** |
+| **`lazycamp`** (Omarchy native) | **Blood `0.0.28`** | Linux `x86_64` (`2.1 MB` `.tar.gz` w/ icons) | **4.4 MB** |
 | **`lazycamp.com`** (Cosmopolitan APE) | **Blood `0.0.28`** | **Dual-arch `x86_64` + `aarch64`** (Linux, macOS, Windows, BSD + Mbed TLS 3.6.8 + CA roots) | **11.5 MB** |
 | `lazydocker` | Go | Single-arch Linux `x86_64` | 13.2 MB |
 | `lazygit` | Go | Single-arch Linux `x86_64` | 23.0 MB |
@@ -79,7 +79,7 @@
 
 ## Install
 
-**Omarchy Linux / Linux `x86_64`** (native `4.3 MB` binary + theme-adaptable icons + launcher):
+**Omarchy Linux / Linux `x86_64`** (native `4.4 MB` binary + theme-adaptable icons + launcher):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts/install.sh | sh
