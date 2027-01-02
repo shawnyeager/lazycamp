@@ -85,6 +85,16 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
+if ! command -v rsvg-convert >/dev/null 2>&1; then
+  echo "Missing rsvg-convert (required to refresh README screenshots before release)" >&2
+  exit 1
+fi
+./scripts/capture-screenshots.py
+if ! git diff --quiet -- assets/screenshots; then
+  git add assets/screenshots
+  git commit -m "docs: refresh README screenshots for $TAG"
+fi
+
 if ! git rev-parse "$TAG" >/dev/null 2>&1; then
   git tag -a "$TAG" -m "lazycamp $TAG"
 fi

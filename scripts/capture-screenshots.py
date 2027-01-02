@@ -8,6 +8,14 @@ BIN = os.path.join(ROOT, "dist/lazycamp-omarchy-linux-x86_64")
 OUT_DIR = os.path.join(ROOT, "assets/screenshots")
 os.makedirs(OUT_DIR, exist_ok=True)
 
+
+def release_minor():
+    m = re.search(r'version:\s*"(\d+\.\d+)', open(os.path.join(ROOT, "package.blood")).read())
+    return f"v{m.group(1)}" if m else "v1.0"
+
+
+REL = release_minor()
+
 NOW_LOCAL = datetime.now()
 NOW_UTC = datetime.now(timezone.utc)
 def day(delta): return (NOW_LOCAL + timedelta(days=delta)).strftime("%Y-%m-%d")
@@ -39,7 +47,7 @@ PROJECTS = [
 ASSIGNMENTS = {
     "priorities": [
         {
-            "id": 5001, "content": "Ship v0.2 zero-downtime webhook replay", "title": "Ship v0.2 zero-downtime webhook replay",
+            "id": 5001, "content": f"Ship {REL} zero-downtime webhook replay", "title": f"Ship {REL} zero-downtime webhook replay",
             "due_on": day(-1), "completed": False, "type": "Todo", "comments_count": 2,
             "app_url": "https://3.basecamp.com/1234567/buckets/1001/todos/5001",
             "bucket": {"id": 1001, "name": "Northstar"}, "parent": {"id": 3001, "title": "Launch Checklist"},
@@ -95,7 +103,7 @@ ROUTES = {
         {
             "id": 9101, "created_at": ts(4), "updated_at": ts(4),
             "recording": {
-                "id": 5001, "title": "Ship v0.2 zero-downtime webhook replay", "type": "Todo",
+                "id": 5001, "title": f"Ship {REL} zero-downtime webhook replay", "type": "Todo",
                 "app_url": "https://3.basecamp.com/1234567/buckets/1001/todos/5001",
                 "bucket": {"id": 1001, "name": "Northstar"}, "parent": {"id": 3001, "title": "Launch Checklist", "type": "Todolist"},
             },
@@ -120,7 +128,7 @@ ROUTES = {
     "/circles.json": [{"id": 8001, "title": "Elena Rostova", "people": [MAYA, ELENA], "lines_url": "/chats/8001/lines.json", "updated_at": ts(2)}],
     "/reports/progress.json": [{"id": 9001, "action": "completed", "target": "Landing page copy", "creator": ELENA, "bucket": {"id": 1001, "name": "Northstar"}, "created_at": ts(2)}],
     "/todos/5001.json": {
-        "id": 5001, "content": "Ship v0.2 zero-downtime webhook replay", "due_on": day(-1), "completed": False,
+        "id": 5001, "content": f"Ship {REL} zero-downtime webhook replay", "due_on": day(-1), "completed": False,
         "assignees": [MAYA], "comments_count": 2,
         "description": "<h2>Rollout Plan</h2><p>Replay failed webhook events with <strong>exponential backoff</strong> and idempotency keys before flipping traffic.</p><blockquote><p>Keep replay throughput under 250 req/s so partner receivers stay healthy.</p></blockquote><ul><li>Verify dead-letter queue drain on staging</li><li>Confirm <code>Retry-After</code> header honoring</li><li>Run 15-minute canary soak test</li></ul>",
     },
@@ -141,7 +149,7 @@ ROUTES = {
     "/todolists/3001/groups.json": [],
     "/todolists/3002/groups.json": [],
     "/todolists/3001/todos.json": [
-        {"id": 5001, "todolist_id": 3001, "content": "Ship v0.2 zero-downtime webhook replay", "due_on": day(-1), "completed": False, "assignees": [MAYA], "comments_count": 2},
+        {"id": 5001, "todolist_id": 3001, "content": f"Ship {REL} zero-downtime webhook replay", "due_on": day(-1), "completed": False, "assignees": [MAYA], "comments_count": 2},
         {"id": 5002, "todolist_id": 3001, "content": "Review dark & light contrast tokens with design", "due_on": day(0), "completed": False, "assignees": [MAYA, ELENA], "comments_count": 1},
     ],
     "/todolists/3002/todos.json": [],
@@ -171,7 +179,7 @@ ROUTES = {
     "/reports/schedules/upcoming.json": {
         "schedule_entries": [
             {
-                "id": 7601, "summary": "v0.2 Release Go/No-Go", "starts_at": f"{day(0)}T15:00:00Z", "ends_at": f"{day(0)}T16:00:00Z",
+                "id": 7601, "summary": f"{REL} Release Go/No-Go", "starts_at": f"{day(0)}T15:00:00Z", "ends_at": f"{day(0)}T16:00:00Z",
                 "all_day": False, "join_url": "https://meet.example.com/northstar-release",
                 "bucket": {"id": 1001, "name": "Northstar"}, "participants": [MAYA, ELENA, DEVON],
                 "description": "<p>Final release readiness check before flipping production traffic.</p><ul><li>Confirm webhook replay metrics</li><li>Verify Omarchy icon templates</li></ul>",
@@ -203,7 +211,7 @@ ROUTES = {
         ],
         "assignables": [],
     },
-    "/schedules/2005/entries.json": [{"id": 7601, "summary": "v0.2 Release Go/No-Go", "starts_at": f"{day(0)}T15:00:00Z", "ends_at": f"{day(0)}T16:00:00Z", "description": "<p>Final go/no-go review.</p>"}],
+    "/schedules/2005/entries.json": [{"id": 7601, "summary": f"{REL} Release Go/No-Go", "starts_at": f"{day(0)}T15:00:00Z", "ends_at": f"{day(0)}T16:00:00Z", "description": "<p>Final go/no-go review.</p>"}],
     "/questionnaires/2006/questions.json": [{"id": 7701, "title": "What did you ship today?", "schedule": {"summary": "Every weekday at 4pm"}, "answers_count": 1}],
     "/vaults/2007/vaults.json": [],
     "/vaults/2007/documents.json": [{"id": 7801, "title": "Release Runbook", "content": "<p>Checklist for zero-downtime deploys.</p>", "creator": MAYA, "updated_at": ts(4)}],
@@ -473,7 +481,7 @@ def capture_shot(name, base_url, theme_toml, theme_name, keys, expect_text, defa
         for _ in range(40):
             time.sleep(0.15)
             plain = subprocess.check_output(["tmux", "capture-pane", "-t", sess, "-p"], text=True)
-            if "Ship v0.2" in plain and "Rollout Plan" in plain and "Syncing" not in plain:
+            if f"Ship {REL}" in plain and "Rollout Plan" in plain and "Syncing" not in plain:
                 break
         for k, delay in keys:
             subprocess.check_call(["tmux", "send-keys", "-t", sess, k])
