@@ -13,7 +13,7 @@
   <a href="https://blood.so"><img src="https://img.shields.io/badge/built_with-Blood_0.0.28-c92a3e.svg" alt="Built with Blood 0.0.28"></a>
   <a href="https://madewithblood.com/p/shawnyeager/lazycamp"><img src="https://img.shields.io/badge/showcase-madewithblood.com-8b1e2d.svg" alt="Made with Blood"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v1.0.0-brightgreen.svg" alt="v1.0.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v1.0.1-brightgreen.svg" alt="v1.0.1"></a>
   <a href="TESTING.md"><img src="https://img.shields.io/badge/testing-guide-green.svg" alt="Testing Guide"></a>
 </p>
 
@@ -73,7 +73,7 @@
 - **Core Basecamp 5 Coverage** — Tasks, Notifications (with Bubble-ups), Calendar & Schedule, Pings, Activity, People, To-dos, Braille Hill Charts, Kanban Card Tables, Message Board, Campfire, Check-ins, Docs & Files (with downloads), Email Forwards, Doors, Comments, and Emoji Boosts.
 - **Instant & Offline-First** — `0 ms` cached startup (`0600` local snapshot), 8-slot HTTP/1.1 keep-alive TLS pool, optimistic non-blocking writes with rollback, and automatic background sync.
 - **Clean Companion to `basecamp-cli`** — shares your `basecamp auth login` session (with auto account discovery & `401` refresh) and keeps a razor-thin CLI (`sync`, `auth`, `doctor`, `platform`, `version`) with zero command overlap.
-- **Native Omarchy Integration** — `500 ms` live `colors.toml` theme reload plus **Papercraft** & **Arcade** `*.svg.tpl` theme-adaptable icons and titlebar emblem.
+- **Native Omarchy Integration** — `500 ms` live `colors.toml` theme reload plus **Papercraft**, **Arcade**, & **Cutout** `*.svg.tpl` theme-adaptable icons and titlebar emblem.
 
 ---
 

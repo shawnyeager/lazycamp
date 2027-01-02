@@ -2,6 +2,15 @@
 
 All notable changes to **lazycamp** will be documented in this file.
 
+## [1.0.1] - 2027-01-01
+
+### Added
+- **Omarchy Cutout icon templates**: added `assets/omarchy/icons/cutout/{lazycamp,lazycamp-logo}.svg.tpl` and bundled them in the Omarchy release tarball and installer so all four Omarchy icon sets (Papercraft, Arcade, Cutout, Original) are supported.
+- **Automatic README screenshot refresh on release**: `scripts/capture-screenshots.py` now reads the release version from `package.blood`, and `scripts/release.sh` refreshes and commits screenshots automatically before tagging.
+
+### Fixed
+- **`lazycamp doctor` icon check for packaged installs**: `doctor` now detects Omarchy icon templates installed system-wide under `${OMARCHY_PATH:-/usr/share/omarchy}/icons/` (as packaged in `omarchy-pkgs`) in addition to `~/.config/omarchy/icons/`, and checks all three template sets (`papercraft`, `arcade`, `cutout`).
+
 ## [1.0.0] - 2027-01-01
 
 First stable `1.0.0` release of **lazycamp** — focused on data safety, honest HTTP/cache behavior, reliable auth recovery, direct-exec APE installation, and a fail-closed verification gate.

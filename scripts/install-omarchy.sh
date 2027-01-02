@@ -76,9 +76,9 @@ if command -v omarchy-theme-set-icons >/dev/null 2>&1 || [ -d "$HOME/.local/stat
   IS_OMARCHY=1
 fi
 
-# 1. Install Omarchy theme-adaptable icon templates (Papercraft + Arcade)
+# 1. Install Omarchy theme-adaptable icon templates (Papercraft + Arcade + Cutout)
 if [ -d "$ROOT/assets/omarchy/icons" ]; then
-  for set_name in papercraft arcade; do
+  for set_name in papercraft arcade cutout; do
     if [ -d "$ROOT/assets/omarchy/icons/$set_name" ]; then
       mkdir -p "$OMARCHY_ICONS/$set_name"
       cp -f "$ROOT/assets/omarchy/icons/$set_name"/*.svg.tpl "$OMARCHY_ICONS/$set_name/"
@@ -154,6 +154,6 @@ fi
 
 echo "Installed lazycamp ($MODE) -> $BIN_DIR/lazycamp"
 if [ "$IS_OMARCHY" = "1" ]; then
-  echo "Installed Omarchy theme-adaptable icons (Papercraft + Arcade + titlebar mark)"
+  echo "Installed Omarchy theme-adaptable icons (Papercraft + Arcade + Cutout + titlebar mark)"
 fi
 echo "Desktop launcher created at $APP_DIR/lazycamp.desktop"

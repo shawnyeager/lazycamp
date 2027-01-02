@@ -24,7 +24,8 @@ fi
 echo "[omarchy-build] Packaging Omarchy release bundle with theme-adaptable icons..."
 rm -rf "$STAGE"
 mkdir -p "$STAGE/lazycamp-omarchy-linux-x86_64/assets/omarchy/icons/papercraft" \
-         "$STAGE/lazycamp-omarchy-linux-x86_64/assets/omarchy/icons/arcade"
+         "$STAGE/lazycamp-omarchy-linux-x86_64/assets/omarchy/icons/arcade" \
+         "$STAGE/lazycamp-omarchy-linux-x86_64/assets/omarchy/icons/cutout"
 
 cp -f "$OUT_DIR/lazycamp-omarchy-linux-x86_64" "$STAGE/lazycamp-omarchy-linux-x86_64/lazycamp"
 chmod +x "$STAGE/lazycamp-omarchy-linux-x86_64/lazycamp"
@@ -35,6 +36,7 @@ cp -f "$ROOT/assets/icon.svg" "$ROOT/assets/icon-logo.svg" "$STAGE/lazycamp-omar
 [ -f "$ROOT/assets/icon-logo-256.png" ] && cp -f "$ROOT/assets/icon-logo-256.png" "$STAGE/lazycamp-omarchy-linux-x86_64/assets/"
 cp -f "$ROOT/assets/omarchy/icons/papercraft"/*.svg.tpl "$STAGE/lazycamp-omarchy-linux-x86_64/assets/omarchy/icons/papercraft/"
 cp -f "$ROOT/assets/omarchy/icons/arcade"/*.svg.tpl "$STAGE/lazycamp-omarchy-linux-x86_64/assets/omarchy/icons/arcade/"
+cp -f "$ROOT/assets/omarchy/icons/cutout"/*.svg.tpl "$STAGE/lazycamp-omarchy-linux-x86_64/assets/omarchy/icons/cutout/"
 [ -f "$ROOT/README.md" ] && cp -f "$ROOT/README.md" "$STAGE/lazycamp-omarchy-linux-x86_64/"
 [ -f "$ROOT/LICENSE" ] && cp -f "$ROOT/LICENSE" "$STAGE/lazycamp-omarchy-linux-x86_64/"
 

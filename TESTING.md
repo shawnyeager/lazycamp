@@ -1,6 +1,6 @@
 # Testing Guide
 
-Thanks for using **lazycamp**! The current release is `v1.0.0`. If you are connecting a live company workspace for the first time, start in `--read-only` mode. This 5-minute guide gets you installed, connected safely, and reporting high-signal feedback.
+Thanks for using **lazycamp**! The current release is `v1.0.1`. If you are connecting a live company workspace for the first time, start in `--read-only` mode. This 5-minute guide gets you installed, connected safely, and reporting high-signal feedback.
 
 ---
 
@@ -72,14 +72,14 @@ Please try these flows and let us know what felt great, slow, confusing, or brok
 7. **External links**: Press `o` (open in Basecamp), `O` (extract external links from the item), or click a rendered link in your terminal.
 8. **Omarchy live themes & icons** (Omarchy users) or `--theme blood`:
    - Switch Omarchy themes (`omarchy theme set ...`) while `lazycamp` is open — the TUI palette should hot-reload within ~500 ms.
-   - Switch Omarchy icon sets (`omarchy icons set Papercraft` / `Arcade` / `Original`) and check the launcher (`Super + Space`) and window titlebar icon.
+   - Switch Omarchy icon sets (`omarchy icons set Papercraft` / `Arcade` / `Cutout` / `Original`) and check the launcher (`Super + Space`) and window titlebar icon.
 9. **Writes (optional, without `--read-only`)**: Complete & undo (`Space`, `u`) a test to-do, trash & restore (`D`, `u`) a test doc, add a boost (`b`), add/edit/trash a test calendar event (`a`/`e`/`D`), or post a comment (`c`) on a scratch item.
 
 ---
 
 ## 5. Known Limitations
 
-These are known in `v1.0.0`, so there is no need to report them unless you hit a crash:
+These are known in `v1.0.1`, so there is no need to report them unless you hit a crash:
 
 - **Uploads**: Uploading files is not wired yet. Use `o` to add files in Basecamp.
 - **Downloads over 32 MB**: `d` downloads files up to 32 MB. Use `o` for larger ones.
