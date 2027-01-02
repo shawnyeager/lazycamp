@@ -1,9 +1,9 @@
 class Lazycamp < Formula
-  desc "Lazygit-style, keyboard-first terminal cockpit for Basecamp 5"
+  desc "Lazygit-style, keyboard-first terminal cockpit for Basecamp"
   homepage "https://github.com/shawnyeager/lazycamp"
-  url "https://github.com/shawnyeager/lazycamp/releases/download/v1.0.1/lazycamp.com", using: :nounzip
-  version "1.0.1"
-  sha256 "dd2ae7c9768f93cc738465dca3d71008d2047f0808bd1c2a3f18c1888241344f"
+  url "https://github.com/shawnyeager/lazycamp/releases/download/v1.0.2/lazycamp.com", using: :nounzip
+  version "1.0.2"
+  sha256 "30e79fc6e2e302be4125ff852b0339a023f83adcc30c207fe4742c07f42709c1"
   license "MIT"
 
   def install
