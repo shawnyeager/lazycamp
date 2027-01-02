@@ -37,9 +37,10 @@ isolated() {
     BASECAMP_TOKEN=verify-fake-token BASECAMP_ACCOUNT_ID=1 BASECAMP_API_URL=http://127.0.0.1:9 "$@"
 }
 
-echo "[1/6] Blood check & lint (--dead)..."
+echo "[1/6] Blood check, lint (--dead), and docs sync..."
 "$BLOOD" check
 "$BLOOD" lint --dead --entry lazycamp.main
+python3 ./scripts/check-docs.py
 
 echo "[2/6] Blood unit, offline cache, TOML, HTML & pkg/tui craft-floor tests (--guard)..."
 "$BLOOD" test --guard
@@ -55,6 +56,7 @@ APE="./dist/lazycamp.com"
 ARM64_ELF="./build/cosmo/lazycamp-arm64.elf"
 
 echo "[5/6] Verifying native Omarchy, x86_64 APE, isolated single-file APE, and aarch64 QEMU..."
+python3 ./scripts/check-docs.py --check-sizes
 isolated "$NATIVE" version
 isolated "$NATIVE" doctor
 isolated "$NATIVE" doctor --json | python3 -c 'import sys,json; d={r[0]: r[2] for r in json.load(sys.stdin)}; assert d["basecamp auth"] == "source: env" and d["account id"] == "1" and d["offline cache"].startswith(sys.argv[1] + "/"), d; print("  doctor isolation OK:", d["offline cache"])' "$SANDBOX/home"

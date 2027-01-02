@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Package and publish a lazycamp GitHub release (-alpha, -beta, and -rc tags are marked --prerelease).
 # Usage:
-#   ./scripts/release.sh v1.0.1 [--draft] [--skip-verify] [--dry-run]
+#   ./scripts/release.sh v1.0.2 [--draft] [--skip-verify] [--dry-run]
 # --dry-run prints the release notes and exits before it tags, pushes, or uploads.
 set -euo pipefail
 
@@ -56,7 +56,7 @@ trap 'rm -f "$NOTES_FILE"' EXIT
 cat > "$NOTES_FILE" <<EOF
 ## lazycamp $TAG
 
-Unofficial open-source, lazygit-style terminal cockpit for Basecamp 5 — written in [Blood 0.0.28](https://blood.so) (\`$NATIVE_SIZE\` native / \`$APE_SIZE\` fat dual-arch Cosmopolitan APE).
+Unofficial open-source, lazygit-style terminal cockpit for Basecamp — written in [Blood 0.0.28](https://blood.so) (\`$NATIVE_SIZE\` native / \`$APE_SIZE\` fat dual-arch Cosmopolitan APE).
 
 See [CHANGELOG.md](https://github.com/shawnyeager/lazycamp/blob/master/CHANGELOG.md) for full release notes.
 

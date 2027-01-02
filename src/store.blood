@@ -160,6 +160,7 @@ pub struct MutationRep { pub ok: bool = false, pub error: str = "", pub fresh_to
 
 pub struct WorkspaceStore {
     priv custom_api: bool = false // `--api-url` was given: no offline cache, no account discovery
+    pub account_override: bool = false // `--account` was given for this run
     pub authenticated: bool = false, pub cache_path: str = "", pub platform: PlatformInfo = PlatformInfo {}
     pub config: AppConfig = AppConfig {}, pub creds: Credentials = Credentials {}, pub api: ApiClient = ApiClient {}
     pub account_name: str = "", pub me: BcPerson = BcPerson {}
@@ -187,9 +188,13 @@ pub struct WorkspaceStore {
 pub fn WorkspaceStore.init(api_url_override: str, account_override: i64) -> WorkspaceStore needs { HostBridge } {
     let platform = decode_platform_info(host_platform_json())
     let config = load_config(platform)
-    if account_override > 0 { config.account_id = account_override }
+    if account_override > 0 {
+        if account_override != config.account_id { config.account_name = "" }
+        config.account_id = account_override
+    }
     if !api_url_override.is_empty() { config.api_base_url = api_url_override.clone() }
-    let s = WorkspaceStore { platform, config, custom_api: !api_url_override.is_empty() }
+    let env_acct = if host_env("BASECAMP_ACCOUNT_ID") is .Some(s) { parse_i64_or(s.trim(), 0) > 0 } else { false }
+    let s = WorkspaceStore { platform, config, custom_api: !api_url_override.is_empty(), account_override: account_override > 0 || env_acct }
     s.target_account()
     s
 }
@@ -256,7 +261,6 @@ pub fn WorkspaceStore.load_from_cache(mut s: WorkspaceStore) needs { HostBridge 
             }
         }
     }
-    if !s.me.company.is_empty() && s.config.account_name.is_empty() { s.account_name = s.me.company.clone() }
 }
 
 pub fn WorkspaceStore.recount_unreads(mut s: WorkspaceStore) {
@@ -782,7 +786,7 @@ pub fn WorkspaceStore.apply_ping_sync(mut s: WorkspaceStore, move p: PingSyncPay
 pub fn WorkspaceStore.apply_question_sync(mut s: WorkspaceStore, move p: QuestionSyncPayload) { if move p.answers is .Some(a) { s.question_answers.insert(p.question_id, move a) } }
 
 pub fn WorkspaceStore.apply_global_sync_partial(mut s: WorkspaceStore, move p: GlobalSyncPayload) {
-    if move p.me is .Some(me) { s.me = move me; if !s.me.company.is_empty() && s.config.account_name.is_empty() { s.account_name = s.me.company.clone() } }
+    if move p.me is .Some(me) { s.me = move me }
     if move p.projects is .Some(v) { s.projects = move v }
     if move p.assignments is .Some(v) {
         for a in v {
@@ -1001,13 +1005,28 @@ pub fn WorkspaceStore.clear_account_state(mut s: WorkspaceStore) {
     s.card_origins = Map.new(); s.last_sync_ms = 0; s.sync_errors = Map.new(); s.last_error = ""; s.me = BcPerson {}
 }
 
+pub fn WorkspaceStore.apply_accounts(mut s: WorkspaceStore, move accounts: Vec<BcAccount>) needs { HostBridge } {
+    s.accounts = move accounts
+    for a in s.accounts {
+        if a.id == s.config.account_id && !a.name.is_empty() {
+            s.account_name = a.name.clone()
+            if s.config.account_name != a.name {
+                s.config.account_name = a.name.clone()
+                if !s.custom_api && !s.account_override && !s.platform.config_dir.is_empty() { let _ = save_account(s.platform, s.config.account_id, a.name) }
+            }
+            break
+        }
+    }
+}
+
 pub fn WorkspaceStore.switch_account(mut s: WorkspaceStore, account_id: i64, account_name: str) needs { HostBridge } {
     if account_id <= 0 { return }
+    s.account_override = false
     s.config.account_id = account_id
     s.config.account_name = account_name.clone()
-    if s.config.api_base_url.is_empty() { let _ = save_account(s.platform, account_id, account_name) }
+    if !s.custom_api && !s.platform.config_dir.is_empty() { let _ = save_account(s.platform, account_id, account_name) }
     s.account_name = if !account_name.is_empty() { account_name.clone() } else { "Basecamp #${account_id}" }
-    s.cache_path = if s.config.api_base_url.is_empty() { cache_db_path(s.platform, account_id) } else { "" }
+    s.cache_path = if !s.custom_api { cache_db_path(s.platform, account_id) } else { "" }
     s.clear_account_state()
     s.api.base_url = scoped_api_base(s.config)
     s.api.etags = Map.new(); s.api.bodies = Map.new(); s.api.offline = false

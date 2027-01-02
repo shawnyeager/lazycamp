@@ -1634,3 +1634,119 @@ test "api_file_url rewrites storage.app.basecamp.com onto the API host" {
     let base = "https://3.basecampapi.com/195539477"
     assert api_file_url(base, "https://storage.app.basecamp.com/195539477/blobs/f628/download/logo.png") == "https://3.basecampapi.com/195539477/blobs/f628/download/logo.png"
 }
+
+test "pkg/tui @ opens account switcher pre-selecting active account, shows @Account in status bar, and keeps inline @mentions" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.config.account_id = 202
+        store.config.account_name = "Northstar"
+        store.account_name = "Northstar"
+        store.accounts = [
+            BcAccount { id: 101, name: "Acme", product: "bc3" },
+            BcAccount { id: 202, name: "Northstar", product: "bc3" },
+        ]
+        let ui = UiState { scope: .Assignments, focus: .Main, term_cols: 120, term_rows: 34 }
+        let app = tui.TestApp.new<UiMsg>(120, 34)
+        app.rt.set_theme(ui.palette.tui_theme.clone())
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert app.contains("@Northstar")
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+
+        // Narrow terminal still passes layout lint cleanly with @Account badge.
+        let narrow = tui.TestApp.new<UiMsg>(80, 24)
+        narrow.rt.set_theme(ui.palette.tui_theme.clone())
+        let ui_n = UiState { scope: .Assignments, focus: .Main, term_cols: 80, term_rows: 24 }
+        assert_clean_frame(mut narrow, mut ui_n, store, NOW_MS)
+
+        // Global @ opens switcher immediately (non-blocking) and pre-selects active account (index 1).
+        let open_eff = handle_key_event(mut ui, mut store, '@', 0, NOW_MS)
+        assert ui.overlay == .Accounts && ui.account_sel == 1 && ui.accounts_loading && open_eff.fetch_accounts
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert app.contains("Refreshing accounts")
+
+        // Background reply clears loading state and restores count footer.
+        apply_accounts_rep(mut ui, mut store, AccountsRep { accounts: .Some(store.accounts.clone()), interactive: true }, NOW_MS)
+        assert !ui.accounts_loading
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert app.contains("2 of 2 accounts")
+
+        // Esc closes; clicking status badge (.OpenAccounts) re-opens.
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+        assert ui.overlay == .None
+        let click_eff = dispatch_ui_msg(mut ui, mut store, .OpenAccounts, NOW_MS)
+        assert ui.overlay == .Accounts && ui.account_sel == 1 && ui.accounts_loading && click_eff.fetch_accounts
+        let _ = handle_key_event(mut ui, mut store, terminal.KEY_ESCAPE, 0, NOW_MS)
+
+        // Inside an inline composer, @ still types into the input instead of opening Accounts.
+        ui.inline_mode = .Comment; ui.compose_input.clear()
+        let _ = handle_key_event(mut ui, mut store, '@', 0, NOW_MS)
+        assert ui.overlay == .None && ui.compose_input.text() == "@"
+
+        // Help and Palette advertise @ shortcut.
+        assert help_entries(ui).any { h => h.key == "@" && h.label.contains("account") }
+        assert build_palette_commands(store).any { c => c.id == 12 && c.shortcut == "@" }
+    }
+}
+
+test "pkg/tui account switcher handles async loading, refresh error, empty login, and ignores me.company for badge" {
+    provide { HostBridge, std.sys.Host } {
+        let store = make_fixture_store()
+        store.config.account_id = 1
+        store.config.account_name = ""
+        store.account_name = "Basecamp #1"
+        store.accounts = []
+        let ui = UiState { scope: .Assignments, focus: .Main, term_cols: 120, term_rows: 34 }
+        let app = tui.TestApp.new<UiMsg>(120, 34)
+        app.rt.set_theme(ui.palette.tui_theme.clone())
+        let narrow = tui.TestApp.new<UiMsg>(80, 24)
+        narrow.rt.set_theme(ui.palette.tui_theme.clone())
+
+        // Profile company name must NOT overwrite the Basecamp account name badge.
+        store.apply_global_sync_partial(GlobalSyncPayload { me: .Some(BcPerson { id: 1, name: "Ada", company: "WrongCo" }) })
+        assert store.account_name == "Basecamp #1"
+        paint_frame(mut app.rt, mut ui, store, NOW_MS)
+        assert !app.contains("@WrongCo")
+
+        // Pressing @ with no accounts yet opens immediately in loading state (never blocks UI thread).
+        let eff = handle_key_event(mut ui, mut store, '@', 0, NOW_MS)
+        assert ui.overlay == .Accounts && ui.accounts_loading && eff.fetch_accounts
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert app.contains("Loading Basecamp accounts")
+        let ui_n = UiState { scope: .Assignments, focus: .Main, overlay: .Accounts, accounts_loading: true, term_cols: 80, term_rows: 24 }
+        assert_clean_frame(mut narrow, mut ui_n, store, NOW_MS)
+
+        // Initial fetch failure closes the empty overlay and reports the error.
+        apply_accounts_rep(mut ui, mut store, AccountsRep { error: "HTTP 500", interactive: true }, NOW_MS)
+        assert ui.overlay == .None && !ui.accounts_loading && ui.toast_msg.contains("HTTP 500")
+
+        // Authenticated empty account list explains no accounts were found (not "No matching accounts").
+        let _ = handle_key_event(mut ui, mut store, '@', 0, NOW_MS)
+        apply_accounts_rep(mut ui, mut store, AccountsRep { accounts: .Some([]), interactive: true }, NOW_MS)
+        assert ui.overlay == .Accounts && !ui.accounts_loading
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert app.contains("No Basecamp accounts found on this login")
+
+        // Successful reply populates accounts, resolves real account name, and updates badge.
+        ui.toast_msg = ""
+        apply_accounts_rep(mut ui, mut store, AccountsRep {
+            accounts: .Some([
+                BcAccount { id: 1, name: "Harbor", product: "bc3" },
+                BcAccount { id: 2, name: "Northstar", product: "bc3" },
+            ]),
+            interactive: true,
+        }, NOW_MS)
+        assert store.account_name == "Harbor" && store.config.account_name == "Harbor" && ui.account_sel == 0
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert app.contains("@Harbor") && app.contains("2 of 2 accounts")
+
+        // Later refresh failure keeps cached list open and surfaces a warning instead of failing silently.
+        ui.accounts_loading = true
+        apply_accounts_rep(mut ui, mut store, AccountsRep { error: "HTTP 500", interactive: true }, NOW_MS)
+        assert ui.overlay == .Accounts && !ui.accounts_loading && ui.accounts_error == "HTTP 500"
+        assert ui.toast_msg.contains("showing cached list")
+        assert_clean_frame(mut app, mut ui, store, NOW_MS)
+        assert app.contains("Refresh failed (HTTP 500)") && app.contains("Harbor")
+        let ui_err_n = UiState { scope: .Assignments, focus: .Main, overlay: .Accounts, accounts_error: "HTTP 500", term_cols: 80, term_rows: 24 }
+        assert_clean_frame(mut narrow, mut ui_err_n, store, NOW_MS)
+    }
+}

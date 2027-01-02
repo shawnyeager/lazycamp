@@ -2,10 +2,10 @@
 /// For shell scripting & automation against Basecamp, pair lazycamp with the official `basecamp` CLI.
 namespace lazycamp
 
-priv const CLI_VERSION: str = "1.0.1"
+priv const CLI_VERSION: str = "1.0.2"
 
 priv const CLI_USAGE: str = """
-lazycamp 1.0.1 — lazygit-style keyboard Basecamp 5 cockpit (built with Blood)
+lazycamp 1.0.2 — lazygit-style keyboard Basecamp cockpit (built with Blood)
 
 Usage:
   lazycamp                                 Launch interactive TUI

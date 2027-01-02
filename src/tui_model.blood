@@ -35,6 +35,7 @@ pub enum UiMsg {
     PalettePick { cmd_id: u32 }
     OpenLink { idx: u64 }
     ToggleAssignee { person_id: i64 }
+    OpenAccounts
     PickAccount { account_id: i64 }
     PickPingPerson { person_id: i64 }
     CloseOverlay
@@ -113,6 +114,7 @@ pub struct UiState {
     pub assignee_picked: Vec<i64> = [], pub assignee_target_id: i64 = 0, pub assignee_target_title: str = ""
     pub assignee_target_kind: TrashKind = .Todo
     pub account_input: tui.TextInputState = tui.TextInputState.single_line(), pub account_sel: u64 = 0, pub account_scroll: u32 = 0
+    pub accounts_loading: bool = false, pub accounts_error: str = ""
     pub ping_pick_input: tui.TextInputState = tui.TextInputState.single_line(), pub ping_pick_sel: u64 = 0, pub ping_pick_scroll: u32 = 0
     pub syncing: bool = false, pub pending_writes: u64 = 0, pub spinner_tick: u64 = 0
     /// Names of files being saved, oldest first. The worker takes them in order.
@@ -826,7 +828,7 @@ pub fn build_palette_commands(store: WorkspaceStore) -> Vec<tui.CommandSpec> {
         tui.CommandSpec { id: 6, title: "People", hint: "${store.people.len()} team", shortcut: "", group: "Workspace" },
         tui.CommandSpec { id: 10, title: "Search Basecamp", hint: "Global server search", shortcut: "S", group: "Workspace" },
         tui.CommandSpec { id: 11, title: "Bookmarks", hint: "${store.bookmarks.len()} saved", shortcut: "B", group: "Workspace" },
-        tui.CommandSpec { id: 12, title: "Switch account", hint: if store.account_name.is_empty() { "Change Basecamp account" } else { store.account_name.clone() }, shortcut: "", group: "Actions" },
+        tui.CommandSpec { id: 12, title: "Switch account", hint: if store.account_name.is_empty() { "Change Basecamp account" } else { store.account_name.clone() }, shortcut: "@", group: "Actions" },
         tui.CommandSpec { id: 3, title: "Sync with Basecamp", hint: "Refresh now", shortcut: "R", group: "Actions" },
         tui.CommandSpec { id: 7, title: "Toggle Zoom", hint: "Cycle Normal / Half / Full", shortcut: "+", group: "Actions" },
         tui.CommandSpec { id: 9, title: "Campfire", hint: "Cozy ASCII fire & embers", shortcut: "", group: "Actions" },
@@ -884,6 +886,7 @@ pub fn help_entries(ui: UiState) -> Vec<HelpEntry> {
         HelpEntry { key: "+ / _", label: "Zoom focused panel (Normal / Half / Full)", section: "Global" },
         HelpEntry { key: "Ctrl+B", label: "Toggle left navigation panels", section: "Global" },
         HelpEntry { key: "Ctrl+K", label: "Jump to any project, view, account, or action", section: "Global" },
+        HelpEntry { key: "@", label: "Switch Basecamp account", section: "Global" },
         HelpEntry { key: "Ctrl+E", label: "Compose or edit in $$VISUAL/$$EDITOR (Markdown + @mentions)", section: "Global" },
         HelpEntry { key: "S", label: "Global Search across Basecamp", section: "Global" },
         HelpEntry { key: "o / O", label: "Open in Basecamp / external link in browser", section: "Global" },

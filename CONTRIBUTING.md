@@ -31,4 +31,4 @@ Every change must keep all 6 verification stages green:
 4. Mock Basecamp 5 protocol, offline cache, PTY, and all 51 tmux TUI flows on **both** native and APE binaries.
 5. **Never** run mutating tests against a live Basecamp account—all write tests use isolated mock fixtures.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PRODUCT.md](docs/PRODUCT.md), and [docs/DESIGN.md](docs/DESIGN.md) for architecture, UX philosophy, and craft specs.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PRODUCT.md](docs/PRODUCT.md) for architecture and UX philosophy.

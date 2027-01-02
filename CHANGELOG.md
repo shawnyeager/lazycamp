@@ -2,6 +2,17 @@
 
 All notable changes to **lazycamp** will be documented in this file.
 
+## [1.0.2] - 2027-01-02
+
+### Added
+- **First-class in-app account switcher (`@` & `@Account` status bar pill)**: press `@` anywhere outside text inputs, click the `@Account` badge in the bottom-right status bar, or open `Ctrl+K` → `Switch account` to list and switch Basecamp accounts live without restarting.
+- **Automated docs consistency gate (`scripts/check-docs.py`)**: wired into `make check-docs` and `make verify` to catch broken doc links, version drift, undocumented global shortcuts, and SI MB binary size drift.
+
+### Fixed
+- **Non-blocking account switcher**: `/authorization.json` now fetches on a dedicated background `accounts_worker` task so slow or hung API responses never freeze `Esc`, `?`, navigation, or quitting.
+- **Accurate `@Account` status badge & persistence**: stopped falling back to `me.company` for the account name; startup resolves the real Basecamp account name in the background and persists it to `config.json` while respecting `--api-url`, `--account`, and `BASECAMP_ACCOUNT_ID` one-off overrides.
+- **Visible refresh errors on cached accounts**: failed `/authorization.json` refreshes keep cached accounts usable while surfacing both a warning toast and a `Refresh failed (...) · cached` modal footer; authenticated logins with no Basecamp accounts now explain the empty state clearly instead of saying `No matching accounts`.
+
 ## [1.0.1] - 2027-01-01
 
 ### Added

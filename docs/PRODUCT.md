@@ -51,5 +51,5 @@ A LazyGit-style terminal cockpit for Basecamp 5: native compiled speed (0 ms cac
 1. **Disappear into the work.** Content leads; chrome, borders, and metadata recede.
 2. **Instant over complete.** Local offline cache first, non-blocking parallel background refresh, optimistic mutations with clean rollback on error.
 3. **Typography and space over boxes.** Hairline dividers and indentation replace nested borders and card grids.
-4. **One consistent keyboard vocabulary.** `j`/`k` navigate, `Enter` inspects, `Space` completes, `a` adds inline, `r` replies inline, `/` searches, `Ctrl+K` jumps anywhere, `o` opens in Basecamp, `?` explains keys.
+4. **One consistent keyboard vocabulary.** `j`/`k` navigate, `Enter` inspects, `Space` completes, `a` adds inline, `r` replies inline, `/` searches, `Ctrl+K` jumps anywhere, `@` switches accounts, `o` opens in Basecamp, `?` explains keys.
 5. **Mechanical and visual craft floor.** Every view must pass `tui.lint_layout`, `tui.audit_frame`, `tui.audit_focus`, and visual PNG inspection against real live Basecamp data.

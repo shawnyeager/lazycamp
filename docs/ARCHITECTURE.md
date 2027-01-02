@@ -6,7 +6,7 @@
 
 - **Zero garbage collection & zero `unsafe`** in all application code under [`src/`](../src).
 - **Typed side effects** (`needs { HostBridge, std.tasks.Tasks }`) isolate network, terminal, filesystem, and concurrency boundaries cleanly for deterministic testing.
-- **Structured concurrency** (`scope` / `fork` / `std.tasks.for_n_bounded`) drives background sync, coalesced detail hydration (`detail_worker`), and FIFO optimistic writes with rollback (`mutation_worker`).
+- **Structured concurrency** (`scope` / `fork` / `std.tasks.for_n_bounded`) drives background sync, coalesced detail hydration (`detail_worker`), non-blocking account discovery (`accounts_worker`), and FIFO optimistic writes with rollback (`mutation_worker`).
 - **Automated craft-floor tests** assert `tui.lint_layout == 0`, `tui.audit_frame == 0`, and `tui.audit_focus == 0` across every view, zoom mode, and breakpoint (`140×40`, `116×34`, `80×24`).
 
 ## Sync, Cache & Networking
@@ -20,12 +20,12 @@
 | Target | Artifact | Size | How It Works |
 |---|---|---|---|
 | **Omarchy Native** | `dist/lazycamp-omarchy-linux-x86_64` (`tar.gz` `2.1 MB`) | **4.4 MB** | Blood LLVM native compilation linked against minimal C23 shim (`host/`) + system OpenSSL/Mbed TLS. Tarball bundles Papercraft, Arcade & Cutout `*.svg.tpl` Omarchy icons, `Original` PNG fallbacks, and `install-omarchy.sh`. |
-| **Cosmopolitan Fat APE** | `dist/lazycamp.com` | **11.5 MB** | Blood emits generic LLVM IR shards for both `x86_64` (`noredzone` + `localexec` TLS, verified **0 red-zone instructions** for Windows x64 SEH safety) and `aarch64` (`+reserve-x28` + Cosmopolitan `x28` TLS rewrite, verified under `qemu-aarch64-static`), statically linked with **Mbed TLS 3.6.8 LTS** and Mozilla CA roots embedded in `/zip/cacert.pem`. |
+| **Cosmopolitan Fat APE** | `dist/lazycamp.com` | **11.6 MB** | Blood emits generic LLVM IR shards for both `x86_64` (`noredzone` + `localexec` TLS, verified **0 red-zone instructions** for Windows x64 SEH safety) and `aarch64` (`+reserve-x28` + Cosmopolitan `x28` TLS rewrite, verified under `qemu-aarch64-static`), statically linked with **Mbed TLS 3.6.8 LTS** and Mozilla CA roots embedded in `/zip/cacert.pem`. |
 
 ## Omarchy Theme & Icon Integration
 
 - **Live themes**: watches `${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme/colors.toml` (with `~/.config/omarchy/current/` fallback) every `500 ms`, adapting dark and light surfaces with WCAG AA contrast guarantees.
-- **Theme-adaptable icons**: [`assets/omarchy/icons/`](../assets/omarchy/icons) ships `lazycamp.svg.tpl` and `lazycamp-logo.svg.tpl` for both **Papercraft** and **Arcade** icon sets using Omarchy's `{{ icon_* }}` palette tokens, plus `X-Omarchy-Titlebar-Icon=lazycamp-logo` in the desktop entry and `256×256` PNG fallbacks for Omarchy's `Original` icon set.
+- **Theme-adaptable icons**: [`assets/omarchy/icons/`](../assets/omarchy/icons) ships `lazycamp.svg.tpl` and `lazycamp-logo.svg.tpl` for **Papercraft**, **Arcade**, and **Cutout** icon sets using Omarchy's `{{ icon_* }}` palette tokens, plus `X-Omarchy-Titlebar-Icon=lazycamp-logo` in the desktop entry and `256×256` PNG fallbacks for Omarchy's `Original` icon set.
 
 ## Building & Verifying from Source
 
@@ -49,4 +49,4 @@ make verify
 ./scripts/install-omarchy.sh
 ```
 
-See [CONTRIBUTING.md](../CONTRIBUTING.md), [PRODUCT.md](PRODUCT.md), and [DESIGN.md](DESIGN.md) for development guidelines and visual design specs.
+See [CONTRIBUTING.md](../CONTRIBUTING.md) and [PRODUCT.md](PRODUCT.md) for development guidelines and product specs.

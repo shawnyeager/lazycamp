@@ -94,6 +94,13 @@ ASSIGNMENTS = {
 }
 
 ROUTES = {
+    "/authorization.json": {
+        "identity": MAYA,
+        "accounts": [
+            {"id": 1234567, "name": "Northstar Studio", "product": "bc3"},
+            {"id": 7654321, "name": "Fieldnotes Labs", "product": "bc3"},
+        ],
+    },
     "/my/profile.json": MAYA,
     "/projects.json": PROJECTS,
     "/people.json": [MAYA, ELENA, DEVON, PRIYA],

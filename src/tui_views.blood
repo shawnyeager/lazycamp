@@ -1255,6 +1255,11 @@ priv fn draw_rich_lines_marked(mut v: tui.View<UiMsg>, mut ui: UiState, lines: V
 
 // ==================== BOTTOM BAR, INPUTS & OVERLAYS ====================
 
+priv fn status_account_label(store: WorkspaceStore) -> str {
+    if store.account_name.is_empty() || store.account_name == "Basecamp" { return "" }
+    "@${fit_str(store.account_name, 20)}"
+}
+
 priv fn status_right_text(ui: UiState, store: WorkspaceStore, now_ms: i64) -> (str, ui.tokens.PackedColor) {
     let th = ui.palette.tui_theme; let key = sync_key(ui, store)
     let ember_fg = pack_rgb(ui.palette.orange)
@@ -1269,11 +1274,13 @@ priv fn status_right_text(ui: UiState, store: WorkspaceStore, now_ms: i64) -> (s
     let age = format_sync_age(synced_ms, now_ms)
     let zoom = match ui.screen_mode { .Normal => "", .Half => "Half · ", .Full => "Full · " }
     let dr = if !ui.saved_editor_draft.is_empty() { "Draft · " } else { "" }
-    ("${zoom}${ro}${dr}lazycamp · ${if !age.is_empty() { age } else { ui.palette.name }}", th.faint.foreground)
+    let tail = if !age.is_empty() { age } else { ui.palette.name.clone() }
+    ("${zoom}${ro}${dr}lazycamp · ${tail}", th.faint.foreground)
 }
 
 priv fn draw_bottom_bar(mut v: tui.View<UiMsg>, ui: UiState, store: WorkspaceStore, now_ms: i64) {
     let th = v.theme(); let (status_txt, status_fg) = status_right_text(ui, store, now_ms)
+    let acct_lbl = status_account_label(store)
     if ui.active_toast(now_ms) is .Some((kind, msg)) {
         let (glyph, fg) = match kind { .Ok => ("✓", th.ok.foreground), .Danger => ("✗", th.danger.foreground), .Warn => ("!", th.warn.foreground), .Info => ("·", th.accent.foreground) }
         v.row_keyed("status_bar", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: th.sunken) { v =>
@@ -1282,7 +1289,8 @@ priv fn draw_bottom_bar(mut v: tui.View<UiMsg>, ui: UiState, store: WorkspaceSto
         return
     }
     let hints = key_hints(ui, store); let total_cols = v.width().to_u64()
-    let right_w = text_width(status_txt) + 4; let budget = if total_cols > right_w { total_cols - right_w } else { 20 }
+    let acct_w = if acct_lbl.is_empty() { 0u64 } else { text_width(acct_lbl) + 3 }
+    let right_w = text_width(status_txt) + acct_w + 4; let budget = if total_cols > right_w { total_cols - right_w } else { 20 }
     let n = hints.len(); let tail_n = std.num.min(n, 2); let always = hints.slice(n - tail_n, n); hints.truncate(n - tail_n)
     while hints_width(hints) + hints_width(always) > budget && !hints.is_empty() { hints.truncate(hints.len() - 1) }
     hints.append_move(move always)
@@ -1290,7 +1298,15 @@ priv fn draw_bottom_bar(mut v: tui.View<UiMsg>, ui: UiState, store: WorkspaceSto
     v.row_keyed("status_bar", width: .Fill, height: .fixed(1), padding: .x(1), gap: 2, background: th.sunken) { v =>
         for h in hints { v.rich { v => v.span(h.0, key_st); v.span(" ${h.1}", lbl_st) } }
         v.spacer(.Fill, .fixed(1))
-        if total_cols >= 68 { v.text_untrusted(status_txt, foreground: status_fg) }
+        if total_cols >= 68 {
+            if !acct_lbl.is_empty() {
+                v.row_keyed("status_acct", width: .Hug, height: .fixed(1), hover_background: th.selected) { v =>
+                    v.text_untrusted(acct_lbl, foreground: th.quiet.foreground, bold: true)
+                }
+                v.on_click(.OpenAccounts)
+            }
+            v.text_untrusted(status_txt, foreground: status_fg)
+        }
     }
 }
 
@@ -1303,7 +1319,8 @@ priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
     if ui.overlay == .Help { return [("Type", "filter"), ("↑/↓", "scroll"), ("Esc", "close")] }
     if ui.overlay == .Assignees { return [("↑/↓", "move"), ("Space", "toggle"), ("Enter", "save"), ("Esc", "cancel")] }
     if ui.overlay == .Downloads { return [("↑/↓", "select"), ("Enter", "save"), ("Esc", "close")] }
-    if ui.overlay == .Accounts || ui.overlay == .PingPick { return [("↑/↓", "move"), ("Enter", "open"), ("Esc", "cancel")] }
+    if ui.overlay == .Accounts { return [("↑/↓", "move"), ("Enter", "switch"), ("Esc", "cancel")] }
+    if ui.overlay == .PingPick { return [("↑/↓", "move"), ("Enter", "open"), ("Esc", "cancel")] }
     if ui.overlay == .Palette || ui.overlay == .Links { return [("↑/↓", "select"), ("Enter", "open"), ("Esc", "close")] }
     if ui.inline_mode == .BoostPick { return [("1-8", "pick boost"), ("Esc", "cancel")] }
     if ui.inline_mode != .None {
@@ -1317,7 +1334,7 @@ priv fn key_hints(ui: UiState, store: WorkspaceStore) -> Vec<(str, str)> {
     }
     let has_undo = ui.last_completed > 0 || ui.last_trashed.is_some()
     let hints: Vec<(str, str)> = match ui.focus {
-        .Workspace => [("j/k", "switch"), ("Enter", "open"), ("/", "search"), ("1-4", "panel"), ("+", "zoom")]
+        .Workspace => [("j/k", "switch"), ("Enter", "open"), ("/", "search"), ("@", "account"), ("1-4", "panel"), ("+", "zoom")]
         .Projects => [("j/k", "project"), ("Enter", "open"), ("/", "filter"), ("1-4", "panel"), ("+", "zoom")]
         .Detail => {
             let h: Vec<(str, str)> = [("j/k", "scroll"), ("/", "search")]
@@ -1581,7 +1598,15 @@ priv fn draw_accounts_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wo
     tui.kit.modal(mut v, "accounts", "Switch account", .{ width: .Fixed(58), height: .Hug, anchor: .Center, padding: .xy(2, 1) }) { v =>
         tui.text_input_themed(mut v, "account_in", mut ui.account_input, "Filter accounts…", .{ width: .Fill, background: th.raised, placeholder_color: th.faint.foreground })
         v.divider(axis: .Horizontal, foreground: th.border)
-        if accounts.is_empty() { v.text("No matching accounts", foreground: th.faint.foreground); return }
+        if accounts.is_empty() {
+            let q_empty = ui.account_input.text().is_empty()
+            let empty_msg = if !store.authenticated && q_empty { "Not signed in — run basecamp auth login" }
+                else if ui.accounts_loading && q_empty { "${campfire_sync_glyph(ui.spinner_tick)} Loading Basecamp accounts…" }
+                else if q_empty { "No Basecamp accounts found on this login" }
+                else { "No matching accounts" }
+            v.text(empty_msg, foreground: th.faint.foreground)
+            return
+        }
         v.scroll("account_list", width: .Fill, height: .fixed(std.num.clamp(accounts.len(), 1, max_rows).to_u16()), offset_y: ui.account_scroll, scrollbar: false) { v =>
             for i in 0..accounts.len() {
                 let a = accounts[i]; let is_sel = i == sel; let current = a.id == store.config.account_id
@@ -1594,6 +1619,15 @@ priv fn draw_accounts_overlay(mut v: tui.View<UiMsg>, mut ui: UiState, store: Wo
                 v.on_click(.PickAccount { account_id: a.id })
                 if is_sel { ui.marks.account_row = v.last_node_index() }
             }
+        }
+        v.divider(axis: .Horizontal, foreground: th.border)
+        if ui.accounts_loading {
+            v.text("${campfire_sync_glyph(ui.spinner_tick)} Refreshing accounts… · ● active", foreground: th.faint.foreground)
+        } else if !ui.accounts_error.is_empty() {
+            v.text_untrusted("Refresh failed (${fit_str(ui.accounts_error, 26)}) · cached", foreground: th.warn.foreground, cut: .Right)
+        } else {
+            let foot = if store.accounts.len() == 1 && ui.account_input.text().is_empty() { "Only 1 Basecamp account on this login" } else { "${accounts.len()} of ${store.accounts.len()} accounts · ● active" }
+            v.text(foot, foreground: th.faint.foreground)
         }
     }
 }

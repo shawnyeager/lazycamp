@@ -20,7 +20,9 @@ Press **`?`** anywhere inside `lazycamp` for an interactive, searchable copy of 
 | Key | Action |
 |---|---|
 | `+` / `_` | Cycle screen zoom (`Normal → Half → Full` and back) |
+| `Ctrl+B` | Toggle left navigation panels (`[1]─Workspace` & `[2]─Projects`) |
 | `Ctrl+K` | Fuzzy command palette (jump to any project, workspace view, **Bookmarks**, **Switch account**, **Campfire** mode, or type a query to search Basecamp) |
+| `@` | Switch Basecamp account (filterable picker; you can also click the `@Account` badge in the status bar) |
 | `S` | Open Global Search (`GET /search.json`) across Basecamp (`[ ]` filter type, `p` toggle project scope, `Enter` jump to context) |
 | `f` | Jump from Tasks, Notifications, Calendar, Activity, Search, or Bookmarks straight into the item's project & tool |
 | `/` | Filter `[2]─Projects` and `[3]─Main`, edit Global Search query, or search inside `[4]─Details` |

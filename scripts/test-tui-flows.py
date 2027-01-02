@@ -1084,15 +1084,51 @@ def start_new_ping_from_people_and_pings(t, api):
 @check
 def account_switcher_swaps_live_data(t, api):
     t.see("Task 00")
-    t.key("C-k")
-    t.type("Switch account")
-    t.key("Enter")
+    t.key("@")
     t.see("Switch account")
     t.see("Northstar")
     t.key("Down")
     t.key("Enter")
     t.see("Northstar only task", 6.0)
+    t.see("@Northstar", 3.0)
     assert "Task 00" not in t.screen()
+    # Pressing @ again pre-selects Northstar (index 1); Up + Enter switches back to account 1.
+    t.key("@")
+    t.see("Switch account")
+    t.key("Up")
+    t.key("Enter")
+    t.see("Task 00", 6.0)
+    assert "Northstar only task" not in t.screen()
+
+
+@check
+def account_switcher_nonblocking_and_refresh_error(t, api):
+    t.see("Task 00")
+    t.wait("Syncing", gone=True)
+    # Startup background fetch resolves the real account name badge without pressing @.
+    t.see("@Harbor", 4.0)
+    # Open once to populate cached accounts, then close.
+    t.key("@")
+    t.see("Northstar")
+    t.key("Escape")
+    # A later /authorization.json 500 must surface a warning instead of silently reopening stale accounts.
+    api.fail = r"authorization\.json"
+    t.key("@")
+    t.see("Northstar")
+    t.see("Refresh failed", 4.0)
+    api.fail = ""
+    t.key("Escape")
+    # A slow /authorization.json must NOT freeze the UI event loop: Esc and ? respond immediately.
+    api.delay = 2.0
+    t0 = time.time()
+    t.key("@")
+    t.see("Switch account", 1.0)
+    t.key("Escape")
+    t.key("?")
+    t.see("Keyboard Reference", 1.2)
+    elapsed = time.time() - t0
+    assert elapsed < 1.5, f"@ blocked the UI thread for {elapsed:.2f}s while /authorization.json was delayed"
+    api.delay = 0
 
 
 @check
@@ -1834,6 +1870,30 @@ def run_custom_env_checks(api):
         assert not api.writes, api.writes
         return t
 
+    def account_name_resolves_and_persists_without_company_fallback(home):
+        cfg_dir = f"{home}/config/lazycamp"
+        os.makedirs(cfg_dir, exist_ok=True)
+        cfg_path = f"{cfg_dir}/config.json"
+        with open(cfg_path, "w") as fh:
+            json.dump({"account_id": 1, "account_name": "", "api_base_url": api.base}, fh)
+        api.routes["/my/profile.json"] = {**ME, "company": {"name": "WrongCo"}}
+        t = Tui(api, home, extra_env={"BASECAMP_ACCOUNT_ID": "", "BASECAMP_API_URL": ""})
+        t.see("Task 00")
+        t.see("@Harbor", 4.0)
+        assert "@WrongCo" not in t.screen(), t.screen()
+        end = time.time() + 4.0
+        saved = {}
+        while time.time() < end:
+            with open(cfg_path) as fh:
+                saved = json.load(fh)
+            if saved.get("account_name") == "Harbor":
+                break
+            time.sleep(0.05)
+        assert saved.get("account_name") == "Harbor", f"expected persisted account_name=Harbor, got {saved}"
+        assert saved.get("api_base_url") == api.base, f"expected api_base_url preserved, got {saved}"
+        return t
+
+    run_one("account_name_resolves_and_persists_without_company_fallback", account_name_resolves_and_persists_without_company_fallback)
     run_one("read_only_stays_visible_during_sync", read_only_stays_visible_during_sync)
     run_one("unauthenticated_cached_startup_shows_not_signed_in", unauthenticated_cached_startup_shows_not_signed_in)
     run_one("read_only_downloads_to_xdg_dir", read_only_downloads_to_xdg_dir)

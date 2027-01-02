@@ -1,6 +1,6 @@
 # Testing Guide
 
-Thanks for using **lazycamp**! The current release is `v1.0.1`. If you are connecting a live company workspace for the first time, start in `--read-only` mode. This 5-minute guide gets you installed, connected safely, and reporting high-signal feedback.
+Thanks for using **lazycamp**! The current release is `v1.0.2`. If you are connecting a live company workspace for the first time, start in `--read-only` mode. This 5-minute guide gets you installed, connected safely, and reporting high-signal feedback.
 
 ---
 
@@ -36,6 +36,7 @@ lazycamp doctor --check-api
 ```
 
 **Have multiple Basecamp accounts?**
+Press **`@`** (or click **`@Account`** in the bottom-right status bar) inside `lazycamp` to switch accounts live, or use the CLI:
 ```sh
 lazycamp auth accounts
 lazycamp auth account <account_id>
@@ -79,7 +80,7 @@ Please try these flows and let us know what felt great, slow, confusing, or brok
 
 ## 5. Known Limitations
 
-These are known in `v1.0.1`, so there is no need to report them unless you hit a crash:
+These are known in `v1.0.2`, so there is no need to report them unless you hit a crash:
 
 - **Uploads**: Uploading files is not wired yet. Use `o` to add files in Basecamp.
 - **Downloads over 32 MB**: `d` downloads files up to 32 MB. Use `o` for larger ones.

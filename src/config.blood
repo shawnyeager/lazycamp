@@ -54,7 +54,10 @@ pub fn load_config(platform: PlatformInfo) -> AppConfig needs { HostBridge } {
     // Environment overrides always win
     if host_env("BASECAMP_ACCOUNT_ID") is .Some(s) {
         let v = parse_i64_or(s.trim(), 0)
-        if v > 0 { cfg.account_id = v }
+        if v > 0 {
+            if v != cfg.account_id { cfg.account_name = "" }
+            cfg.account_id = v
+        }
     }
     if host_env("BASECAMP_API_URL") is .Some(s) && !s.trim().is_empty() { cfg.api_base_url = s.trim() }
     if host_env("LAZYCAMP_THEME") is .Some(s) && !s.trim().is_empty() { cfg.theme = s.trim() }
