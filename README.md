@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/cockpit-dark.png" alt="lazycamp 4-panel cockpit in Tokyo Night Omarchy theme" width="900">
+  <img src="assets/screenshots/demo.gif" alt="lazycamp 4-panel cockpit demo: navigating tasks, calendar, and nudging a Braille Hill Chart" width="900">
 </p>
 
 ---
