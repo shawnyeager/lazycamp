@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Package and publish a lazycamp GitHub release (-alpha, -beta, and -rc tags are marked --prerelease).
 # Usage:
-#   ./scripts/release.sh v1.0.0 [--draft] [--skip-verify] [--dry-run]
+#   ./scripts/release.sh v1.0.1 [--draft] [--skip-verify] [--dry-run]
 # --dry-run prints the release notes and exits before it tags, pushes, or uploads.
 set -euo pipefail
 
@@ -62,7 +62,7 @@ See [CHANGELOG.md](https://github.com/shawnyeager/lazycamp/blob/master/CHANGELOG
 
 ### Quick Install
 
-**Omarchy Linux / Linux \`x86_64\`** (includes native binary + Papercraft & Arcade theme-adaptable icons + launcher):
+**Omarchy Linux / Linux \`x86_64\`** (includes native binary + Papercraft, Arcade & Cutout theme-adaptable icons + launcher):
 \`\`\`sh
 curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts/install.sh | sh
 \`\`\`
@@ -75,7 +75,7 @@ curl -fsSL https://raw.githubusercontent.com/shawnyeager/lazycamp/master/scripts
 **Safe first run:** run \`lazycamp --read-only\` first to browse your live Basecamp workspace with all writes blocked. See [TESTING.md](https://github.com/shawnyeager/lazycamp/blob/master/TESTING.md).
 
 ### Artifacts
-- \`lazycamp-omarchy-linux-x86_64.tar.gz\` — stripped native Linux \`x86_64\` binary, Papercraft & Arcade Omarchy theme-adaptable icon templates, Original fallback PNGs, and \`install-omarchy.sh\`
+- \`lazycamp-omarchy-linux-x86_64.tar.gz\` — stripped native Linux \`x86_64\` binary, Papercraft, Arcade & Cutout Omarchy theme-adaptable icon templates, Original fallback PNGs, and \`install-omarchy.sh\`
 - \`lazycamp.com\` — single-file fat \`x86_64\` + \`aarch64\` Cosmopolitan APE (Linux, macOS, Windows, FreeBSD, OpenBSD, NetBSD) with embedded \`/zip/cacert.pem\` and Mbed TLS 3.6.8 LTS
 - \`SHA256SUMS.txt\` — SHA-256 checksums for verification
 EOF

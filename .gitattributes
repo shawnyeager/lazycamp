@@ -1,0 +1,5 @@
+# Blood (.blood) is not yet registered in GitHub Linguist.
+# Exclude helper/test scripts and generated icon/media assets from Linguist's
+# language statistics so the repository is not misclassified as Python or Go Template.
+scripts/** linguist-vendored
+assets/** linguist-generated
